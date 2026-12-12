@@ -12,6 +12,7 @@ mod console;
 mod dialogs;
 mod documents;
 mod explorer;
+mod export_plan;
 mod game;
 mod layout;
 mod palette;
@@ -105,6 +106,10 @@ pub enum Action {
     ForceClose(PathBuf),
     NewFile(PathBuf),
     NewFolder(PathBuf),
+    /// Ask for the starter's real file list first. Only the reviewed dialog can start a write.
+    AddCourier,
+    ConfirmCourier(PathBuf),
+    PreviewExport,
     Rename(PathBuf),
     Delete(PathBuf),
     /// The trash confirmation was accepted. Check for unsaved work before moving anything.
@@ -201,6 +206,11 @@ pub enum Tab {
 }
 
 enum Dialog {
+    ExportPlan(Box<export_plan::Preview>),
+    Courier {
+        /// None while checking this project. Closing the preview never installs anything.
+        preview: Option<Result<Vec<String>, String>>,
+    },
     NewFile {
         dir: PathBuf,
         name: String,
@@ -451,6 +461,13 @@ impl Workspace {
             "palette" => self.palette.open(palette::Mode::Commands),
             "insert" => self.palette.open(palette::Mode::Insert),
             "game" => self.show_tab(Tab::Viewport),
+            "export_plan" => {
+                self.handle(Action::PreviewExport, settings, toasts);
+            }
+            "courier" => {
+                // Preview only: screenshot states must never confirm installation.
+                self.handle(Action::AddCourier, settings, toasts);
+            }
             "profiler" => self.show_tab(Tab::Profiler),
             step if step.starts_with("tilemap:") || step.starts_with("asset:") => {
                 let Some((kind, relative)) = step.split_once(':') else { return };
@@ -514,6 +531,8 @@ impl Workspace {
                     || (tab_visible(&self.dock, &Tab::Profiler)
                         && self.profiler.report().is_none_or(|report| report.frames < profiler::P99_MIN as u64))))
             || (self.game.is_running() && self.game.fps().is_none())
+            || matches!(&self.dialog, Some(Dialog::Courier { preview: None }))
+            || matches!(&self.dialog, Some(Dialog::ExportPlan(preview)) if preview.loading())
             || self.active_doc.as_deref().is_some_and(|path| {
                 tab_visible(&self.dock, &Tab::Doc(path.to_owned())) && self.docs.get(path).is_some_and(documents::Document::tiles_loading)
             })

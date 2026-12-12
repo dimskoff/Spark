@@ -221,7 +221,29 @@ pub fn clean_error(msg: &str) -> String {
     while out.last().is_some_and(|l| l.trim() == "stack traceback:" || l.trim().is_empty()) {
         out.pop();
     }
-    user_arguments(out.join("\n")).replace(READONLY, READONLY_EXPLAINED)
+    let mut message = user_arguments(out.join("\n")).replace(READONLY, READONLY_EXPLAINED);
+    if let Some(tip) = receiver_hint(&message)
+        && !message.contains(&tip)
+        && let Some(start) = message.find(BAD_SELF)
+    {
+        let end = message[start..].find('\n').map_or(message.len(), |i| start + i);
+        message.insert_str(end, &format!(" ({tip})"));
+    }
+    message
+}
+
+// mlua reports the binding's Rust name and an invalid implicit argument, not the call syntax.
+// Only suggest a colon for a missing receiver, never for a plain namespace function like Model.load.
+const BAD_SELF: &str = "bad argument `self` to `";
+
+fn receiver_hint(message: &str) -> Option<String> {
+    let member = message.split_once(BAD_SELF)?.1.split_once("`:")?.0;
+    let (owner, method) = member.rsplit_once('.')?;
+    if method.is_empty() || !method.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    let receiver = if owner == "Cam" { "camera" } else { "value" };
+    Some(format!("call the method with ':' so it receives self, e.g. `{receiver}:{method}(...)`"))
 }
 
 /// mlua counts the `self` of a userdata method or property setter as the first argument, so `t:set_height(x)` reports
@@ -285,8 +307,11 @@ pub fn classify(message: &str) -> &'static str {
     }
 }
 
-/// `did you mean 'x'?` part of a message as a standalone hint.
+/// A suggested correction from the error as a standalone hint.
 pub fn hint(message: &str) -> Option<String> {
+    if let Some(tip) = receiver_hint(message) {
+        return Some(tip);
+    }
     let at = message.find("did you mean '")?;
     let rest = &message[at + "did you mean '".len()..];
     let end = rest.find('\'')?;
@@ -374,5 +399,10 @@ mod tests {
         assert_eq!(classify("boom"), "SPK-1000");
         assert_eq!(hint("unknown global 'mth' (did you mean 'math'?)").as_deref(), Some("use 'math'"));
         assert_eq!(hint("boom"), None);
+        let raw = "bad argument `self` to `Cam.look_at`: expected userdata\nstack traceback:\nmain.luau:5: in function 'start'";
+        let message = clean_error(raw);
+        assert!(message.contains("camera:look_at(...)") && message.contains("main.luau:5"));
+        assert_eq!(clean_error(&message), message);
+        assert!(hint("bad argument #1 to `Model.load`: invalid path").is_none());
     }
 }

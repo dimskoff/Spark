@@ -356,6 +356,7 @@ impl Workspace {
             out.push(command(icon::RUN, t("game.run_devtools"), String::new(), Action::Run));
         }
         out.push(command(icon::CHECK, t("game.check"), "F8".into(), Action::Check));
+        out.push(command(icon::LIST, t("export.menu"), String::new(), Action::PreviewExport));
         out.push(command(icon::BUILD, t("game.build"), String::new(), Action::Build));
         if self.scene.is_some() {
             out.push(command(icon::PLUS, t("insert.title"), fmt(ctrl_shift, Key::A), Action::OpenPalette(palette::Mode::Insert)));
@@ -370,6 +371,7 @@ impl Workspace {
         out.push(command(icon::SCENE, t("scene.new"), String::new(), Action::NewScene(root.join("scenes"))));
         out.push(command(icon::FILE_PLUS, t("menu.new_file"), String::new(), Action::NewFile(root.clone())));
         out.push(command(icon::FOLDER_PLUS, t("menu.new_folder"), String::new(), Action::NewFolder(root.clone())));
+        out.push(command(icon::FOLDER_PLUS, t("courier.menu"), String::new(), Action::AddCourier));
         for (glyph, tab, key) in [
             (icon::SCENE, Tab::SceneView, "tab.scene_view"),
             (icon::VIEWPORT, Tab::Viewport, "tab.viewport"),

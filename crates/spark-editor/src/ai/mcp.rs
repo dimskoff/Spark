@@ -18,6 +18,7 @@ pub const ALLOWED: &[&str] = &[
     "spark_diagnose",
     "spark_map",
     "spark_assets",
+    "spark_import",
     "spark_api_search",
     "spark_api_show",
     "spark_guide",
@@ -73,6 +74,37 @@ pub fn output_of(result: &Value) -> ToolOutput {
     out
 }
 
+/// The embedded assistant may inspect the material on disk and preview a rename or installation.
+/// Publication belongs to the reviewed editor commands, not the MCP child working behind open drafts.
+fn preview_tool(name: &str) -> Option<(&'static [&'static str], &'static str)> {
+    match name {
+        "spark_assets" => Some((
+            &["path", "validate", "export_plan", "rename_from", "rename_to", "starter"],
+            "List project assets or validate references. Use export_plan=true to check shipping inputs without running the game. Use starter=courier or rename_from + rename_to to preview files only. Ask the author to use the editor or CLI to commit changes.",
+        )),
+        "spark_import" => Some((
+            &["path", "asset", "lod", "color", "bc5"],
+            "Check texture and model import caches. A stale or missing cache returns ok=false. Use Inspector to refresh; this tool does not write files.",
+        )),
+        _ => None,
+    }
+}
+
+fn preview_args(name: &str, args: &Value) -> Result<Value, &'static str> {
+    let Some((allowed, _)) = preview_tool(name) else { return Ok(args.clone()) };
+    let input = args.as_object().ok_or("expected an object of tool arguments")?;
+    if input.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err("asset tools in the editor are preview-only; use File, Inspector or the CLI to publish changes");
+    }
+    let mut args = args.clone();
+    if name == "spark_assets" && (input.contains_key("starter") || input.contains_key("rename_from") || input.contains_key("rename_to")) {
+        args["dry_run"] = true.into();
+    } else if name == "spark_import" {
+        args["write"] = false.into();
+    }
+    Ok(args)
+}
+
 /// The tool list for the model: MCP's `inputSchema` becomes Claude's `input_schema`, filtered to [`ALLOWED`].
 pub fn claude_tools(mcp_tools: &[Value]) -> Vec<Value> {
     mcp_tools
@@ -80,10 +112,18 @@ pub fn claude_tools(mcp_tools: &[Value]) -> Vec<Value> {
         .filter_map(|t| {
             let name = t.get("name")?.as_str()?;
             ALLOWED.contains(&name).then(|| {
+                let mut schema = t.get("inputSchema").cloned().unwrap_or(json!({ "type": "object", "properties": {} }));
+                let mut description = t.get("description").cloned().unwrap_or(json!(""));
+                if let Some((allowed, text)) = preview_tool(name) {
+                    if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+                        props.retain(|key, _| allowed.contains(&key.as_str()));
+                    }
+                    description = text.into();
+                }
                 json!({
                     "name": name,
-                    "description": t.get("description").cloned().unwrap_or(json!("")),
-                    "input_schema": t.get("inputSchema").cloned().unwrap_or(json!({ "type": "object", "properties": {} })),
+                    "description": description,
+                    "input_schema": schema,
                 })
             })
         })
@@ -137,6 +177,10 @@ impl McpClient {
     }
 
     pub fn call(&mut self, name: &str, args: &Value) -> ToolOutput {
+        let args = match preview_args(name, args) {
+            Ok(args) => args,
+            Err(error) => return ToolOutput::error(error),
+        };
         match self.request("tools/call", json!({ "name": name, "arguments": args })) {
             Ok(result) => output_of(&result),
             Err(e) => ToolOutput::error(e),
@@ -208,5 +252,23 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["name"], "spark_check");
         assert_eq!(out[0]["input_schema"]["type"], "object");
+    }
+
+    #[test]
+    fn asset_edits_stay_previews_until_reviewed_in_the_editor() {
+        let tools = [
+            json!({"name":"spark_assets", "inputSchema":{"properties":{"update":{}, "starter":{}, "dry_run":{}}}}),
+            json!({"name":"spark_import", "inputSchema":{"properties":{"asset":{}, "write":{}, "force":{}}}}),
+        ];
+        let shown = claude_tools(&tools);
+        assert_eq!(shown[0]["input_schema"]["properties"], json!({"starter":{}}));
+        assert_eq!(shown[1]["input_schema"]["properties"], json!({"asset":{}}));
+        let kit = json!({"path":".","starter":"courier"});
+        assert_eq!(preview_args("spark_assets", &kit).unwrap()["dry_run"], true);
+        let rename = json!({"path":".","rename_from":"a.png","rename_to":"b.png"});
+        assert_eq!(preview_args("spark_assets", &rename).unwrap()["dry_run"], true);
+        assert_eq!(preview_args("spark_import", &json!({"path":"."})).unwrap()["write"], false);
+        assert!(preview_args("spark_assets", &json!({"path":".","update":true})).is_err());
+        assert!(preview_args("spark_import", &json!({"path":".","write":true})).is_err());
     }
 }

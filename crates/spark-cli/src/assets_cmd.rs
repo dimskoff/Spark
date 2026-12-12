@@ -17,13 +17,18 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use spark_project::assets::{self, AssetGuid, Change, GuidStore, IMPORT_CACHE_FILE, Reference, Registry, validate};
+use spark_project::starter;
 
 use crate::util::{EXIT_FAILED, EXIT_OK, EXIT_USAGE, print_json, take_flag};
 
 /// The most findings `--json` lists; `shown` and `truncated` say how many were left out, the counts describe all of them.
 const MAX_JSON_FINDINGS: usize = 100;
 
-const USAGE: &str = "usage: spark assets [path/to/game] [--update] [--check] [--json]\n       spark assets [path/to/game] --validate [--json]\n       spark assets [path/to/game] --rename OLD NEW [--dry-run] [--json]\n  \
+const USAGE: &str = "usage: spark assets [path/to/game] [--update] [--check] [--json]\n       \
+     spark assets [path/to/game] --validate [--json]\n       \
+     spark assets [path/to/game] --export-plan [--json]\n       \
+     spark assets [path/to/game] --rename OLD NEW [--dry-run] [--json]\n       \
+     spark assets [path/to/game] --starter courier [--dry-run] [--json]\n  \
      Lists the assets of a game (textures, models, shaders, sounds, fonts, scenes, prefabs) with their GUIDs, stable ids\n  \
      and SHA-256, who refers to each one, unused assets and broken references (with the file that was probably meant).\n  \
      An engine reference is `guid:<32 hex>`; a path is its alias and keeps loading forever.\n  \
@@ -32,7 +37,9 @@ const USAGE: &str = "usage: spark assets [path/to/game] [--update] [--check] [--
      --check   also fail when spark.assets.toml or spark.import_cache is out of date or missing (for CI)\n  \
      --validate  check the whole corpus (registry rows, spark.import_cache and the references) and report every defect with\n  \
      \x20         a stable code, its cause and the repair; exit 1 while one remains\n  \
-     --rename  move an asset and rewrite every reference to it (the id and the GUID stay); --dry-run only lists the edits";
+     --export-plan  validate and list the default export inputs without running game code or writing a player\n  \
+     --rename  move an asset and rewrite every reference to it (the id and the GUID stay); --dry-run only lists the edits\n  \
+     --starter courier  install a rig, sprite and sound in a new assets/starter/courier folder; --dry-run only lists files";
 
 /// The engine import cache of the game, as one run sees it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -180,6 +187,41 @@ fn operation_error(message: &str) -> Value {
     report
 }
 
+/// Keep the commands relative to the game folder, never interpolate a caller-supplied path into shell instructions.
+fn install_courier(dir: &Path, dry_run: bool, json: bool) -> i32 {
+    let files = match starter::courier(dir, dry_run) {
+        Ok(files) => files,
+        Err(message) => {
+            if json {
+                let mut error = operation_error(&message);
+                error["starter"] = starter::COURIER.into();
+                error["dry_run"] = dry_run.into();
+                print_json(&error);
+            }
+            eprintln!("spark assets: {message}");
+            return EXIT_FAILED;
+        }
+    };
+    let next_steps: &[&str] =
+        if dry_run { &["spark assets . --starter courier"] } else { &["spark assets . --update", "spark import . --json"] };
+    if json {
+        print_json(&json!({
+            "command": "assets", "starter": starter::COURIER, "ok": true, "exit_code": EXIT_OK,
+            "dry_run": dry_run, "files": files, "next_steps": next_steps, "next_steps_cwd": dir.to_string_lossy(),
+        }));
+    } else {
+        let verb = if dry_run { "would create" } else { "created" };
+        for file in files {
+            println!("  {verb} {file}");
+        }
+        println!("Next, from the game folder:");
+        for step in next_steps {
+            println!("  {step}");
+        }
+    }
+    EXIT_OK
+}
+
 /// `--rename OLD NEW`: moves the asset, rewrites the references, keeps the id and the GUID in both files.
 fn rename(dir: PathBuf, from: &str, to: &str, dry_run: bool, json: bool) -> i32 {
     let fail = |e: String| {
@@ -253,16 +295,60 @@ fn validate_result_json(report: &validate::Report) -> Value {
     })
 }
 
+struct ExportPlan {
+    files: Vec<String>,
+    links: Vec<String>,
+}
+
+impl ExportPlan {
+    /// Use the real selection, including the package read lease and pinned import checks. Don't
+    /// run the game, stage a player, create dist/ or touch the project's registry during inspection.
+    fn read(dir: &Path) -> Result<(validate::Report, Self), String> {
+        let dir = dir.canonicalize().map_err(|e| format!("cannot inspect '{}': {e}", dir.display()))?;
+        let packages = crate::dist::ExportPackages::read(&dir)?;
+        let manifest = spark_project::manifest::Manifest::load(&dir)?;
+        let profile = spark_project::import_profile::ImportProfile::load(&dir)?;
+        let (files, links) = packages.files(&dir, &manifest, &dir.join("dist"))?;
+        let (mut report, dependencies) = validate::validate_for_export(&dir)?;
+        dependencies.check(&files, &mut report);
+        if report.ok() {
+            crate::dist::verify_pinned_assets(&profile, &dir, &files)?;
+        }
+        packages.verify()?;
+        let paths = |values: Vec<PathBuf>| values.into_iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+        Ok((report, Self { files: paths(files), links: paths(links) }))
+    }
+
+    fn json(&self) -> Value {
+        let list = |paths: &[String]| {
+            json!({
+                "count": paths.len(),
+                "paths": &paths[..paths.len().min(MAX_JSON_FINDINGS)],
+                "truncated": paths.len() > MAX_JSON_FINDINGS,
+            })
+        };
+        json!({ "files": list(&self.files), "skipped_links": list(&self.links) })
+    }
+}
+
 /// `--validate`: one call with the verdict, every defect and its repair. A corpus the validator cannot read fails too:
 /// an unreadable folder is not a valid one.
-fn validate_corpus(dir: &Path, json: bool) -> i32 {
-    let report = match validate::validate(dir) {
+fn validate_corpus(dir: &Path, json: bool, export: bool) -> i32 {
+    let read = if export {
+        ExportPlan::read(dir).map(|(report, plan)| (report, Some(plan)))
+    } else {
+        validate::validate(dir).map(|report| (report, None))
+    };
+    let (report, plan) = match read {
         Ok(report) => report,
         Err(e) => {
             eprintln!("spark assets: {e}");
             if json {
                 // An unreadable folder is not a valid one: the same document, with the reason a caller can branch on.
                 let mut v = validate_result_json(&validate::Report::default());
+                if export {
+                    v["export_plan"] = Value::Null;
+                }
                 v["ok"] = json!(false);
                 v["exit_code"] = json!(EXIT_FAILED);
                 v["error"] = json!(e);
@@ -273,8 +359,21 @@ fn validate_corpus(dir: &Path, json: bool) -> i32 {
     };
     let code = if report.ok() { EXIT_OK } else { EXIT_FAILED };
     if json {
-        print_json(&validate_result_json(&report));
+        let mut v = validate_result_json(&report);
+        if let Some(plan) = plan {
+            v["export_plan"] = plan.json();
+        }
+        print_json(&v);
         return code;
+    }
+    if let Some(plan) = plan {
+        println!("spark assets: default export would include {} game files (no scripts run)", plan.files.len());
+        for path in plan.files {
+            println!("  {path}");
+        }
+        for link in plan.links {
+            println!("  skipped link: {link}");
+        }
     }
     let errors = report.errors().count();
     if report.ok() {
@@ -307,7 +406,8 @@ pub fn run(mut args: Vec<String>) -> i32 {
     let update = take_flag(&mut args, "--update");
     let check = take_flag(&mut args, "--check");
     let dry_run = take_flag(&mut args, "--dry-run");
-    let validate_only = take_flag(&mut args, "--validate");
+    let export = take_flag(&mut args, "--export-plan");
+    let validate_only = take_flag(&mut args, "--validate") || export;
     let usage = |msg: String| {
         if json {
             print_json(&crate::util::json_error("assets", &msg));
@@ -315,13 +415,27 @@ pub fn run(mut args: Vec<String>) -> i32 {
         eprintln!("spark assets: {msg}\n{USAGE}");
         EXIT_USAGE
     };
+    if let Some(at) = args.iter().position(|a| a == "--starter") {
+        if update || check || validate_only || args.iter().any(|a| a == "--rename") {
+            return usage("--starter cannot be combined with --update, --check, --validate, --export-plan or --rename".into());
+        }
+        if args.get(at + 1).map(String::as_str) != Some(starter::COURIER) {
+            return usage("expected --starter courier".into());
+        }
+        args.drain(at..at + 2);
+        if args.len() > 1 || args.first().is_some_and(|arg| arg.is_empty() || arg.starts_with('-')) {
+            return usage("expected one game folder and --starter courier [--dry-run] [--json]".into());
+        }
+        return install_courier(Path::new(args.first().map(String::as_str).unwrap_or(".")), dry_run, json);
+    }
     // `--validate` reads and reports; every mode that writes (or that adds its own notion of "out of date") says so
     // instead of quietly winning or losing the combination.
     if validate_only {
         let conflicts =
             [(update, "--update"), (check, "--check"), (dry_run, "--dry-run"), (args.iter().any(|a| a == "--rename"), "--rename")];
         if let Some((_, flag)) = conflicts.iter().find(|(asked, _)| *asked) {
-            return usage(format!("--validate cannot be combined with {flag}: it only checks the corpus"));
+            let mode = if export { "--export-plan" } else { "--validate" };
+            return usage(format!("{mode} cannot be combined with {flag}: it only checks the corpus"));
         }
     }
     if let Some(at) = args.iter().position(|a| a == "--rename") {
@@ -336,7 +450,7 @@ pub fn run(mut args: Vec<String>) -> i32 {
         return rename(PathBuf::from(args.first().map(String::as_str).unwrap_or(".")), &from, &to, dry_run, json);
     }
     if dry_run {
-        return usage("--dry-run belongs to --rename".into());
+        return usage("--dry-run belongs to --rename or --starter".into());
     }
     if let Some(a) = args.iter().find(|a| a.starts_with("--")) {
         return usage(format!("unknown option '{a}'"));
@@ -345,7 +459,7 @@ pub fn run(mut args: Vec<String>) -> i32 {
         return usage(format!("unexpected argument '{}'", args[1]));
     }
     if validate_only {
-        return validate_corpus(Path::new(args.first().map(String::as_str).unwrap_or(".")), json);
+        return validate_corpus(Path::new(args.first().map(String::as_str).unwrap_or(".")), json, export);
     }
     let dir = PathBuf::from(args.first().map(String::as_str).unwrap_or("."));
     let mut report = match analyze(&dir) {
@@ -457,6 +571,51 @@ mod tests {
     /// The guid the cache holds for `path`.
     fn cache_guid(dir: &Path, path: &str) -> Option<String> {
         cache_lines(dir).into_iter().find(|(_, known, _)| known == path).map(|(guid, _, _)| guid)
+    }
+
+    #[test]
+    fn export_plan_checks_the_player_set_without_running_code_or_creating_a_stage() {
+        let dir = game(&[("main.luau", b"error('a file plan must not run this')"), ("tools/gate.luau", b"return {}")]);
+        let inspect = || run(vec![dir.display().to_string(), "--export-plan".into(), "--json".into()]);
+        assert_eq!(inspect(), EXIT_OK);
+        std::fs::write(dir.join("main.luau"), "local data = require './tools/gate'\n").unwrap();
+        let (report, plan) = ExportPlan::read(&dir).unwrap();
+        assert_eq!(plan.files, ["main.luau"]);
+        assert_eq!(report.errors().next().unwrap().code, validate::CODE_NOT_SHIPPED);
+        assert_eq!(inspect(), EXIT_FAILED);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no dist/, guard or registry");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn courier_preview_is_read_only_and_install_never_repairs_over_custom_art() {
+        use std::fs;
+
+        let dir = game(&[("main.luau", b"function start() end\n")]).canonicalize().unwrap();
+        let install = |extra: &[&str]| {
+            let mut args = vec![dir.display().to_string(), "--starter".into(), "courier".into(), "--json".into()];
+            args.extend(extra.iter().map(|arg| (*arg).to_string()));
+            run(args)
+        };
+        assert_eq!(install(&["--update"]), EXIT_USAGE);
+        assert_eq!(install(&["--dry-run"]), EXIT_OK);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "preview must not even create a lock");
+        assert_eq!(install(&[]), EXIT_OK);
+        let pack = dir.join("assets/starter/courier");
+        let parcel = pack.join("parcel.png");
+        let pickup = pack.join("pickup.wav");
+        assert_eq!(engine::ImageData::load(&parcel).unwrap().width, 32);
+        assert!(fs::read(&pickup).unwrap().starts_with(b"RIFF"));
+        assert!(fs::read(pack.join("rig.glb")).unwrap().starts_with(b"glTF"));
+        // A partial pack can be authored content. Do not silently fill gaps or replace the author's recording.
+        fs::remove_file(&parcel).unwrap();
+        fs::write(&pickup, b"my recording").unwrap();
+        assert_eq!(install(&["--dry-run"]), EXIT_FAILED);
+        assert_eq!(install(&[]), EXIT_FAILED);
+        assert!(!parcel.exists());
+        assert_eq!(fs::read(pickup).unwrap(), b"my recording");
+        assert!(!dir.join(assets::REGISTRY_FILE).exists() && !dir.join(IMPORT_CACHE_FILE).exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

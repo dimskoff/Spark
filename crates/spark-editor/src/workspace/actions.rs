@@ -147,6 +147,50 @@ impl Workspace {
             }
             Action::NewFile(dir) => self.open_dialog(Dialog::NewFile { dir, name: "new.luau".into(), error: None }),
             Action::NewFolder(dir) => self.open_dialog(Dialog::NewFolder { dir, name: String::new(), error: None }),
+            Action::PreviewExport => {
+                if self.dialog.is_none() {
+                    let drafts = self.docs.iter().any(Document::import_source_pending)
+                        || self.scene.as_ref().is_some_and(|doc| doc.is_dirty() || doc.conflict);
+                    let job = process::find_spark(settings.spark_path.as_deref())
+                        .ok_or_else(|| t("game.no_spark").to_owned())
+                        .and_then(|spark| self.game.export_plan(&spark));
+                    self.open_dialog(Dialog::ExportPlan(Box::new(super::export_plan::Preview::new(job, drafts))));
+                }
+            }
+            Action::AddCourier => {
+                if let Some(reason) = self.game.write_blocker() {
+                    // The command palette and folder menu remain usable during a build.
+                    toasts.warning(reason);
+                } else if self.dialog.is_none() {
+                    let preview = match self.game.courier(true) {
+                        Ok(()) => None,
+                        Err(error) => Some(Err(error)),
+                    };
+                    self.open_dialog(Dialog::Courier { preview });
+                }
+            }
+            Action::ConfirmCourier(root) => {
+                // A cancelled, still loading or failed preview is never approval.
+                let Some(Dialog::Courier { preview: Some(Ok(files)) }) = &self.dialog else { return None };
+                if root != self.project.root || files.is_empty() {
+                    return None;
+                }
+                if let Some(path) = files.iter().find(|file| {
+                    let path = root.join(file);
+                    self.docs.iter().any(|doc| {
+                        doc.requires_review()
+                            && (doc.path == path || cfg!(windows) && doc.path.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+                    })
+                }) {
+                    toasts.warning(tf("courier.open_file", &[("path", path)]));
+                    return None;
+                }
+                self.dialog = None;
+                match self.game.courier(false) {
+                    Ok(()) => self.console.push(editor_line(JobKind::Starter, Level::Info, t("courier.adding"), &self.clock)),
+                    Err(error) => self.courier_failed(error, toasts),
+                }
+            }
             Action::Rename(path) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 self.open_dialog(Dialog::Rename { path, name, error: None });
@@ -390,6 +434,13 @@ impl Workspace {
             Action::Quit => return Some(AppAction::Quit),
         }
         None
+    }
+
+    pub(super) fn courier_failed(&mut self, error: String, toasts: &mut Toasts) {
+        let text = tf("courier.failed", &[("project", &self.project.title), ("error", &error)]);
+        self.console.push(editor_line(JobKind::Starter, Level::Error, &text, &self.clock));
+        self.show_tab(Tab::Console);
+        toasts.error(text);
     }
 
     /// `file` from a message (usually relative to the game) -> a path in the project.

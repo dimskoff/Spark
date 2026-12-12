@@ -129,8 +129,27 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_assets",
-            "List the assets of a game with stable ids, SHA-256 and who uses each one; unused assets and broken references (with the file that was probably meant). update=true writes spark.assets.toml; rename_from + rename_to move an asset and rewrite every reference (dry_run=true only lists the edits). validate=true checks the whole corpus (registry rows, spark.import_cache and the references in scenes and scripts) and reports every defect with a stable code (SPK-1601 cache row whose file is gone, SPK-1602 stale cache, SPK-1603 unknown guid, SPK-1604 duplicate guid, SPK-1605 wrong kind, SPK-1103 missing path), its cause and the repair command, bounded to 100 items with a count of the rest; the call fails while a defect remains.",
-            json!({ "path": path_prop(), "update": { "type": "boolean" }, "validate": { "type": "boolean", "description": "check the corpus and report each defect with a code and a repair" }, "rename_from": { "type": "string" }, "rename_to": { "type": "string" }, "dry_run": { "type": "boolean" } }),
+            "List the assets of a game with stable ids, SHA-256 and who uses each one; unused assets and broken references (with the file that was probably meant). starter=courier previews a rig, sprite and sound; only dry_run=false installs this kit in a new folder. update=true writes spark.assets.toml; rename_from + rename_to move an asset and rewrite every reference (dry_run=true only lists the edits). validate=true checks the whole corpus (registry rows, spark.import_cache and the references in scenes and scripts) and reports every defect with a stable code (SPK-1601 cache row whose file is gone, SPK-1602 stale cache, SPK-1603 unknown guid, SPK-1604 duplicate guid, SPK-1605 wrong kind, SPK-1103 missing path), its cause and a command or a manual repair, bounded to 100 items with a count of the rest; the call fails while a defect remains.",
+            json!({
+                "path": path_prop(), "update": { "type": "boolean" }, "validate": { "type": "boolean", "description": "check the corpus and report each defect with a code and a repair" },
+                "export_plan": { "type": "boolean", "description": "validate the default shipping set and list selected paths without running the game or writing files; SPK-1606 means a local load would be missing in the player" },
+                "rename_from": { "type": "string" }, "rename_to": { "type": "string" },
+                "starter": { "type": "string", "enum": [spark_project::starter::COURIER] },
+                "dry_run": { "type": "boolean", "description": "preview only (defaults to true for starter, false for rename)" }
+            }),
+            &["path"],
+        ),
+        tool(
+            "spark_import",
+            "Check texture and glTF caches for a game folder. Read-only unless write=true. A stale or missing cache returns ok=false. Set asset to one exact game-relative path, lod for mesh simplification, color and bc5 for texture compression, force with write to rebuild. spark.import.toml overrides defaults per asset. Model entries include clip names and durations.",
+            json!({
+                "path": path_prop(),
+                "asset": { "type": "string", "description": "one texture or glTF path, relative to the project root (exact case)" },
+                "write": { "type": "boolean", "default": false },
+                "force": { "type": "boolean" }, "lod": { "type": "boolean" },
+                "color": { "type": "string", "enum": ["bc3", "bc7"] },
+                "bc5": { "type": "boolean", "description": "enable or disable normal map compression" }
+            }),
             &["path"],
         ),
         tool(
@@ -147,7 +166,7 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_build",
-            "Build a player executable (dist/<Name>) with everything packed inside. Validates the game with `spark check` first, so a syntax error fails the build instead of shipping, and validates the asset corpus with `spark assets --validate` too: an invalid asset (a stale or missing spark.import_cache row, an unknown guid, a path to a file that does not exist) refuses the build unless allow_broken is set. path is the game folder; out writes the artifacts to that folder instead of dist/; loose keeps the exe and the game files in a folder instead of one packed exe; no_zip skips the .zip / .tar.gz; app also builds a macOS <Name>.app bundle; skip_check packages without validating (assets included); allow_broken packages even when validation fails (reported as a warning); check_frames runs that many frames to validate (0 = start only). The envelope also carries asset_validation: {ok, findings, errors, shown, truncated, items} with the first 10 findings.",
+            "Build a player executable (dist/<Name>) with everything packed inside. Validates the game with `spark check` first, so a syntax error fails the build instead of shipping, and validates the asset corpus with `spark assets --validate` too: an invalid asset (a stale or missing spark.import_cache row, an unknown guid, a missing path, or a known dependency excluded from the build, SPK-1606) refuses the build unless allow_broken is set. path is the game folder; out writes the artifacts to that folder instead of dist/; loose keeps the exe and the game files in a folder instead of one packed exe; no_zip skips the .zip / .tar.gz; app also builds a macOS <Name>.app bundle; skip_check packages without validating (assets included); allow_broken packages even when validation fails (reported as a warning); check_frames runs that many frames to validate (0 = start only). The envelope also carries asset_validation: {ok, findings, errors, shown, truncated, items} with the first 10 findings.",
             json!({
                 "path": path_prop(),
                 "out": { "type": "string", "description": "output folder (default dist/)" },
@@ -618,20 +637,62 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
         }
         "spark_assets" => {
             let mut args = vec![s("assets"), game_arg(a)?, s("--json")];
-            if a.get("update").and_then(Value::as_bool) == Some(true) {
+            let update = a["update"] == true;
+            let export = a["export_plan"] == true;
+            let validate = a["validate"] == true || export;
+            let starter = str_arg(a, "starter");
+            let rename = match (str_arg(a, "rename_from"), str_arg(a, "rename_to")) {
+                (Some(from), Some(to)) if [from, to].iter().all(|p| !p.is_empty() && !p.starts_with('-')) => Some((from, to)),
+                (None, None) => None,
+                _ => return Err("supply both rename_from and rename_to as nonempty paths without a leading '-'".into()),
+            };
+            if [update, validate, starter.is_some(), rename.is_some()].into_iter().filter(|v| *v).count() > 1 {
+                return Err("choose one of update, validate/export_plan, starter or rename".into());
+            }
+            if update {
                 args.push(s("--update"));
             }
-            if a.get("validate").and_then(Value::as_bool) == Some(true) {
-                args.push(s("--validate"));
+            if validate {
+                args.push(s(if export { "--export-plan" } else { "--validate" }));
             }
-            if let (Some(from), Some(to)) = (str_arg(a, "rename_from"), str_arg(a, "rename_to")) {
-                if from.starts_with('-') || to.starts_with('-') {
-                    return Err("paths must not start with '-'".into());
+            if let Some(kit) = starter {
+                args.extend([s("--starter"), s(kit)]);
+            }
+            if let Some((from, to)) = rename {
+                args.extend([s("--rename"), s(from), s(to)]);
+            }
+            if a["dry_run"].as_bool().unwrap_or(starter.is_some()) {
+                if starter.is_none() && rename.is_none() {
+                    return Err("dry_run needs starter or rename".into());
                 }
-                args.extend([s("--rename"), from.to_string(), to.to_string()]);
-                if a.get("dry_run").and_then(Value::as_bool) == Some(true) {
-                    args.push(s("--dry-run"));
+                args.push(s("--dry-run"));
+            }
+            from_child(&args)
+        }
+        "spark_import" => {
+            let mut args = vec![s("import"), game_arg(a)?, s("--json")];
+            if let Some(asset) = str_arg(a, "asset") {
+                if asset.is_empty() || asset.starts_with('-') {
+                    return Err("asset must be a nonempty game-relative path without a leading '-'".into());
                 }
+                args.extend([s("--asset"), s(asset)]);
+            }
+            if a["write"] != true {
+                if a["force"] == true {
+                    return Err("force rebuilds a cache; it requires write=true".into());
+                }
+                args.push(s("--check"));
+            } else if a["force"] == true {
+                args.push(s("--force"));
+            }
+            if a["lod"] == true {
+                args.push(s("--lod"));
+            }
+            if let Some(color) = str_arg(a, "color") {
+                args.push(format!("--{color}"));
+            }
+            if let Some(bc5) = a["bc5"].as_bool() {
+                args.push(s(if bc5 { "--bc5" } else { "--no-bc5" }));
             }
             from_child(&args)
         }

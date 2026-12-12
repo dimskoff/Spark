@@ -636,6 +636,10 @@ fn dir_menu(ui: &mut egui::Ui, root: &Path, dir: &Path, actions: &mut Vec<Action
     if ui.button(t("explorer.new_folder")).clicked() {
         actions.push(Action::NewFolder(dir.to_path_buf()));
     }
+    // The starter has a fixed project-relative destination, not the current subfolder.
+    if (dir == root || dir == root.join("assets")) && ui.button(t("courier.menu")).clicked() {
+        actions.push(Action::AddCourier);
+    }
     ui.separator();
     if ui.button(t("explorer.reveal")).clicked() {
         actions.push(Action::Reveal(dir.to_path_buf()));

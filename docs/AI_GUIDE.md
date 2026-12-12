@@ -80,9 +80,14 @@ spark screenshot . --frames 120 --out shot.png
 - Use `spark .` to play and `spark build .` to export. Launch the **exported player** outside the project.
   To check persistence, earn something, exit and restart the player with the same disposable `--save-file PATH`.
   A headless run without that flag uses memory; two runs of `spark check` cannot prove persistence.
+- For a skinned character, parcel and pickup sound, preview `spark assets . --starter courier --dry-run` and
+  omit `--dry-run` to add them without editing scripts. Use `import.animations` in `spark import . --json`
+  to look up clip names and durations. With MCP, `spark_assets` with `starter: "courier"` previews by default;
+  `dry_run: false` installs. `spark_import` checks caches unless `write: true` is explicit.
 - After adding art run `spark assets . --update`. Move it with `spark assets . --rename OLD NEW` to keep its id
   and rewrite references. A hand rename can be followed by content only when the match is unique. Plain paths
-  can break. Run `spark assets . --validate` before export. [Import profiles](api/assets.md) pin texture codecs
+  can break. Run `spark assets . --export-plan` before export to find missing files without running the
+  game. `SPK-1606` names a local dependency excluded from the build. [Import profiles](api/assets.md) pin texture codecs
   or model LOD choices. Save `spark.import.toml`, then run `spark import .` and `spark import . --check`.
 - Asset paths start at the game root even from a nested module. Only `require("./helper")` is relative to that
   module. A build error `SPK-1606` means the file exists but is not shipped. Move it out of a development
@@ -117,5 +122,5 @@ failure); look a code up with `spark schema` or `spark_guide`.
 With `spark_guide`, request `{"topic":"pages"}` to list every topic page under `docs/api/`, then
 `{"topic":"page","page":"physics-3d"}` to read one. `{"topic":"contents"}` plus `{"topic":"guide","section":"Physics"}`
 reads a section of the guide router, and `{"topic":"recipes"}` gives runnable examples. `docs/MCP.md` catalogues all
-30 tools with their arguments.
+31 tools with their arguments.
 Use scenario tests to drive input and reach the state you want to test.

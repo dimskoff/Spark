@@ -17,7 +17,9 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   the editor without running the game. File-based MCP can read and apply commands to scenes with a
   revision check. When Spark writers conflict, the rejected editor edit can be recovered without
   overwriting the newer file. The `platformer` starter is a playable anchor for the 2D workflow:
-  open `assets/terrain/valley.tmj`, change a platform, save and Play. The visual editor handles finite
+  open `assets/terrain/valley.tmj`, paint a platform, move the start or coins on the marker layer, save and
+  Play. Tiled `spark.markers` layers are readable without drawing duplicate icons or creating automatic
+  colliders. The visual editor handles finite
   orthogonal maps with multiple embedded or linked `.tsj` tilesets and plain JSON tile arrays. Locked layers remain read-only in the visual
   editor. Unsupported maps open in the text editor.
 - **Streamed worlds.** A level can be a folder of `world/cell_X_Z.scene` cells: `world.stream` loads the cells around
@@ -99,7 +101,9 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   mip chains: BC5 for normals (x and y, with z rebuilt in the shader) and BC3 or BC7 for colour. Each uses 16 bytes
   per 4×4 block. A device without BC support loads the uncompressed chain. The editor and importer share
   [versioned texture and glTF LOD rules](../api/assets.md). `spark import . --asset PATH` selects one cache while validating
-  every rule. A packed model or texture does not inherit a neighbouring project's cache on disk.
+  every rule. The optional Courier assets are installed through the editor, CLI or MCP in a new project
+  subfolder. MCP `spark_import` checks by default; the embedded assistant cannot publish asset edits.
+  A packed model or texture does not inherit a neighbouring project's cache on disk.
   Opting into export enforcement checks pinned codecs, prepared models and their dependencies in the staged game;
   this is a data-only extension, not a native plugin ABI.
 - **Agent workflow.** Templates ship version-matched docs, now split into 38 routed pages under `docs/api/`

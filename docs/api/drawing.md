@@ -96,6 +96,10 @@ layers do not become Spark objects or sprites.
 - `draw.tilemap(map, x, y, { scale, layer, color, filter })` draws the visible tiles in map order. Each tileset can have its
   own tile size, margin, spacing and artwork offset. Group layers pass their offset, visibility, tint, opacity and
   parallax to their children. Pass a `group/layer` name to draw or edit just that layer.
+- To paint spawn points or pickups, set the Tiled boolean property `spark.markers = true` on a tile layer or
+  group. Its cells are editable and `map:get` still reads them. They don't appear in an ordinary `draw.tilemap`
+  or contribute to `map:solid`, `map:move` or an unfiltered `map:collide2d`. Selecting the layer explicitly still
+  lets you draw its icons or bake its solid cells as sensors. See the `platformer` starter for a playable example.
 - `map:get(column, row, layer?)`, `map:set(column, row, tile, layer?)` and `map:cell(x, y)` use one-based cell coordinates:
   a Tiled cell at `(-2, -1)` is `(-1, 0)` in Spark. `0` is empty; tile IDs start at 1 and retain gaps between sets.
   On infinite maps, `map.width` and `map.height` describe the loaded chunk span, not a limit on where you can place tiles.
@@ -108,8 +112,8 @@ layers do not become Spark objects or sprites.
   parallax and a tileset's artwork offsets do not move the collision grid. A move of thousands of tiles is an error.
 - `map:collide2d(object, opts?)` bakes the solid cells into a static `body2d` on `object`, merging adjacent cells.
   It returns the number of boxes; zero removes the old XY body. Use an empty object at the map's draw origin and
-  the same positive `scale` as `draw.tilemap`. `layer` limits baking to one named tile layer (by default all layers,
-  including hidden ones); `collision_layer`, `sensor`, and `friction` apply to the whole body. Bake again after
+  the same positive `scale` as `draw.tilemap`. `layer` limits baking to one named tile layer (by default all non-marker
+  layers, including hidden ones); `collision_layer`, `sensor`, and `friction` apply to the whole body. Bake again after
   edits to cells or solid flags. An object with a 3D body is rejected without changing it.
 
 ## Pictures and inspection
@@ -179,7 +183,7 @@ Tilemap.new(opts: { texture: Texture | string, tile: number?, columns: number, s
 Tilemap.load(path: string) -> Tilemap
 ```
 
-- `load`: Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj).
+- `load`: Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj). A boolean spark.markers on a layer or group excludes its cells from automatic drawing and collisions.
 
 ### `screen` (table)
 
@@ -236,7 +240,8 @@ tilemap:autotile(column: number, row: number, connected: { number }, variants: {
 tilemap:move(x: number, y: number, w: number, h: number, dx: number, dy: number) -> (number, number, { left: boolean, right: boolean, up: boolean, down: boolean })
 ```
 
-- `collide2d`: Replace the object's static XY body with merged solid cells. Returns the number of rectangles.
+- `get`: One-based column and row. A Tiled layer with spark.markers=true remains readable by name.
+- `collide2d`: Replace the object's static XY body with merged solid cells. Marker layers require an explicit layer. Returns the number of rectangles.
 - `autotile`: Update this cell and its eight neighbours. `variants[mask]` selects a tile; mask bits are N, E, S, W, NE, SE, SW, NW.
 
 ### `Emitter2d` (class)

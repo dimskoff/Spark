@@ -5,6 +5,7 @@
 //! - [`import_profile`] - per-texture role and codec and per-model LOD rules in `spark.import.toml`
 //! - [`packages`] - shared Luau code and assets of a game (`[dependencies]`, `packages/`, `spark.lock`)
 //! - [`registry`] - the package index behind `spark search`, `spark add NAME` and `spark update`
+//! - [`starter`] - optional offline assets for existing games
 //! - [`template`] - the `spark new` games (3d / 2d / empty) and the engine docs shipped into every game
 #![deny(unsafe_code)]
 
@@ -16,6 +17,7 @@ pub mod luau;
 pub mod manifest;
 pub mod packages;
 pub mod registry;
+pub mod starter;
 use spark_core::sha256;
 pub mod template;
 

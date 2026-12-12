@@ -130,6 +130,7 @@ pub mod icon {
     pub const LOCAL: &str = p::CUBE_FOCUS;
     pub const SNAP: &str = p::MAGNET;
     pub const GRID: &str = p::GRID_FOUR;
+    pub const MARKER: &str = p::MAP_PIN;
     pub const COLLIDERS: &str = p::BOUNDING_BOX;
     pub const FRAME: &str = p::CORNERS_OUT;
     pub const CAMERA_RESET: &str = p::VIDEO_CAMERA;

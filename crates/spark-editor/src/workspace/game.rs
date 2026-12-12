@@ -41,6 +41,10 @@ pub enum SessionEvent {
     ScriptError(Option<String>),
     GameExited,
     BuildDone(bool),
+    CourierDone {
+        preview: bool,
+        files: Result<Vec<String>, String>,
+    },
     ImportDone {
         ok: bool,
         message: String,
@@ -68,11 +72,19 @@ enum Output {
     Import(ImportSource),
 }
 
+/// Owned by one project session. A switch drops the handle, never forwarding a
+/// result to the next project or waiting on file writes in the UI thread.
+struct CourierTask {
+    preview: bool,
+    worker: std::thread::JoinHandle<Result<Vec<String>, String>>,
+}
+
 pub struct GameSession {
     root: PathBuf,
     run: Option<Job>,
     check: Option<Job>,
     writer: Option<(Output, Job)>,
+    courier: Option<CourierTask>,
     server: Option<Server>,
     link: Option<Link<EditorCommand, GameMessage>>,
     hello: Option<Hello>,
@@ -104,6 +116,7 @@ impl GameSession {
             run: None,
             check: None,
             writer: None,
+            courier: None,
             server: None,
             link: None,
             hello: None,
@@ -177,12 +190,15 @@ impl GameSession {
     }
 
     pub(super) fn write_blocker(&self) -> Option<&'static str> {
+        if let Some(task) = &self.courier {
+            return Some(if task.preview { t("courier.checking") } else { t("courier.adding") });
+        }
         self.writer.as_ref().map(|_| if self.is_building() { t("game.build_running") } else { t("asset.cache_running") })
     }
 
     /// Anything that needs regular repaints (output, stats).
     pub fn is_busy(&self) -> bool {
-        self.is_running() || self.is_checking() || self.writer.is_some()
+        self.is_running() || self.is_checking() || self.writer.is_some() || self.courier.is_some()
     }
 
     pub fn fps(&self) -> Option<f32> {
@@ -304,6 +320,16 @@ impl GameSession {
         Ok(editor_line(JobKind::Check, Level::Info, t("game.checking"), clock))
     }
 
+    /// The preview dialog owns this read-only job. Dismissing it or changing projects
+    /// drops the child and its private pipes, even if a new preview opens immediately.
+    pub(super) fn export_plan(&self, spark: &Path) -> Result<Job, String> {
+        if let Some(reason) = self.write_blocker() {
+            return Err(reason.into());
+        }
+        let args = ["assets", ".", "--export-plan", "--json"].map(String::from);
+        Job::spawn(JobKind::ExportPlan, spark, &args, &self.root)
+    }
+
     pub fn build(&mut self, spark: &Path, clock: &Instant) -> Result<LogLine, String> {
         if let Some(reason) = self.write_blocker() {
             return Err(reason.into());
@@ -321,6 +347,20 @@ impl GameSession {
         let message = tf("asset.cache_start", &[("path", &source.key())]);
         self.writer = Some((Output::Import(source), job));
         Ok(editor_line(JobKind::Import, Level::Info, message, clock))
+    }
+
+    /// Both the read-only destination check and the final locked publication can touch a slow disk.
+    pub(super) fn courier(&mut self, preview: bool) -> Result<(), String> {
+        if let Some(reason) = self.write_blocker() {
+            return Err(reason.into());
+        }
+        let root = self.root.clone();
+        let worker = std::thread::Builder::new()
+            .name("spark-editor-courier".into())
+            .spawn(move || spark_project::starter::courier(&root, preview))
+            .map_err(|error| error.to_string())?;
+        self.courier = Some(CourierTask { preview, worker });
+        Ok(())
     }
 
     /// Output + events since the last frame. Call every frame.
@@ -489,6 +529,10 @@ impl GameSession {
                 lines.push(editor_line(job.kind, if ok { Level::Info } else { Level::Error }, text, clock));
                 self.writer = None;
             }
+        }
+        if let Some(task) = self.courier.take_if(|task| task.worker.is_finished()) {
+            let files = task.worker.join().unwrap_or_else(|_| Err(t("courier.interrupted").into()));
+            events.push(SessionEvent::CourierDone { preview: task.preview, files });
         }
         (lines, events)
     }

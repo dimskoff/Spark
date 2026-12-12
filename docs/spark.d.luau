@@ -724,12 +724,13 @@ declare extern type Tilemap with
     width: number
     height: number
     layers: { string }
+    -- One-based column and row. A Tiled layer with spark.markers=true remains readable by name.
     function get(self, column: number, row: number, layer: string?): number
     function set(self, column: number, row: number, tile: number, layer: string?): ()
     function cell(self, x: number, y: number): (number, number)
     function solid(self, column: number, row: number): boolean
     function set_solid(self, tile: number, on: boolean): ()
-    -- Replace the object's static XY body with merged solid cells. Returns the number of rectangles.
+    -- Replace the object's static XY body with merged solid cells. Marker layers require an explicit layer. Returns the number of rectangles.
     function collide2d(self, object: Object, opts: { scale: number?, layer: string?, collision_layer: string?, sensor: boolean?, friction: number? }?): number
     -- Update this cell and its eight neighbours. `variants[mask]` selects a tile; mask bits are N, E, S, W, NE, SE, SW, NW.
     function autotile(self, column: number, row: number, connected: { number }, variants: { [number]: number }, layer: string?): number
@@ -2353,6 +2354,7 @@ declare Tilemap: {
         data: { number }?, layers: { { name: string, data: { number } } }?,
     }) -> Tilemap,
     -- Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj).
+    -- A boolean spark.markers on a layer or group excludes its cells from automatic drawing and collisions.
     load: (path: string) -> Tilemap,
 }
 

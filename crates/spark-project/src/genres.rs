@@ -8,10 +8,10 @@
 pub(crate) type Files = Vec<(&'static str, &'static str)>;
 
 pub(crate) fn platformer() -> Files {
-    vec![("main.luau", PLATFORMER), ("tests/template_smoke.luau", PLATFORMER_TEST)]
+    vec![("main.luau", PLATFORMER), ("tests/template_smoke.luau", PLATFORMER_TEST), ("README.md", PLATFORMER_GUIDE)]
 }
 
-/// Self-contained Tiled source and pixel atlas; the files stay editable in a generated project.
+/// Self-contained Tiled source and pixel atlases; the files stay editable in a generated project.
 pub(crate) fn platformer_assets(dir: &std::path::Path) -> Result<(), String> {
     use serde_json::json;
     use spark_core::ImageData;
@@ -39,14 +39,28 @@ pub(crate) fn platformer_assets(dir: &std::path::Path) -> Result<(), String> {
         for x in 20..25 {
             tiles[a(x, 15)] = 1;
         }
+        // The second sheet starts at GID 4. These are ordinary paintable cells, not Tiled objects.
+        let mut markers = vec![0; ROWS * COLUMNS];
+        markers[a(2, 15)] = 4;
+        for (x, y) in [(6, 19), (15, 14), (27, 19)] {
+            markers[a(x, y)] = 5;
+        }
         let props = json!([{"name": "solid", "type": "bool", "value": true}]);
         let json = json!({
             "type": "map", "orientation": "orthogonal", "renderorder": "right-down", "infinite": false,
             "width": COLUMNS, "height": ROWS, "tilewidth": TILE, "tileheight": TILE,
-            "layers": [{"id": 1, "name": "terrain", "type": "tilelayer", "width": COLUMNS, "height": ROWS, "data": tiles}],
-            "tilesets": [{"firstgid": 1, "name": "Cliffside", "image": "valley.png", "imagewidth": TILE * 3, "imageheight": TILE,
-                "tilewidth": TILE, "tileheight": TILE, "tilecount": 3, "columns": 3,
-                "tiles": [{"id": 0, "properties": props}, {"id": 1, "properties": props}]}]
+            "layers": [
+                {"id": 1, "name": "terrain", "type": "tilelayer", "width": COLUMNS, "height": ROWS, "data": tiles},
+                {"id": 2, "name": "markers", "type": "tilelayer", "width": COLUMNS, "height": ROWS, "data": markers,
+                    "properties": [{"name": "spark.markers", "type": "bool", "value": true}]}
+            ],
+            "tilesets": [
+                {"firstgid": 1, "name": "Cliffside", "image": "valley.png", "imagewidth": TILE * 3, "imageheight": TILE,
+                    "tilewidth": TILE, "tileheight": TILE, "tilecount": 3, "columns": 3,
+                    "tiles": [{"id": 0, "properties": props}, {"id": 1, "properties": props}]},
+                {"firstgid": 4, "name": "Markers", "image": "markers.png", "imagewidth": TILE * 2, "imageheight": TILE,
+                    "tilewidth": TILE, "tileheight": TILE, "tilecount": 2, "columns": 2}
+            ]
         });
         let text = serde_json::to_string_pretty(&json).map_err(|e| format!("{}: {e}", map.display()))?;
         std::fs::write(&map, text).map_err(|e| format!("{}: {e}", map.display()))?;
@@ -73,11 +87,13 @@ pub(crate) fn platformer_assets(dir: &std::path::Path) -> Result<(), String> {
         }
         ImageData::new((TILE * 3) as u32, TILE as u32, pixels).save_png(&atlas).map_err(|e| format!("{}: {e}", atlas.display()))?;
     }
-    // Keep characters out of the paint palette. The editable strip contains
-    // idle, two alternating strides and a tucked airborne pose.
+    // The animation strip contains idle, two strides and a tucked airborne pose.
+    // Only the idle frame and a coin go in the marker palette, one icon per actor.
     let runner = dir.join("runner.png");
-    if !runner.exists() {
+    let markers = dir.join("markers.png");
+    if !runner.exists() || !markers.exists() {
         let mut pixels = Vec::with_capacity(TILE * TILE * 16);
+        let mut icons = Vec::with_capacity(TILE * TILE * 8);
         for y in 0..TILE as i32 {
             for col in 0..TILE as i32 * 4 {
                 let (frame, x) = (col / TILE as i32, col % TILE as i32);
@@ -100,9 +116,27 @@ pub(crate) fn platformer_assets(dir: &std::path::Path) -> Result<(), String> {
                     [0, 0, 0, 0]
                 };
                 pixels.extend(rgba);
+                if frame == 0 {
+                    icons.extend(rgba);
+                }
+            }
+            for x in 0..TILE as i32 {
+                let circle = |cx: i32, cy: i32, r: i32| (x - cx).pow(2) + (y - cy).pow(2) <= r * r;
+                icons.extend(if circle(15, 14, 8) {
+                    [255, 223, 132, 255]
+                } else if circle(16, 16, 12) {
+                    [223, 159, 70, 255]
+                } else {
+                    [0, 0, 0, 0]
+                });
             }
         }
-        ImageData::new((TILE * 4) as u32, TILE as u32, pixels).save_png(&runner).map_err(|e| format!("{}: {e}", runner.display()))?;
+        if !runner.exists() {
+            ImageData::new((TILE * 4) as u32, TILE as u32, pixels).save_png(&runner).map_err(|e| format!("{}: {e}", runner.display()))?;
+        }
+        if !markers.exists() {
+            ImageData::new((TILE * 2) as u32, TILE as u32, icons).save_png(&markers).map_err(|e| format!("{}: {e}", markers.display()))?;
+        }
     }
     Ok(())
 }
@@ -135,17 +169,89 @@ pub(crate) fn thirdperson() -> Files {
     vec![("main.luau", THIRDPERSON), ("tests/template_smoke.luau", THIRDPERSON_TEST)]
 }
 
+const PLATFORMER_GUIDE: &str = r#"# {TITLE}
+
+Run `spark .` here. Move with A/D or the left stick, jump with Space or pad A,
+pause with Esc or Start. Collect the gold coins. Press R or pad X to restart.
+
+## Move the start or add a coin
+
+1. Open `assets/terrain/valley.tmj` in Spark Editor. Select the **markers** layer.
+2. Middle-click the blue runner to pick its brush, right-click to erase the old
+   start, then left-click above a platform. Leave one empty cell above the runner.
+3. Pick the gold coin on **markers.png** and click another open cell. Or sample
+   an existing coin with the middle button. No coins means free play.
+4. Save (Ctrl+S) and Play (F5). The icons become a moving runner and pickups.
+   To change a platform, switch back to **terrain**. On **valley.png**, grass
+   and rock block movement; the small tufts do not.
+
+## How it works
+
+Both layers are regular Tiled tile layers. Keep the 32-pixel grid, layer names
+and tile order. The `spark.markers` boolean on **markers** tells Spark not to draw
+the icons with the scenery. In `main.luau`, `read_markers` reads each icon once
+at startup. Only **terrain** makes walls. The separate `runner.png` holds the
+four animation frames, not four different spawns.
+
+`spark test .` plays the original route in `tests/template_smoke.luau`.
+When you change the route, adjust its moves and expected score too.
+"#;
+
 const PLATFORMER: &str = r##########"-- {TITLE}: a platformer with Tiled terrain and Spark's XY solver.
 -- Controls: A/D, arrows or left stick - run; Space or pad A - jump. Esc/Start opens settings.
--- Open assets/terrain/valley.tmj in Spark Editor to draw platforms. Save, then Play (F5).
+-- In assets/terrain/valley.tmj paint platforms on terrain, the start and coins on markers.
+-- See README.md for the brushes. Save, then Play (F5).
 -- Run:   spark .          (saving any file reloads the game instantly)
 
 local JUMP, SPEED = 660, 320
-local spots = { vec3(195, 615, 0), vec3(500, 478, 0), vec3(890, 615, 0) }
+local RUNNER, COIN = 4, 5 -- valley.png has tiles 1 to 3; markers.png has the next two
+local BODY = vec3(28, 40, 0)
 local map, atlas, coins
 local vy, face_left, distance = 0, false, 0
 local paused, high_contrast, best = false, false, 0
 local motion = { snap = 2 }
+
+-- Spark counts columns and rows from 1. Point at the editor's zero-based cell in errors.
+local function cell(col, row)
+    return " at valley.tmj cell (" .. (col - 1) .. ", " .. (row - 1) .. ")"
+end
+
+local function read_markers(level)
+    for _, layer in { "terrain", "markers" } do
+        local count = 0
+        for _, name in level.layers do
+            if name == layer then count += 1 end
+        end
+        assert(count == 1, "valley.tmj needs exactly one tile layer named " .. layer)
+    end
+
+    local start_pos, spots = nil, {}
+    local w, h = level.width / level.columns, level.height / level.rows
+    for col = 1, level.columns do
+        for row = 1, level.rows do
+            local ground = level:get(col, row, "terrain")
+            if ground == RUNNER or ground == COIN then
+                error("Move the icon from terrain to markers" .. cell(col, row))
+            end
+            local id = level:get(col, row, "markers")
+            if id == 0 then continue end
+            local at = cell(col, row)
+            assert(id == RUNNER or id == COIN, "Use the markers.png brushes on markers" .. at)
+            assert(not level:solid(col, row), "Move the icon out of the wall" .. at)
+            local x = (col - 0.5) * w
+            if id == RUNNER then
+                assert(not start_pos, "Erase the extra runner on markers" .. at)
+                assert(row > 1 and not level:solid(col, row - 1), "Leave room above the runner" .. at)
+                -- Align the feet to the cell bottom, so a start just above a floor is safe.
+                start_pos = vec3(x, row * h - BODY.y / 2, 0)
+            else
+                table.insert(spots, vec3(x, (row - 0.5) * h, 0))
+            end
+        end
+    end
+    assert(start_pos, "Paint one blue runner on the markers layer of valley.tmj")
+    return start_pos, spots
+end
 
 function start()
     input.bind({
@@ -160,13 +266,14 @@ function start()
     best = save.get("best_coins", 0)
     physics2d.gravity = vec3(0, 1400, 0) -- world units are virtual pixels in this game
     map = Tilemap.load("assets/terrain/valley.tmj")
+    local start_pos, spots = read_markers(map)
     atlas = Texture.load("assets/terrain/runner.png")
     local ground = group({ name = "Cliffside terrain" })
-    map:collide2d(ground, { collision_layer = "terrain" })
+    map:collide2d(ground, { layer = "terrain", collision_layer = "terrain" })
 
     -- Named and global so the scenario can observe the real scene object.
-    player = group({ name = "Runner", position = vec3(80, 500, 0), body2d = {
-        type = "kinematic", size = vec3(28, 40, 0), layer = "player",
+    player = group({ name = "Runner", position = start_pos, body2d = {
+        type = "kinematic", size = BODY, layer = "player",
     } })
     collected, grounded = 0, false
     coins = {}
@@ -213,29 +320,27 @@ function fixed_update(dt)
     if grounded or (dy < 0 and moved.y > dy + 0.2) then vy = 0 end
 end
 
+-- Follow the runner on large maps, centre smaller maps inside the view.
+local function camera_center(position, level_size, view_size)
+    if view_size >= level_size then return level_size / 2 end
+    return math.clamp(position, view_size / 2, level_size - view_size / 2)
+end
+
 function render()
     draw.layer("scene")
-    draw.rect(0, 0, screen.width, screen.height, high_contrast and "#040816" or "#101d37")
-    local half = screen.width / 2
+    -- Paint the sky across the whole window, independent of the map size.
+    local w, h = screen.width, screen.height
+    draw.rect(0, 0, w, h, high_contrast and "#040816" or "#101d37")
+    draw.circle(w * 0.83, h * 0.26, 75, "#325782")
+    draw.circle(w * 0.83, h * 0.26, 58, "#6ba1bc")
+    draw.polygon({ 0, h, w * 0.20, h * 0.57, w * 0.38, h }, "#1e3554")
+    draw.polygon({ w * 0.14, h, w * 0.45, h * 0.46, w * 0.70, h }, "#223e5b")
+    draw.polygon({ w * 0.49, h, w * 0.77, h * 0.54, w, h * 0.88, w, h }, "#1e3554")
+
     -- Narrow views follow the player. On wide docks keep the whole level
-    -- centred and extend the mountain silhouette into both margins.
-    local cx = if screen.width > map.width then map.width / 2 else math.clamp(player.x, half, map.width - half)
+    -- centred. The markers layer is data, not a second copy of the sprites.
     draw.push()
-    draw.pixel_camera(cx, screen.height / 2)
-    draw.circle(1060, 190, 75, "#325782")
-    draw.circle(1060, 190, 58, "#6ba1bc")
-    if screen.width > map.width then
-        local side = half - map.width / 2
-        for i = 0, math.ceil(side / 420) - 1 do
-            for _, x in { -420 * (i + 1), map.width + 420 * i } do
-                draw.polygon({ x, 660, x+210, 390, x+420, 660, x+420, 720, x, 720 }, "#1e3554")
-                draw.polygon({ x, 680, x+100, 550, x+420, 680, x+420, 720, x, 720 }, "#172c47")
-            end
-        end
-    end
-    draw.polygon({ 0, 650, 260, 410, 490, 650 }, "#1e3554")
-    draw.polygon({ 180, 650, 580, 330, 900, 650 }, "#223e5b")
-    draw.polygon({ 630, 650, 990, 390, 1280, 630, 1280, 680 }, "#1e3554")
+    draw.pixel_camera(camera_center(player.x, map.width, w), camera_center(player.y, map.height, h))
     draw.tilemap(map, 0, 0)
     for _, coin in coins do
         if coin:exists() then
@@ -247,12 +352,13 @@ function render()
     draw.sprite(atlas, player.x, player.y, { region = {pose * 32, 0, 32, 32}, w = 44, h = 48, flip_x = face_left })
     draw.pop()
     draw.layer("ui")
-    local margin = math.max(0, half - map.width / 2) + 40
+    local margin = math.max(0, (w - map.width) / 2) + 40
+    local goal = if #coins == 0 then "Free run" else "Coins: " .. collected .. "/" .. #coins
     draw.rect(margin, 32, 208, 58, "#1e3554")
-    draw.text("Coins: " .. collected .. "/" .. #spots, margin + 20, 43, { size = 30 })
+    draw.text(goal, margin + 20, 43, { size = 30 })
     draw.text("Best: " .. best, margin + 230, 48, { size = 24, color = "#ffdf84" })
     draw.text("A/D  Run    SPACE  Jump    ESC  Settings", margin, 106, { size = 20, color = high_contrast and "#ffffff" or "#9fbfdd" })
-    if collected == #spots then
+    if #coins > 0 and collected == #coins then
         draw.text("Cliffside cleared!", screen.width / 2, 160, { size = 48, align = "center", shadow = true })
         draw.text("R / X  Play again", screen.width / 2, 224, { size = 24, align = "center" })
     end
@@ -269,6 +375,11 @@ end
 "##########;
 
 const PLATFORMER_TEST: &str = r##########"-- Run: spark test .
+-- This route matches the starting valley.tmj. Update it if you repaint the level.
+test.step("the markers layer creates the runner and pickups")
+test.near(player.x, 80, 0.01)
+test.expect(test.find("Coin 3") ~= nil, "the starter has three coin markers")
+
 test.step("the controller lands on the Tiled floor")
 test.wait_until(function() return grounded end, 2, "land on the floor")
 test.expect(player.y > 618 and player.y < 621, "the player should stand above y=640")
@@ -291,6 +402,7 @@ test.step("reach the last coin")
 test.hold("d", 1.25)
 test.eq(collected, 3)
 test.eq(save.get("best_coins"), 3)
+test.wait_text("Cliffside cleared!")
 
 test.step("pause with a gamepad, change a setting, resume and move")
 test.tap_pad("start")

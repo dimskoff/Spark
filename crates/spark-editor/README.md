@@ -13,6 +13,22 @@ Right-click and choose **Copy path** for Luau or **Copy absolute path** for a de
 renaming a file clears the search and scrolls the browser to the result. From the command line,
 `spark editor assets/terrain/valley.tmj` opens the map directly in its project.
 
+## Add a first character, sprite and sound
+
+Choose **File → Add Courier starter assets** or search for **Courier** with Ctrl+K. Review the destination
+and three paths. Cancel writes nothing. Confirm to create `assets/starter/courier/` without changing your
+game code. An existing folder, even a partly edited kit, is never merged or replaced. Open an asset in
+**Project** and use **Inspector** to copy its path or Luau load expression. The character has `idle`,
+`walk` and `reach` animations. The built-in assistant can preview an installation, not approve it.
+
+## See what the player will include
+
+Choose **File → Preview export** or search for it with Ctrl+K. The editor checks the files **on disk**,
+not unsaved drafts. It lists files in the default build, skipped links, and findings with the source
+location and repair. Each section shows up to 100 entries and the total. For a complete listing, run
+`spark assets . --export-plan` in the project folder. This preview does not save the game, execute its
+scripts or prepare a player. After fixing any errors, save and build to test the actual exported game.
+
 ## Choose texture roles and model detail in the project browser
 
 Open an image, sound or glTF model in the main dock. **Location** selects its file or folders in the project.
@@ -56,6 +72,12 @@ Ctrl+S saves only the changed cell IDs. If Tiled changed the file first, review 
 
 Try painting the first brush across the runner's starting position two rows above the floor.
 Press F5: the runner now lands on that platform. Both rock brushes are solid; grass is decoration.
+Switch to **markers** in the layer list. Pick the blue runner, erase the original with right-click and paint
+one new start in open space. Add coins with the gold brush or remove them all for a free run. Save and press
+F5 again. The layer has the Tiled boolean property `spark.markers`: scripts read the cells, but the game does
+not draw the editor icons a second time. Switching back to **terrain** selects its sheet.
+Hover a cell to compare its zero-based Tiled position and GID with its one-based Luau call and result.
+Ctrl+middle-click (Cmd on Mac) copies the expression, assuming the tilemap is called `map` in the script.
 Use A/D or the stick to run, Space or gamepad A to jump, Esc/Start for settings, C/Y for contrast and R/X to retry.
 For a persistent, isolated record run `spark Cliffside --save-file ./cliffside-slot.json`.
 

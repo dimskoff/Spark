@@ -4182,7 +4182,7 @@
             }
           ],
           "ret": "number",
-          "doc": ""
+          "doc": "One-based column and row. A Tiled layer with spark.markers=true remains readable by name."
         },
         {
           "name": "set",
@@ -4282,7 +4282,7 @@
             }
           ],
           "ret": "number",
-          "doc": "Replace the object's static XY body with merged solid cells. Returns the number of rectangles."
+          "doc": "Replace the object's static XY body with merged solid cells. Marker layers require an explicit layer. Returns the number of rectangles."
         },
         {
           "name": "autotile",
@@ -11167,7 +11167,7 @@
               }
             ],
             "ret": "Tilemap",
-            "doc": "Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj)."
+            "doc": "Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj).\nA boolean spark.markers on a layer or group excludes its cells from automatic drawing and collisions."
           }
         }
       ],

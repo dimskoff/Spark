@@ -17,10 +17,14 @@ pub enum JobKind {
     Run,
     /// `spark check --json`: script errors without a window.
     Check,
+    /// `spark assets --export-plan --json`: inspect the saved project without running it.
+    ExportPlan,
     /// `spark build`: the player executable.
     Build,
-    /// A single texture cache, using the saved project profile.
+    /// A single asset cache, using the saved project profile.
     Import,
+    /// Starter files added by the editor itself, without a child process.
+    Starter,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -118,7 +122,7 @@ impl Job {
             child,
             output: rx,
             stdout: String::new(),
-            keep_stdout: kind == JobKind::Check,
+            keep_stdout: matches!(kind, JobKind::Check | JobKind::ExportPlan),
         })
     }
 
@@ -164,7 +168,7 @@ impl Job {
                 self.stdout.push_str(&text);
                 self.stdout.push('\n');
                 // Machine output (JSON) is not shown line by line.
-                if text.trim_start().starts_with('{') {
+                if self.kind == JobKind::ExportPlan || text.trim_start().starts_with('{') {
                     continue;
                 }
             }
@@ -173,7 +177,7 @@ impl Job {
         (lines, finished)
     }
 
-    /// Everything the job printed to stdout so far (only kept for [`JobKind::Check`]).
+    /// Everything the job printed to stdout so far (only kept for JSON jobs).
     pub fn stdout(&self) -> &str {
         &self.stdout
     }

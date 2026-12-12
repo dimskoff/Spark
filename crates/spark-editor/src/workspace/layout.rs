@@ -112,7 +112,7 @@ impl Workspace {
     }
 
     /// Game output, file changes.
-    fn poll(&mut self, toasts: &mut Toasts) {
+    pub(super) fn poll(&mut self, toasts: &mut Toasts) {
         let (lines, events) = self.game.poll(&self.clock);
         self.console.extend(lines);
         for e in events {
@@ -160,6 +160,29 @@ impl Workspace {
                 SessionEvent::BuildDone(false) => {
                     toasts.error(t("game.build_failed_toast"));
                     self.show_tab(Tab::Console);
+                }
+                SessionEvent::CourierDone { preview: true, files } => {
+                    // Closing a slow preview must not reopen it or displace a newer dialog.
+                    if let Some(Dialog::Courier { preview }) = &mut self.dialog
+                        && preview.is_none()
+                    {
+                        *preview = Some(files);
+                    }
+                }
+                SessionEvent::CourierDone { preview: false, files: Err(error) } => self.courier_failed(error, toasts),
+                SessionEvent::CourierDone { preview: false, files: Ok(files) } => {
+                    self.explorer.invalidate();
+                    let changed = files.iter().map(|file| self.project.root.join(file)).collect();
+                    self.assets.files_changed(&changed);
+                    for file in &files {
+                        self.console.push(editor_line(JobKind::Starter, Level::Info, file, &self.clock));
+                    }
+                    if let Some(first) = files.first() {
+                        self.explorer.locate(&self.project.root.join(first));
+                        self.show_tab(Tab::Explorer);
+                        let folder = first.rsplit_once('/').map_or(".", |(dir, _)| dir);
+                        toasts.success(tf("courier.ready", &[("project", &self.project.title), ("folder", &folder)]));
+                    }
                 }
                 SessionEvent::ImportDone { ok: true, message } => toasts.success(message),
                 SessionEvent::ImportDone { ok: false, message } => {
@@ -385,6 +408,9 @@ impl Workspace {
                 if item(ui, t("menu.new_folder"), "", true) {
                     actions.push(Action::NewFolder(root.clone()));
                 }
+                if item(ui, t("courier.menu"), "", self.game.write_blocker().is_none()) {
+                    actions.push(Action::AddCourier);
+                }
                 ui.separator();
                 if item(ui, t("menu.save"), &sc_save, has_doc) {
                     actions.push(Action::SaveActive);
@@ -396,6 +422,9 @@ impl Workspace {
                     actions.push(Action::CloseActive);
                 }
                 ui.separator();
+                if item(ui, t("export.menu"), "", self.game.write_blocker().is_none()) {
+                    actions.push(Action::PreviewExport);
+                }
                 if item(ui, t("menu.reveal_project"), "", true) {
                     actions.push(Action::Reveal(root.clone()));
                 }

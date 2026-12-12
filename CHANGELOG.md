@@ -8,9 +8,14 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### CLI
 
+- `spark assets . --starter courier` adds a skinned character, sprite and pickup sound to a new folder.
+  Use `--dry-run` to preview, or select Courier in the editor. MCP `spark_assets` previews kits by default;
+  `spark_import` checks prepared assets unless `write: true`. Model import JSON lists clip names and durations.
 - Native and web exports report `SPK-1606` when known dependencies exist locally but the player would omit them.
   Module lookup follows the runtime's extension and `init.luau` rules. Nested asset calls and rename now use
   the game root, even when the path begins with `./`. The web exporter also checks locked-package contents.
+- `spark assets --export-plan` and MCP `spark_assets` with `export_plan: true` check and list the default
+  shipping inputs without running game code. Method-call errors now suggest the missing Luau colon.
 - Streaming uses validated glTF caches. Saving and reopening generated LOD recipes preserves the model, node,
   primitive and level. The importer no longer generates unusable static LODs for morph-target meshes.
 - `spark map` and MCP `spark_map` now count drawn strings in `summary.texts` separately from widgets in
@@ -91,6 +96,9 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Editor and playable starters
 
+- Paint a runner start and pickups directly in the platformer map. The editor switches sheets when crossing
+  between marker and terrain layers. Tiled `spark.markers` layers are readable, but omitted from default
+  drawing and collision. Hover a cell for its Tiled GID and one-based Luau call.
 - Creating or duplicating many objects reuses the next free name instead of rescanning every earlier suffix.
   Runtime emitters, trails and animators also stop walking unrelated empty objects after each edit.
 - Open an asset to see its project location and metadata, locate it in the browser, and copy a path or Luau

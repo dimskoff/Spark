@@ -162,8 +162,10 @@ fn job_tag(job: JobKind) -> &'static str {
     match job {
         JobKind::Run => "game ",
         JobKind::Check => "check",
+        JobKind::ExportPlan => "export",
         JobKind::Build => "build",
         JobKind::Import => "import",
+        JobKind::Starter => "starter",
     }
 }
 

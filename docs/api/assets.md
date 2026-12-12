@@ -43,6 +43,42 @@ scene.save("levels/arena.scene")                                     -- ...is sa
 
 ## Assets and their ids
 
+**Start without downloading art.** In any game folder, preview the optional Courier starter, then install it:
+
+```text
+spark assets . --starter courier --dry-run
+spark assets . --starter courier
+spark assets . --update
+spark import . --json
+```
+
+The second command creates `assets/starter/courier/` with a skinned character (`rig.glb`), a 32×32 parcel
+(`parcel.png`) and a short pickup sound (`pickup.wav`). It never replaces an existing kit or edits a script.
+The last two commands register files and prepare caches; they are not required to load these paths directly.
+In Spark Editor use **File → Add Courier starter assets** to preview and confirm the same three files.
+
+```lua
+local courier
+function start()
+    courier = spawn("assets/starter/courier/rig.glb")
+    courier:play("idle")
+    camera.position = vec3(2, 1.8, 4)
+    camera:look_at(vec3(0, 0.9, 0))
+end
+function update()
+    if input.pressed("e") then
+        courier:play("reach", { loop = false, restart = true })
+        sound.play("assets/starter/courier/pickup.wav")
+    end
+end
+function render()
+    draw.sprite("assets/starter/courier/parcel.png", 24, 24)
+end
+```
+
+Use the model's `import.animations` array in `spark import . --json` to discover each clip's `name` and
+`duration` (seconds). `import.clips` is still the count. The kit contains `idle`, `walk` and `reach`.
+
 `spark assets` lists the files of a game (textures, models, shaders, sounds, videos, fonts, tile maps, scenes, prefabs) with a SHA-256 and a stable id
 (`a0001`) in `spark.assets.toml`; `spark assets --update` writes it, `spark assets --rename OLD NEW` moves a file and rewrites every
  reference, `spark check` reports a string that names a missing asset (`SPK-1103`). In a script `asset("a0001")` returns the current path of
@@ -63,7 +99,14 @@ Asset calls use the **game root**, even in a module. In `src/hud.luau`, `sound.p
 `assets/bell.wav`. By contrast `require("./helper")` looks next to `src/hud.luau`. Rename can update a literal
 asset path but cannot safely rewrite a computed expression. Inspect `--dry-run` before moving a file.
 
-**Export.** `SPK-1606` means a file exists locally but a shipped source will not find it. For example, a sound in
+**Export.** Before running the game, use `spark assets . --export-plan` to list the inputs to a default
+build. It does not evaluate Luau, create `dist/` or write a registry. It checks the asset corpus, selected
+files and locked packages, then checks required import caches if those inputs are valid. Add `--json` for
+`export_plan.files` and `export_plan.skipped_links`, each with `count`, `paths` (at most 100) and `truncated`.
+The plain listing is complete. A custom build destination can change the selection, and this preview does
+not check player launch, execution or output permissions. Run `spark build` and exercise the actual player.
+
+`SPK-1606` means a file exists locally but a shipped source will not find it. For example, a sound in
 `tools/` may play locally but that folder is left out of the player. Move it into `assets/` and update the call,
 or fix the corresponding `exclude` entry in `game.toml`. Updating the registry alone cannot change what ships.
 Native and web builds check direct literal loads, `require` and `:attach_script` calls, model buffers, images, Tiled sheets,

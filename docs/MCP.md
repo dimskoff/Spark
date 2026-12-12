@@ -72,7 +72,7 @@ Start with [the agent guide](AI_GUIDE.md). Both handshakes carry the short form 
 
 ### Tools at a glance
 
-30 tools: 24 in `base_tools()` of `crates/spark-cli/src/mcp.rs` and 6 scene and live-game tools from `tools()` of
+31 tools: 25 in `base_tools()` of `crates/spark-cli/src/mcp.rs` and 6 scene and live-game tools from `tools()` of
 `crates/spark-cli/src/mcp_scene.rs`.
 
 **Create and run**
@@ -106,6 +106,7 @@ Start with [the agent guide](AI_GUIDE.md). Both handshakes carry the short form 
 - [spark_api_show](#spark_api_show) - one signature and its docs.
 - [spark_guide](#spark_guide) - the guides and the `docs/api/` pages.
 - [spark_assets](#spark_assets) - asset ids, unused files, broken references, renames, a validity verdict.
+- [spark_import](#spark_import) - inspect or prepare texture and glTF caches, including clip names and durations.
 - [spark_migrate](#spark_migrate) - check or migrate scene and prefab formats.
 - [spark_doctor](#spark_doctor) - the environment, and a game's manifest and docs.
 
@@ -515,7 +516,17 @@ references (with the file that was probably meant). Returns `{command, ok, asset
 broken_references, pending_changes}`; `rename_from` with `rename_to` moves an asset, rewrites every reference and
 answers `{command, ok, dry_run, id, from, to, edits}`.
 
-`validate: true` is the third mode: it reads the files, `spark.assets.toml` and `spark.import_cache` and answers
+`starter: "courier"` previews a rig, sprite and sound. It reports `files`, `dry_run`, `next_steps` and the
+`next_steps_cwd` for those commands. Supply `dry_run: false` to create the new folder; an existing folder
+is a conflict. Choose only one of starter, update, rename or validate.
+
+`export_plan: true` includes validation and also selects files as a default build would. It neither runs
+scripts nor writes files. It checks dependencies, locked packages and required import caches. The response
+adds `export_plan.files` and `export_plan.skipped_links`, each with a total `count`, up to 100 relative `paths`
+and `truncated`. If planning itself fails, `export_plan` is null and `error` explains why. `SPK-1606` names
+a dependency present on disk but absent from the player. A successful plan doesn't replace a playable build.
+
+`validate: true` reads the files, `spark.assets.toml` and `spark.import_cache` and answers
 `{command, validate, ok, findings, errors, checked:{cache_rows, registry_rows, references}, shown, truncated,
 exit_code, items:[{code, severity, file, line, cause, repair, repair_is_command}]}`. One item per defect, each with the
 stable code to branch on (`SPK-1601` a cache row whose file is gone, `SPK-1602` a cache row whose SHA-256 is not
@@ -530,15 +541,43 @@ nothing, so it is refused next to `update`, a rename or `dry_run`.
 | `path` | string | yes | Game folder (the one with `main.luau`). |
 | `update` | boolean | no | Write `spark.assets.toml`. |
 | `validate` | boolean | no | Check the corpus and report each defect with a code and a repair (`--validate`). |
+| `export_plan` | boolean | no | Include validation and preview the default build inputs (`--export-plan`). |
 | `rename_from` | string | no | Current asset path; needs `rename_to`, and neither may start with `-`. |
 | `rename_to` | string | no | New asset path. |
-| `dry_run` | boolean | no | With a rename: only list the edits, change no file. |
+| `starter` | string | no | `courier`: a skinned model, sprite and pickup sound for the game. |
+| `dry_run` | boolean | no | Preview without writing. Defaults to true for starter, false for rename. |
 
 Example call:
 
 ```json
 {"name":"spark_assets","arguments":{"path":"mygame"}}
 ```
+
+## spark_import
+
+Checks the prepared textures and glTF models for `path`. A missing or stale cache returns `ok: false`;
+read `assets` for per-file status and errors. Set `write: true` to prepare stale or missing files. Each
+model's `import` includes `clips` (number), `animations` (name and duration in seconds) and `lod_levels`.
+Per-asset settings in `spark.import.toml` override CLI defaults. See [asset import](api/assets.md).
+
+| Argument | Type | Required | What it means |
+|---|---|---|---|
+| `path` | string | yes | The game folder containing `main.luau`. |
+| `asset` | string | no | One exact game-relative texture or glTF path; omit to select all. |
+| `write` | boolean | no | Write caches instead of checking them (default false). |
+| `force` | boolean | no | Rebuild current caches too. Requires `write: true`. |
+| `lod` | boolean | no | Simplify eligible static meshes. |
+| `color` | string | no | `bc3` or `bc7` for color textures. |
+| `bc5` | boolean | no | Turn normal map compression on or off. |
+
+Example call:
+
+```json
+{"name":"spark_import","arguments":{"path":"mygame","asset":"assets/starter/courier/rig.glb","write":true}}
+```
+
+The editor's built-in assistant only previews asset changes and checks caches. Confirm an installation
+in **File**, refresh a cache in **Inspector**, or use the standalone CLI or MCP service.
 
 ## spark_migrate
 

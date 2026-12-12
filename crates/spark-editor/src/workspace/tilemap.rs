@@ -25,6 +25,7 @@ const ID: u32 = 0x0fff_ffff;
 const CELL_LIMIT: usize = 262_144;
 const HISTORY_LIMIT: usize = 64;
 const MAX_TILESET_BYTES: u64 = 8 << 20;
+const PALETTE_STEP: f32 = 34.0;
 // Bound the whole palette, not merely one texture: maps can share an image across sets.
 const PALETTE_BYTES: u64 = 96 << 20;
 
@@ -65,6 +66,7 @@ struct SourceLayer<'a> {
     locked: bool,
     opacity: Option<f32>,
     tintcolor: Option<String>,
+    properties: Option<Value>,
     #[serde(borrow)]
     data: Option<&'a RawValue>,
 }
@@ -98,6 +100,7 @@ struct TileOffset {
 struct Layer {
     name: String,
     locked: bool,
+    markers: bool,
     cells: Vec<u32>,
     // Byte ranges in the immutable source, never in the growing/shrinking edited text.
     spans: Vec<std::ops::Range<usize>>,
@@ -144,6 +147,8 @@ impl Layer {
             theme::icon::EYE_SLASH
         } else if self.locked {
             theme::icon::LOCK
+        } else if self.markers {
+            theme::icon::MARKER
         } else {
             theme::icon::GRID
         };
@@ -172,6 +177,17 @@ struct Board {
 }
 
 impl Board {
+    /// The editor labels the zero-based Tiled cell; the script wants one-based coordinates
+    /// and looks up the first matching layer. Never offer code that would read a different layer.
+    fn lookup(&self, layer: usize, x: usize, y: usize) -> Option<String> {
+        let name = &self.layers[layer].name;
+        if name.chars().any(char::is_control) || self.layers[..layer].iter().any(|prior| prior.name == *name) {
+            return None;
+        }
+        let key = serde_json::to_string(name).ok()?;
+        Some(format!("map:get({}, {}, {key})", x + 1, y + 1))
+    }
+
     fn parse(text: &str, path: &Path, root: &Path) -> Result<Self, String> {
         let map: Source<'_> = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let unsupported = t("tiles.unsupported");
@@ -217,7 +233,18 @@ impl Board {
             if cells.len() != count {
                 return Err(unsupported.into());
             }
-            layers.push(Layer { tint: Layer::tint(&layer).ok_or(unsupported)?, name: layer.name, locked: layer.locked, cells, spans });
+            let markers =
+                layer.properties.as_ref().and_then(Value::as_array).is_some_and(|properties| {
+                    properties.iter().any(|p| p["name"] == "spark.markers" && p["value"].as_bool() == Some(true))
+                });
+            layers.push(Layer {
+                tint: Layer::tint(&layer).ok_or(unsupported)?,
+                name: layer.name,
+                locked: layer.locked,
+                markers,
+                cells,
+                spans,
+            });
         }
         if layers.is_empty() {
             return Err(unsupported.into());
@@ -540,7 +567,14 @@ impl Atlases {
             return t("tiles.erase").into();
         }
         // Tilemap:get uses a single ID space, not local offsets within each set.
-        format!("Tiled GID: {id}  ·  Tilemap:get → {}", id - self.0[0].firstgid + 1)
+        format!("Tiled GID: {id}  ·  Tilemap:get → {}", self.script_id(id))
+    }
+
+    fn script_id(&self, gid: u32) -> u32 {
+        match gid & ID {
+            0 => 0,
+            id => id - self.0[0].firstgid + 1,
+        }
     }
 
     fn refresh(mut self, root: &Path) -> Result<Self, String> {
@@ -567,6 +601,7 @@ struct Canvas {
     palette: usize,
     layer: usize,
     brush: u32,
+    reveal_brush: bool,
     zoom: Option<f32>,
     last: Option<(usize, usize)>,
     cursor: Option<(usize, usize)>,
@@ -829,6 +864,7 @@ impl Canvas {
     fn new(board: Board, sheets: Vec<Sheet>) -> Self {
         Self {
             brush: board.atlases.0[0].firstgid,
+            reveal_brush: false,
             layer: board
                 .layers
                 .iter()
@@ -848,8 +884,32 @@ impl Canvas {
         }
     }
 
+    fn select_layer(&mut self, index: usize) {
+        if self.layer == index {
+            return;
+        }
+        let target = &self.board.layers[index];
+        // Cross between terrain and spawn data using the sheet already painted on the target.
+        // Normal layers keep their sampled brush (including flips) when painting across layers.
+        if self.board.layers[self.layer].markers != target.markers
+            && let Some(&first) = target.cells.iter().find(|&&gid| gid & ID != 0)
+            && let Some(palette) = self.board.atlases.index(first)
+            && palette != self.palette
+        {
+            self.palette = palette;
+            // Erase is a tool, not a tile. Never turn it into a spawn brush on a layer switch.
+            self.reveal_brush = self.brush & ID != 0;
+            if self.reveal_brush {
+                self.brush = self.board.atlases.0[palette].firstgid;
+            }
+        }
+        self.layer = index;
+        self.last = None;
+    }
+
     fn layers_ui(&mut self, ui: &mut egui::Ui) {
         let layers = &self.board.layers;
+        let mut selected = self.layer;
         ui.horizontal_wrapped(|ui| {
             ui.strong(format!("{} · {}", t("tiles.layers"), layers.len()));
             if layers.len() > 1 || layers[self.layer].hidden() {
@@ -859,12 +919,16 @@ impl Canvas {
         for (index, layer) in layers.iter().enumerate().rev() {
             let title = layer.title(index);
             let button = egui::Button::selectable(self.layer == index, &title).truncate();
-            let hint = layer.read_only().map_or_else(|| title.clone(), |reason| format!("{title}\n{reason}"));
+            let hint = match layer.read_only() {
+                Some(reason) => format!("{title}\n{reason}"),
+                None if layer.markers => format!("{title}\n{}", t("tiles.markers")),
+                None => title.clone(),
+            };
             if ui.add_sized([ui.available_width(), 22.0], button).on_hover_text(hint).clicked() {
-                self.layer = index;
-                self.last = None;
+                selected = index;
             }
         }
+        self.select_layer(selected);
     }
 
     fn inspector_ui(&mut self, ui: &mut egui::Ui) {
@@ -903,7 +967,7 @@ impl Canvas {
                 }
                 if let Some((x, y)) = self.cursor {
                     let gid = board.layers[self.layer].cells[y * board.width + x] & ID;
-                    ui.weak(format!("{} {x}, {y}   ·   #{gid}", t("tiles.cell")));
+                    ui.add(egui::Label::new(format!("Tiled {x}, {y}   ·   #{gid}")).truncate());
                 } else {
                     ui.add(egui::Label::new(&atlas.image).truncate()).on_hover_text(&atlas.image);
                 }
@@ -915,6 +979,7 @@ impl Canvas {
 
     fn ui(&mut self, ui: &mut egui::Ui, text: &mut String) -> bool {
         let map = &mut self.board;
+        let mut selected = self.layer;
         let mut as_text = false;
         let mut zoom_step = 1.0;
         ui.horizontal_wrapped(|ui| {
@@ -929,9 +994,7 @@ impl Canvas {
                     .truncate()
                     .show_ui(ui, |ui| {
                         for (idx, layer) in map.layers.iter().enumerate() {
-                            if ui.selectable_value(&mut self.layer, idx, layer.title(idx)).changed() {
-                                self.last = None;
-                            }
+                            ui.selectable_value(&mut selected, idx, layer.title(idx));
                         }
                     })
                     .response
@@ -958,6 +1021,8 @@ impl Canvas {
                 as_text = true;
             }
         });
+        self.select_layer(selected);
+        let map = &mut self.board;
         ui.horizontal(|ui| {
             if map.atlases.0.len() > 1 {
                 let width = (ui.available_width() * 0.32).clamp(72.0, 148.0);
@@ -972,6 +1037,7 @@ impl Canvas {
                             for (i, set) in map.atlases.0.iter().enumerate() {
                                 if ui.selectable_value(&mut self.palette, i, set.label()).on_hover_text(&set.image).changed() {
                                     self.brush = set.firstgid;
+                                    self.reveal_brush = true;
                                     self.last = None;
                                 }
                             }
@@ -986,35 +1052,40 @@ impl Canvas {
             if ui.selectable_label(self.brush == 0, t("tiles.erase")).clicked() {
                 self.brush = 0;
             }
-            egui::ScrollArea::horizontal().id_salt(("tile-palette", self.palette)).min_scrolled_width(35.0).max_height(35.0).show_viewport(
-                ui,
-                |ui, visible| {
-                    let (bounds, _) = ui.allocate_exact_size(egui::vec2(34.0 * atlas.tilecount as f32, 32.0), egui::Sense::hover());
-                    let mut mesh = egui::Mesh::with_texture(image.id());
-                    let start = (visible.left() / 34.0).floor() as u32;
-                    let end = ((visible.right() / 34.0).ceil() as u32).min(atlas.tilecount);
-                    for i in start..end {
-                        let gid = atlas.firstgid + i;
-                        let r = Rect::from_min_size(bounds.min + egui::vec2(i as f32 * 34.0, 0.0), Vec2::splat(32.0));
-                        let response = ui.interact(r, ui.id().with(gid), egui::Sense::click()).on_hover_ui(|ui| {
-                            ui.label(map.atlases.tile_hint(gid));
-                        });
-                        if response.clicked() {
-                            self.brush = gid;
-                        }
-                        let border = if self.brush & ID == gid {
-                            theme::ACCENT
-                        } else if response.hovered() {
-                            theme::TEXT
-                        } else {
-                            theme::BORDER
-                        };
-                        ui.painter().rect_stroke(r, 3.0, (1.5, border), egui::StrokeKind::Inside);
-                        atlas.tile(&mut mesh, image_size, r.shrink(3.0), gid, Color32::WHITE);
+            let mut strip =
+                egui::ScrollArea::horizontal().id_salt(("tile-palette", self.palette)).min_scrolled_width(35.0).max_height(35.0);
+            let content = PALETTE_STEP * atlas.tilecount as f32;
+            if std::mem::take(&mut self.reveal_brush) && self.brush != 0 {
+                let width = ui.available_width().max(35.0);
+                let center = ((self.brush & ID) - atlas.firstgid) as f32 * PALETTE_STEP + 16.0;
+                strip = strip.horizontal_scroll_offset((center - width / 2.0).clamp(0.0, (content - width).max(0.0)));
+            }
+            strip.show_viewport(ui, |ui, visible| {
+                let (bounds, _) = ui.allocate_exact_size(egui::vec2(content, 32.0), egui::Sense::hover());
+                let mut mesh = egui::Mesh::with_texture(image.id());
+                let start = (visible.left() / PALETTE_STEP).floor() as u32;
+                let end = ((visible.right() / PALETTE_STEP).ceil() as u32).min(atlas.tilecount);
+                for i in start..end {
+                    let gid = atlas.firstgid + i;
+                    let r = Rect::from_min_size(bounds.min + egui::vec2(i as f32 * PALETTE_STEP, 0.0), Vec2::splat(32.0));
+                    let response = ui.interact(r, ui.id().with(gid), egui::Sense::click()).on_hover_ui(|ui| {
+                        ui.label(map.atlases.tile_hint(gid));
+                    });
+                    if response.clicked() {
+                        self.brush = gid;
                     }
-                    ui.painter().add(mesh);
-                },
-            );
+                    let border = if self.brush & ID == gid {
+                        theme::ACCENT
+                    } else if response.hovered() {
+                        theme::TEXT
+                    } else {
+                        theme::BORDER
+                    };
+                    ui.painter().rect_stroke(r, 3.0, (1.5, border), egui::StrokeKind::Inside);
+                    atlas.tile(&mut mesh, image_size, r.shrink(3.0), gid, Color32::WHITE);
+                }
+                ui.painter().add(mesh);
+            });
         });
         let atlas = &map.atlases.0[self.palette];
         let tile = egui::vec2(atlas.tilewidth as f32, atlas.tileheight as f32);
@@ -1084,24 +1155,40 @@ impl Canvas {
                 ui.painter().rect_stroke(cell(x, y), 0.0, (1.5, theme::ACCENT), egui::StrokeKind::Inside);
                 let pointer =
                     |b| response.clicked_by(b) || (response.is_pointer_button_down_on() && ui.input(|i| i.pointer.button_down(b)));
-                if response.middle_clicked() && (self.solo || !map.layers[self.layer].hidden()) {
+                let active = &map.layers[self.layer];
+                response.clone().on_hover_ui(|ui| {
+                    if let Some(reason) = active.read_only() {
+                        ui.label(reason);
+                    }
+                    let gid = active.cells[y * map.width + x] & ID;
+                    ui.label(format!("{} ({x}, {y})  ·  GID {gid}", t("tiles.cell")));
+                    if let Some(code) = map.lookup(self.layer, x, y) {
+                        ui.code(format!("{code}  -- {}", map.atlases.script_id(gid)));
+                        ui.weak(t("tiles.copy_lookup"));
+                    } else {
+                        ui.label(t("tiles.ambiguous"));
+                    }
+                });
+                if response.middle_clicked() && ui.input(|i| i.modifiers.command) {
+                    if let Some(code) = map.lookup(self.layer, x, y) {
+                        ui.ctx().copy_text(code);
+                    }
+                } else if response.middle_clicked() && (self.solo || !active.hidden()) {
                     // Eyedropper samples the orientation as well as the atlas cell.
-                    self.brush = map.layers[self.layer].cells[y * map.width + x];
+                    self.brush = active.cells[y * map.width + x];
                     if let Some(index) = map.atlases.index(self.brush) {
                         self.palette = index;
+                        self.reveal_brush = true;
+                        ui.ctx().request_repaint();
                     }
-                } else if let Some(reason) = map.layers[self.layer].read_only() {
-                    response.clone().on_hover_text(reason);
-                } else if filling {
-                    if response.secondary_clicked() {
+                } else if active.read_only().is_none() {
+                    let erase = if filling { response.secondary_clicked() } else { pointer(egui::PointerButton::Secondary) };
+                    let paint = if filling { response.clicked() } else { pointer(egui::PointerButton::Primary) };
+                    if erase {
                         current = Some(((x, y), 0));
-                    } else if response.clicked() {
+                    } else if paint {
                         current = Some(((x, y), self.brush));
                     }
-                } else if pointer(egui::PointerButton::Secondary) {
-                    current = Some(((x, y), 0));
-                } else if pointer(egui::PointerButton::Primary) {
-                    current = Some(((x, y), self.brush));
                 }
             }
         });
@@ -1131,10 +1218,12 @@ mod tests {
     use engine::{Game, World, run_frame, script::ScriptGame};
     use spark_project::template::{Template, write_template_kind};
 
-    /// Click and drag across the generated level, then enter the same game as
-    /// Play. The runner must land on the newly painted platform, not the floor.
+    /// Paint a platform, move the start and put a pickup in the runner's path.
+    /// Play must use the saved brushes, not a second set of coded positions.
     #[test]
     fn a_stroke_in_the_platformer_changes_the_playable_floor() {
+        use egui::PointerButton::{Middle, Primary, Secondary};
+
         let root = std::env::temp_dir().join(format!(
             "spark-tile-{}-{}",
             std::process::id(),
@@ -1146,13 +1235,17 @@ mod tests {
         let mut doc = Document::load(&path).unwrap();
         let original = doc.text.clone();
         let ctx = egui::Context::default();
+        theme::apply(&ctx, 1.5);
         let mut editor = TileEditor::default();
         let initial = editor.request(&doc.text).decode(&path, &root);
         editor.accept(&ctx, initial);
         let mut canvas = editor.canvas.take().unwrap();
+        assert_eq!(canvas.sheets.len(), 2);
+        assert_eq!(canvas.board.layers[0].name, "terrain");
+        assert_eq!(canvas.board.layers[1].name, "markers");
         let frame = |canvas: &mut Canvas, text: &mut String, events| {
             let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(690.0, 340.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(440.0, 270.0))),
                 events,
                 ..Default::default()
             };
@@ -1161,31 +1254,67 @@ mod tests {
             });
             out.textures_delta.clear();
         };
+        // Let egui apply the 150% zoom before measuring the clickable cells.
         frame(&mut canvas, &mut doc.text, vec![]);
-        let cell = |x: f32| canvas.grid.min + canvas.grid.size() * egui::vec2((x + 0.5) / 40.0, 18.5 / 23.0);
-        let (start, end) = (cell(1.0), cell(4.0));
-        let button =
-            |pos, pressed| egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default() };
-        frame(&mut canvas, &mut doc.text, vec![egui::Event::PointerMoved(start), button(start, true)]);
+        frame(&mut canvas, &mut doc.text, vec![]);
+        let grid = canvas.grid;
+        let width = canvas.board.width;
+        let step = grid.size() / egui::vec2(width as f32, canvas.board.height as f32);
+        let cell = |x: usize, y: usize| grid.min + step * egui::vec2(x as f32 + 0.5, y as f32 + 0.5);
+        let (start, end) = (cell(1, 18), cell(4, 18));
+        let button = |pos, button, pressed| egui::Event::PointerButton { pos, pressed, button, modifiers: Default::default() };
+        frame(&mut canvas, &mut doc.text, vec![egui::Event::PointerMoved(start), button(start, Primary, true)]);
         frame(&mut canvas, &mut doc.text, vec![egui::Event::PointerMoved(end)]);
-        frame(&mut canvas, &mut doc.text, vec![button(end, false)]);
+        frame(&mut canvas, &mut doc.text, vec![button(end, Primary, false)]);
         assert!(doc.is_dirty());
-        assert_eq!(&canvas.board.layers[0].cells[721..725], &[1, 1, 1, 1]);
+        assert_eq!(&canvas.board.layers[0].cells[18 * width + 1..18 * width + 5], &[1, 1, 1, 1]);
         canvas.board.history(false, &mut doc.text);
         assert_eq!(doc.text, original, "one undo must restore the exact original bytes");
         canvas.board.history(true, &mut doc.text);
+
+        canvas.select_layer(1);
+        assert_eq!((canvas.palette, canvas.brush), (1, 4));
+        canvas.brush = 0;
+        canvas.select_layer(0);
+        assert_eq!((canvas.palette, canvas.brush), (0, 0));
+        canvas.select_layer(1);
+        assert_eq!((canvas.palette, canvas.brush), (1, 0), "erasing a coin must not paint a second runner");
+        let mut click = |canvas: &mut Canvas, pos, key| {
+            frame(canvas, &mut doc.text, vec![egui::Event::PointerMoved(pos), button(pos, key, true)]);
+            frame(canvas, &mut doc.text, vec![button(pos, key, false)]);
+        };
+        click(&mut canvas, cell(2, 15), Middle);
+        assert_eq!((canvas.palette, canvas.brush), (1, 4));
+        click(&mut canvas, cell(2, 15), Secondary);
+        click(&mut canvas, cell(3, 15), Primary);
+        click(&mut canvas, cell(6, 19), Middle);
+        assert_eq!((canvas.palette, canvas.brush), (1, 5));
+        click(&mut canvas, cell(3, 17), Primary);
+        assert_eq!(&canvas.board.layers[1].cells[15 * width + 2..15 * width + 4], &[0, 4]);
+        assert_eq!(canvas.board.layers[1].cells[17 * width + 3], 5);
+        canvas.board.history(false, &mut doc.text);
+        assert_eq!(canvas.board.layers[1].cells[17 * width + 3], 0);
+        canvas.board.history(true, &mut doc.text);
         doc.save().unwrap();
         assert_eq!(Document::load(&path).unwrap().text, doc.text);
+        let saved: serde_json::Value = serde_json::from_str(&doc.text).unwrap();
+        let properties = saved["layers"][1]["properties"].as_array().unwrap();
+        assert!(properties.iter().any(|p| p["name"] == "spark.markers" && p["value"].as_bool() == Some(true)));
         let mut world = World::new();
         engine::physics::install(&mut world);
         let mut game = ScriptGame::new(root.join("main.luau")).hot_reload(false);
         game.start(&mut world);
+        assert!(game.error().is_none(), "{:?}", game.error());
+        let pickups = |world: &World| world.scene.objects().filter(|(_, o)| o.name.starts_with("Coin ")).count();
+        assert_eq!(pickups(&world), 4, "the new pickup must come from the painted cell");
         for _ in 0..60 {
             run_frame(&mut game, &mut world, 1.0 / 60.0);
         }
         assert!(game.error().is_none(), "{:?}", game.error());
         let (_, player) = world.scene.objects().find(|(_, o)| o.name == "Runner").unwrap();
+        assert!((player.transform.position.x - 112.0).abs() < 0.01, "the runner must start in the new column");
         assert!((player.transform.position.y - 556.0).abs() < 2.0, "landed at {:?}", player.transform.position);
+        assert_eq!(pickups(&world), 3, "the falling runner should collect only the new pickup");
         // A map edited by Tiled between Play and Save must not be overwritten.
         let drafts = crate::drafts::Drafts::at(Some(root.join("recovery")));
         let edited = doc.text.clone();
@@ -1326,7 +1455,7 @@ mod tests {
         }
         // Middle-click should select the second set and keep the horizontal flip. Painting
         // another layer must use the same raw GID and preserve the original spacing on undo.
-        canvas.layer = 1;
+        canvas.select_layer(1);
         let mut frame = |canvas: &mut Canvas, events| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(690.0, 340.0))),
@@ -1346,7 +1475,10 @@ mod tests {
         frame(canvas, vec![sample(false)]);
         assert_eq!((canvas.palette, canvas.brush), (1, 2147483660));
         assert!(canvas.board.atlases.tile_hint(canvas.brush).ends_with("→ 6"));
-        canvas.layer = 0;
+        assert_eq!(canvas.board.lookup(1, 0, 0).as_deref(), Some(r#"map:get(1, 1, "detail")"#));
+        assert_eq!(canvas.board.atlases.script_id(canvas.board.layers[1].cells[0]), 6);
+        canvas.select_layer(0);
+        assert_eq!((canvas.palette, canvas.brush), (1, 2147483660));
         assert!(canvas.board.paint(0, (1, 0), (1, 0), canvas.brush));
         canvas.board.write_text(&mut doc.text);
         assert_eq!(doc.text, original.replace("   0]", "   2147483660]"));

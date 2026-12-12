@@ -79,7 +79,7 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | ID | Work |
 |---|---|
 | E-PACKAGES | Package registry index (git-backed), `spark add NAME`, versioned dependencies |
-| E-ASSETS | Starter asset library: characters, props, materials, sounds, usable from templates |
+| E-ASSETS | The optional Courier kit adds a skinned character, 2D parcel and sound to any template. Left: a broader selection of 3D props, materials and animation sets |
 | E-TEMPLATES | The CLI ships 12 templates and all starter games include a scenario. The empty skeleton has no game scenario. Left: rpg, rts, card game |
 | E-WORLD | Scene streaming in 32 m cells with a background loader; seeded level generation with a completability check |
 

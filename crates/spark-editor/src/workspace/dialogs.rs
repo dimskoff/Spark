@@ -21,8 +21,57 @@ impl Workspace {
         let mut result = None;
         let focus = std::mem::take(&mut self.focus_dialog);
         let modal = egui::Modal::new(egui::Id::new("workspace-dialog")).show(ctx, |ui| {
-            ui.set_width(440.0);
+            let width = match dialog {
+                Dialog::Courier { .. } => (ctx.content_rect().width() - 48.0).clamp(180.0, 400.0),
+                Dialog::ExportPlan(_) => (ctx.content_rect().width() - 48.0).clamp(180.0, 540.0),
+                _ => 440.0,
+            };
+            ui.set_width(width);
             match dialog {
+                Dialog::ExportPlan(preview) => {
+                    ui.heading(t("export.title"));
+                    ui.add(egui::Label::new(RichText::new(&self.project.title).strong()).truncate())
+                        .on_hover_text(self.project.root.display().to_string());
+                    close = preview.ui(ui, &self.clock);
+                }
+                Dialog::Courier { preview } => {
+                    ui.heading(t("courier.title"));
+                    ui.add(egui::Label::new(RichText::new(&self.project.title).strong()).truncate())
+                        .on_hover_text(self.project.root.display().to_string());
+                    ui.add_space(6.0);
+                    match preview {
+                        None => {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(t("courier.checking"));
+                            });
+                            close = ui.button(t("common.cancel")).clicked();
+                        }
+                        Some(Err(error)) => {
+                            ui.label(t("courier.unavailable"));
+                            egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.35).show(ui, |ui| {
+                                ui.add(egui::Label::new(RichText::new(error.as_str()).color(theme::ERROR)).wrap().selectable(true));
+                            });
+                            close = ui.button(t("dialog.done")).clicked();
+                        }
+                        Some(Ok(files)) => {
+                            ui.label(t("courier.contents"));
+                            ui.add_space(4.0);
+                            for path in files {
+                                ui.add(egui::Label::new(RichText::new(path.as_str()).monospace()).wrap().selectable(true));
+                            }
+                            ui.add_space(4.0);
+                            ui.label(t("courier.no_overwrite"));
+                            ui.add_space(8.0);
+                            let (ok, cancel) = buttons(ui, t("courier.add"));
+                            if ok && !cancel {
+                                // Keep the preview until dispatch. Escape or dismissal wins over approval.
+                                actions.push(Action::ConfirmCourier(self.project.root.clone()));
+                            }
+                            close = cancel;
+                        }
+                    }
+                }
                 Dialog::NewFile { dir, name, error } | Dialog::NewFolder { dir, name, error } => {
                     ui.heading(if is_file { t("dialog.new_file") } else { t("dialog.new_folder") });
                     let rel = dir.strip_prefix(&self.project.root).unwrap_or(dir);

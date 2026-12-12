@@ -154,7 +154,7 @@ fn simplify(mesh: &engine::MeshData, target: usize, error: f32) -> Vec<u32> {
     meshopt::simplify(&mesh.indices, &data, target, error, meshopt::SimplifyOptions::LockBorder, None)
 }
 
-/// The `import` object of a model in `--json`: nodes, clips and the files its textures need.
+/// The `import` object of a model in `--json`: counts, available animations (seconds) and dependencies.
 fn model_details(path: &Path, contents: &[u8], artifact: &[u8]) -> serde_json::Value {
     let Some(prepared) = model_import::decode(path, None, contents, artifact) else {
         return serde_json::Value::Null;
@@ -162,6 +162,9 @@ fn model_details(path: &Path, contents: &[u8], artifact: &[u8]) -> serde_json::V
     let info = prepared.import_info();
     json!({
         "nodes": info.nodes, "clips": info.clips, "triangles": info.base_triangles, "lod_levels": info.lod_levels,
+        "animations": prepared.model.clips.iter().map(|clip| json!({
+            "name": clip.name, "duration": clip.duration
+        })).collect::<Vec<_>>(),
         "dependencies": info.dependencies.iter().map(|(path, hash)| json!({
             "path": path, "sha256": engine::sha256::hex(hash)
         })).collect::<Vec<_>>(),

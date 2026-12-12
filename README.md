@@ -266,6 +266,8 @@ spark doctor [path/to/game] [--json]    check this machine (GPU, editor, luau-ls
 spark migrate <path>... [--check] [--json]   bring .scene / .prefab files (or a folder of them) to the current format
 spark world split <scene> [--cell METERS] [--out DIR] [--json]   split a scene into streamed cell_X_Z.scene files + world.toml
 spark assets [path/to/game] [--update] [--check] [--json]   asset ids, SHA-256, who uses what, broken references
+spark assets [path/to/game] --starter courier [--dry-run] [--json]   add a character, parcel and sound; never overwrite
+spark assets [path/to/game] --export-plan [--json]             validate and preview default build inputs, no game code run
 spark import [path/to/game] [--asset PATH] [--bc3 | --bc7] [--bc5 | --no-bc5] [--lod] [--force | --check] [--json]   offline texture and glTF preparation
 ```
 
