@@ -1,6 +1,0 @@
-# Spark game manifest (all keys optional, see docs/SPARK_API.md).
-title = "footsteps"
-spark = "1.0"
-width = 1280
-height = 720
-exclude = ["AGENTS.md", "docs"]

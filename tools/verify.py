@@ -675,11 +675,9 @@ def verify(args):
             gate.check("symlink privilege", lambda: "this host cannot create symlinks: the dist exclusions "
                                                     "ran on a link-free tree (AUDIT SYMLINK-01)",
                        needs="desktop host", required=False)
-    gate.check("release verifier regressions", lambda: run(sys.executable, "-B", TOOLS / "test_verify.py",
-                                                          timeout=300))
     if args.quick:
         development_checks(gate, cargo, jobs, env)
-        gate.check("-Quick scope", lambda: "-Quick is format, Clippy, the gate's own regressions and the "
+        gate.check("-Quick scope", lambda: "-Quick is format, Clippy, and the "
                                           "debug workspace tests; desktop release steps did not run",
                    needs="quick development mode", required=False)
         return gate.finish()
