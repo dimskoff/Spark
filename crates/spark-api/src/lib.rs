@@ -229,3 +229,6 @@ mod tests {
         assert!(parse("declare extern type X with\n field: number\n").is_err());
     }
 }
+
+#[cfg(test)]
+mod generated_tests;

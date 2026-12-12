@@ -1047,3 +1047,8 @@ mod guard_tests {
         assert!(deadline.get().is_none(), "deadline must be cleared on drop");
     }
 }
+
+#[cfg(test)]
+mod api_drift_tests;
+#[cfg(test)]
+mod option_drift_tests;
