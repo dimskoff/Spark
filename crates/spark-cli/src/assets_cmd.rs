@@ -56,7 +56,7 @@ impl ImportCache {
         for e in scan {
             let recorded = store.guid_for_path(&e.path).and_then(|guid| store.entry(guid));
             match recorded {
-                Some(entry) if entry.sha256.as_deref() == Some(e.sha256.as_str()) => {}
+                Some(entry) if entry.path == e.path && entry.sha256.as_deref() == Some(e.sha256.as_str()) => {}
                 _ => stale = true,
             }
         }
@@ -171,11 +171,18 @@ fn update_files(dir: &Path, report: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
+/// The command parsed correctly but the asset operation itself failed.
+fn operation_error(message: &str) -> Value {
+    let mut report = crate::util::json_error("assets", message);
+    report["exit_code"] = json!(EXIT_FAILED);
+    report
+}
+
 /// `--rename OLD NEW`: moves the asset, rewrites the references, keeps the id and the GUID in both files.
 fn rename(dir: PathBuf, from: &str, to: &str, dry_run: bool, json: bool) -> i32 {
     let fail = |e: String| {
         if json {
-            print_json(&crate::util::json_error("assets", &e));
+            print_json(&operation_error(&e));
         }
         eprintln!("spark assets: {e}");
         EXIT_FAILED
@@ -343,7 +350,7 @@ pub fn run(mut args: Vec<String>) -> i32 {
         Ok(r) => r,
         Err(e) => {
             if json {
-                print_json(&crate::util::json_error("assets", &e));
+                print_json(&operation_error(&e));
             }
             eprintln!("spark assets: {e}");
             return EXIT_FAILED;
@@ -572,12 +579,27 @@ mod tests {
     #[test]
     fn moving_a_model_keeps_its_guid_when_uris_change_and_the_old_path_is_reused() {
         let old = "models/a.gltf";
-        let new = "b.gltf";
+        let new = "gamecube.gltf";
         let dir = game(&[(old, br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"a.bin","byteLength":3}]}"#), ("models/a.bin", b"abc")]);
         let d = dir.display().to_string();
         assert_eq!(run(vec![d.clone(), "--update".into()]), EXIT_OK);
         let before = Registry::load(&dir).unwrap();
         let original = before.guid_of(old).unwrap();
+
+        // From a parent directory, `spark assets game ...` receives a relative project root.
+        // Exercise that spelling without changing the process-wide current directory.
+        let text = std::fs::read_to_string(dir.join(IMPORT_CACHE_FILE)).unwrap();
+        let mut relative = GuidStore::from_text("game", &text).unwrap();
+        relative.move_path(old, new).unwrap();
+        assert_eq!(relative.entry(original).unwrap().path, new);
+        let other = relative.register("cube.gltf", None);
+        assert_ne!(other, original);
+        assert_ne!(relative.register("game/cube.gltf", None), other);
+        let absolute = std::path::absolute(Path::new("game").join(new)).unwrap();
+        assert_eq!(relative.guid_for_path(&absolute.to_string_lossy()), Some(original));
+        let sibling = std::path::absolute(new).unwrap();
+        assert_eq!(relative.guid_for_path(&sibling.to_string_lossy()), None);
+
         std::fs::write(dir.join("main.luau"), format!("local model = Model.load('{}')", original.reference())).unwrap();
 
         assert_eq!(run(vec![d.clone(), "--rename".into(), old.into(), new.into()]), EXIT_OK);

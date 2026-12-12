@@ -35,7 +35,7 @@ egui-phosphor = { version = "0.14", default-features = false, features = ["regul
 ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # Asset previews: more image formats than the engine loads, sounds through the engine's kira.
-image = { workspace = true, features = ["bmp", "gif", "tga", "webp", "hdr"] }
+image = { workspace = true, features = ["gif", "tga", "hdr"] }
 kira.workspace = true
 rfd = "0.17"
 notify = "8"

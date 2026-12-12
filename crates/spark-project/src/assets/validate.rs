@@ -141,7 +141,7 @@ pub fn validate(dir: &Path) -> Result<Report, String> {
     let cache_entries: Vec<(AssetGuid, String)> = rows.iter().map(|row| (row.guid, row.path.clone())).collect();
     let cached: BTreeSet<AssetGuid> = rows.iter().map(|row| row.guid).collect();
 
-    check_registry(dir, &registry, &update, &mut findings);
+    check_registry(dir, &registry, &rows, &update, &mut findings);
 
     // Every string of the sources that names an asset: a `guid:» through the cache, a path through the scan.
     let index = identity_index(Some(&registry), Some(&cache_entries));
@@ -282,17 +282,34 @@ fn check_rows(rows: &[Row], assets: &[Entry], dir: &Path, update: &str, findings
     }
 }
 
-/// Registry rows: a kind that is not the kind of the extension, and two rows with one guid.
-fn check_registry(dir: &Path, registry: &Registry, update: &str, findings: &mut Vec<Finding>) {
+/// Registry rows: wrong kinds, duplicate GUIDs and conflicting identities for the same path.
+fn check_registry(dir: &Path, registry: &Registry, rows: &[Row], update: &str, findings: &mut Vec<Finding>) {
     // `Registry::parse` re-derives the kind from the path (`kind_of`), so a registry row that lies about its kind still loads:
     // the text of `spark.assets.toml` is the only place the recorded kind survives.
     let text = std::fs::read_to_string(dir.join(REGISTRY_FILE)).unwrap_or_default();
     let table: toml::Table = text.parse().unwrap_or_default();
+    let cache: BTreeMap<_, _> = rows.iter().filter(|row| !row.duplicate).map(|row| (row.path.as_str(), row)).collect();
     for asset in table.get("asset").and_then(toml::Value::as_array).into_iter().flatten() {
-        let (Some(path), Some(kind)) = (asset.get("path").and_then(toml::Value::as_str), asset.get("kind").and_then(toml::Value::as_str))
-        else {
-            continue;
-        };
+        let Some(path) = asset.get("path").and_then(toml::Value::as_str) else { continue };
+        // Compare only explicit GUIDs at the same path. A legacy registry's synthesized
+        // GUID is not authoritative, and a hand rename may still resolve by hash.
+        if let Some(row) = cache.get(path)
+            && let Some(guid) = asset.get("guid").and_then(toml::Value::as_str).and_then(|s| s.parse::<AssetGuid>().ok())
+            && row.guid != guid
+        {
+            findings.push(Finding {
+                code: CODE_CACHE_STALE,
+                severity: Severity::Error,
+                file: IMPORT_CACHE_FILE.to_string(),
+                line: Some(row.line),
+                cause: format!("'{path}' has GUID '{}' here but '{guid}' in {REGISTRY_FILE}", row.guid),
+                repair: format!(
+                    "restore the intended GUID for '{path}' in both {REGISTRY_FILE} and {IMPORT_CACHE_FILE}, then run '{update}'"
+                ),
+                repair_is_command: false,
+            });
+        }
+        let Some(kind) = asset.get("kind").and_then(toml::Value::as_str) else { continue };
         let Some(actual) = kind_of(path) else { continue };
         if actual == kind {
             continue;
@@ -433,6 +450,22 @@ mod tests {
         assert_eq!(report.cache_rows, 2);
         assert!(report.references >= 1, "{report:?}");
         assert_eq!(report, validate(&dir).unwrap(), "two runs agree");
+
+        // A merge can swap two GUIDs without breaking either file's hashes or uniqueness.
+        let registry = Registry::load(&dir).unwrap();
+        let mut swapped = GuidStore::new(&dir);
+        for (asset, other) in registry.assets.iter().zip(registry.assets.iter().rev()) {
+            swapped.register_with_hint(&asset.entry.path, Some(asset.entry.sha256.clone()), Some(other.guid));
+        }
+        std::fs::write(dir.join(IMPORT_CACHE_FILE), swapped.to_text()).unwrap();
+        let report = validate(&dir).unwrap();
+        assert_eq!(report.findings.len(), 2, "{report:?}");
+        assert!(report.errors().all(|f| f.code == CODE_CACHE_STALE && f.file == IMPORT_CACHE_FILE && f.line.is_some()));
+
+        // With no explicit GUID column the same cache is the source of truth for migration.
+        let legacy = registry.to_toml().lines().filter(|line| !line.starts_with("guid =")).collect::<Vec<_>>().join("\n");
+        std::fs::write(dir.join(REGISTRY_FILE), legacy).unwrap();
+        assert!(validate(&dir).unwrap().ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

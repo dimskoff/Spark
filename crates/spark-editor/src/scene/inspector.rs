@@ -1128,7 +1128,9 @@ impl InspectorPanel {
                 }
                 ui.menu_button(theme::icon::FOLDER, |ui| {
                     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                        for path in project_files(doc.root(), if field == "shader" { &["wgsl"] } else { &["png", "jpg", "jpeg"] }) {
+                        for path in
+                            project_files(doc.root(), if field == "shader" { &["wgsl"] } else { engine::ImageData::SOURCE_EXTENSIONS })
+                        {
                             if ui.button(&path).clicked() {
                                 picked = Some(Value::Asset(path));
                                 ui.close();

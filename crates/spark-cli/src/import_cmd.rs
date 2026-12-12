@@ -1,6 +1,6 @@
 //! Offline asset preparation for use by both directory projects and packed builds.
 //!
-//! `spark import .` writes the mip chain of every PNG/JPEG of a game into `spark-import/` (and, with `--lod`,
+//! `spark import .` writes the mip chain of every supported texture in a game into `spark-import/` (and, with `--lod`,
 //! simplified glTF geometry). Textures are block-compressed when the flags ask for it, by role:
 //!
 //! | flags | colour textures | normal maps |
@@ -162,10 +162,6 @@ fn simplify(mesh: &engine::MeshData, target: usize, error: f32) -> Vec<u32> {
         return mesh.indices.clone();
     };
     meshopt::simplify(&mesh.indices, &data, target, error, meshopt::SimplifyOptions::LockBorder, None)
-}
-
-fn is_texture(path: &Path) -> bool {
-    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg"))
 }
 
 /// The `import` object of a model in `--json`: nodes, clips and the files its textures need.
@@ -406,7 +402,7 @@ pub fn run(mut args: Vec<String>) -> i32 {
     let mut ok = true;
     for entry in &entries {
         let source = root.join(&entry.path);
-        if !model_import::supported(&source) && !is_texture(&source) {
+        if !model_import::supported(&source) && !engine::ImageData::is_source(&source) {
             continue;
         }
         let report = settings.report(entry);

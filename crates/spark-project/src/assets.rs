@@ -35,10 +35,6 @@ const SKIP_DIRS: &[&str] = &["dist", "target", "node_modules", "screenshots", "d
 
 /// `(extension, kind)` of every file the registry tracks.
 const KINDS: &[(&str, &str)] = &[
-    ("png", "texture"),
-    ("jpg", "texture"),
-    ("jpeg", "texture"),
-    ("bmp", "texture"),
     ("tga", "texture"),
     ("hdr", "texture"),
     ("gltf", "model"),
@@ -64,6 +60,9 @@ const KINDS: &[(&str, &str)] = &[
 /// The kind of a file by its extension (`None`: not an asset).
 pub fn kind_of(path: &str) -> Option<&'static str> {
     let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
+    if spark_core::ImageData::SOURCE_EXTENSIONS.contains(&ext.as_str()) {
+        return Some("texture");
+    }
     KINDS.iter().find(|(e, _)| *e == ext).map(|(_, k)| *k)
 }
 
@@ -715,17 +714,24 @@ impl IdentityFiles {
         Ok(Self { registry_before, cache_before, registry, cache })
     }
 
-    fn sync(&mut self, files: &[Entry]) {
+    fn sync(&mut self, files: &[Entry]) -> Result<(), String> {
         self.registry = reconcile(&self.registry, files).0;
+        let mut live = BTreeSet::new();
         for asset in &mut self.registry.assets {
             let entry = &asset.entry;
             asset.guid = self.cache.register_with_hint(&entry.path, Some(entry.sha256.clone()), Some(asset.guid));
+            // Check the reconciled pair, not the inputs: a missing index, an old registry without
+            // GUIDs and a hand rename are all supported. Never publish two paths for one identity.
+            let cached = self.cache.entry(asset.guid);
+            if !live.insert(asset.guid) || cached.is_none_or(|row| row.path != entry.path || row.sha256.as_ref() != Some(&entry.sha256)) {
+                return Err(format!("inconsistent asset identity for '{}' ({})", entry.path, asset.guid));
+            }
         }
-        let live: BTreeSet<_> = self.registry.assets.iter().map(|a| a.guid).collect();
         let gone: Vec<_> = self.cache.entries().map(|(guid, _)| guid).filter(|guid| !live.contains(guid)).collect();
         for guid in gone {
             self.cache.forget(guid);
         }
+        Ok(())
     }
 
     /// The caller already holds the root directory guard. Do not acquire it again.
@@ -777,7 +783,7 @@ pub fn update_identities(dir: &Path, expected: &[Entry]) -> Result<Registry, Str
     if scan(dir)? != expected {
         return Err("assets changed while updating the registry; retry".into());
     }
-    indexes.sync(expected);
+    indexes.sync(expected)?;
     indexes.publish(dir, true, true)?;
     Ok(indexes.registry)
 }
@@ -1026,7 +1032,7 @@ impl RenamePlan {
             if scan(dir)? != assets {
                 return Err("assets changed while renaming; review the files and retry".into());
             }
-            indexes.sync(&assets);
+            indexes.sync(&assets)?;
             indexes.cache.move_path(&from, &to)?;
             let moved = indexes
                 .registry
@@ -1049,7 +1055,7 @@ impl RenamePlan {
                 written.push((file, full));
             }
             if write_registry || write_cache {
-                indexes.sync(&scan(dir)?);
+                indexes.sync(&scan(dir)?)?;
                 if indexes.registry.guid_of(&to) != guid {
                     return Err(format!("'{to}' is not a tracked asset after renaming"));
                 }

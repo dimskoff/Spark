@@ -565,9 +565,9 @@ fn locate_texture(
             return Some(exact);
         }
         let files = dir_files(&d, cache);
-        let image_ext = |n: &str| matches!(n.rsplit('.').next(), Some("png" | "jpg" | "jpeg"));
-        if let Some((_, p)) = files.iter().find(|(n, _)| image_ext(n) && norm_name(n.rsplit_once('.').map(|(s, _)| s).unwrap_or(n)) == want)
-        {
+        if let Some((_, p)) = files.iter().find(|(n, _)| {
+            ImageData::is_source(std::path::Path::new(n)) && norm_name(n.rsplit_once('.').map(|(s, _)| s).unwrap_or(n)) == want
+        }) {
             return Some(p.clone());
         }
     }
@@ -587,8 +587,7 @@ fn find_sibling(
     for s in suffixes {
         let want = format!("{prefix}{s}");
         if let Some((_, p)) = files.iter().find(|(n, _)| {
-            matches!(n.rsplit('.').next(), Some("png" | "jpg" | "jpeg"))
-                && norm_name(n.rsplit_once('.').map(|(a, _)| a).unwrap_or(n)) == want
+            ImageData::is_source(std::path::Path::new(n)) && norm_name(n.rsplit_once('.').map(|(a, _)| a).unwrap_or(n)) == want
         }) {
             return Some(p.clone());
         }
@@ -612,7 +611,7 @@ fn find_by_tokens(
     let files = dir_files(dir, cache);
     let mut best: Option<(i32, &std::path::PathBuf)> = None;
     for (n, p) in files {
-        if !matches!(n.rsplit('.').next(), Some("png" | "jpg" | "jpeg")) {
+        if !ImageData::is_source(std::path::Path::new(n)) {
             continue;
         }
         let stem = norm_name(n.rsplit_once('.').map(|(a, _)| a).unwrap_or(n));
@@ -637,18 +636,8 @@ fn find_by_tokens(
 /// every image this returns is one `ImageData::new` accepts, so an oversized file is skipped instead of panicking.
 fn read_image(path: &Path) -> Option<image::RgbaImage> {
     let data = spark_types::vfs::read(path).ok()?;
-    let img = image::load_from_memory(&data).ok()?.to_rgba8();
-    if img.width() > spark_types::MAX_IMAGE_SIDE || img.height() > spark_types::MAX_IMAGE_SIDE {
-        log::warn!(
-            "{}: texture {}x{} is over the {} pixel side limit, skipped",
-            path.display(),
-            img.width(),
-            img.height(),
-            spark_types::MAX_IMAGE_SIDE
-        );
-        return None;
-    }
-    Some(img)
+    let img = ImageData::decode(&data).map_err(|error| log::warn!("{}: {error}", path.display())).ok()?;
+    image::RgbaImage::from_raw(img.width, img.height, img.pixels)
 }
 
 fn load_plain_texture(

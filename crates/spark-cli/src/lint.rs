@@ -32,10 +32,8 @@ const ASSET_CASE: &str = "SPK-1112";
 const SKIP_DIRS: &[&str] = &["dist", "target", "node_modules", "screenshots"];
 
 /// Extensions that name an asset; only a string ending in one is checked for case.
-const ASSET_EXTS: &[&str] = &[
-    "png", "jpg", "jpeg", "bmp", "hdr", "exr", "ktx2", "gltf", "glb", "fbx", "obj", "wav", "ogg", "mp3", "flac", "ttf", "otf", "wgsl",
-    "scene", "prefab",
-];
+const ASSET_EXTS: &[&str] =
+    &["hdr", "exr", "ktx2", "gltf", "glb", "fbx", "obj", "wav", "ogg", "mp3", "flac", "ttf", "otf", "wgsl", "scene", "prefab"];
 
 const USAGE: &str = "usage: spark lint path/to/game [--json]\n\
                      Static warnings for traps: action names passed to key functions, objects used after destroy(),\n\
@@ -708,7 +706,7 @@ fn asset_path(path: &str) -> bool {
     }
     let lower = path.to_lowercase();
     let Some(ext) = lower.rsplit_once('.').map(|(_, e)| e) else { return false };
-    ASSET_EXTS.contains(&ext)
+    engine::ImageData::SOURCE_EXTENSIONS.contains(&ext) || ASSET_EXTS.contains(&ext)
 }
 
 /// Every file below `dir` as a '/'-separated relative path, sorted.

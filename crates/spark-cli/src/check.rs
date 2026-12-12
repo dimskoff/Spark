@@ -503,10 +503,12 @@ fn check_references(dir: &Path, report: &mut Report) {
 }
 
 /// Static checks of the game's assets: every `.wgsl` compiles and validates (the same check `Shader.load` runs),
-/// every `.png` / `.jpg` decodes, every `.gltf` / `.glb` parses.
+/// every game texture decodes, every `.gltf` / `.glb` parses.
 fn check_assets(dir: &Path, report: &mut Report) {
     let mut files = Vec::new();
-    files_with_ext(dir, dir, &["wgsl", "png", "jpg", "jpeg", "gltf", "glb", "fbx"], &mut files);
+    let mut extensions = engine::ImageData::SOURCE_EXTENSIONS.to_vec();
+    extensions.extend(["wgsl", "gltf", "glb", "fbx"]);
+    files_with_ext(dir, dir, &extensions, &mut files);
     for rel in files {
         let name = rel.to_string_lossy().replace('\\', "/");
         let full = dir.join(&rel);
@@ -515,7 +517,7 @@ fn check_assets(dir: &Path, report: &mut Report) {
             "wgsl" => std::fs::read_to_string(&full)
                 .map_err(|e| format!("cannot read: {e}"))
                 .and_then(|code| engine::shader::ShaderData::compile(&name, &code).map(|_| ())),
-            "png" | "jpg" | "jpeg" => engine::ImageData::load(&full).map(|_| ()),
+            ext if engine::ImageData::SOURCE_EXTENSIONS.contains(&ext) => engine::ImageData::load(&full).map(|_| ()),
             _ => engine::model::ModelData::load(&full, &mut engine::Assets::new()).map(|_| ()),
         };
         if let Err(e) = result {

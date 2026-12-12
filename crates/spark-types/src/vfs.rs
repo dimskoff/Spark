@@ -297,6 +297,13 @@ pub fn pack_root() -> Option<&'static Path> {
     MOUNTED.get().map(|m| m.root.as_path())
 }
 
+/// The index mounted at this exact game root. Identity recovery must not mix in
+/// unrelated loose files next to the executable when looking for a rename.
+pub fn mounted_pack(root: &Path) -> Option<&'static Pack> {
+    let m = MOUNTED.get()?;
+    (root.is_absolute() == m.root.is_absolute() && key_of(root) == m.root_key).then_some(&m.pack)
+}
+
 /// Lowercase, '/' separated, `.` / `..` resolved.
 fn key_of(path: &Path) -> String {
     let mut parts: Vec<String> = Vec::new();
