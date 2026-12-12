@@ -505,6 +505,18 @@ impl GiProbes {
         }
     }
 
+    /// A level may reuse the same grid and frame counter, but never the previous level's light.
+    /// Invalidate even while the effect is off: the next sync clears the texture before sampling.
+    pub(crate) fn level_changed(&mut self) {
+        self.off();
+        self.grid_key = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sample(&self, position: Vec3, normal: Vec3) -> [f32; 4] {
+        self.volume.as_ref().expect("GI volume").sample(position, normal)
+    }
+
     /// Stops sampling the grid (the texture keeps its last values, the shader ignores it).
     pub(crate) fn off(&mut self) {
         self.enabled = false;

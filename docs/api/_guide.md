@@ -614,7 +614,10 @@ overlap. `update` decides when the scene is captured again. `"once"` (default) c
 `"always"` keeps refreshing as capture capacity permits, including for moving objects or lamps. `"manual"` also
 supports explicit refresh with `p:update()`. Interactive frames use available captures as they complete. `resolution`
 (16 to 128 pixels, default 128) trades detail for capture cost; it is rounded down to a power of two. Probes capture the
-opaque scene without SSR, GI, fog or other probes. At most 8 exist; adding one more drops the oldest, and `alive` turns
+opaque scene without SSR, GI, fog or other probes. Each capture uses the sun, diffuse sky light and up to 16 local
+point or spot lights, including lights behind the main camera. Lights whose ranges reach the probe centre come first;
+ties go to nearer lamps. Capture lighting is unshadowed, so it can leak through a wall. Main-view light and shadow
+budgets are unchanged. At most 8 probes exist; adding one more drops the oldest, and `alive` turns
 false for a handle pushed out. Script-created probes are cleared on restart. A scene can also supply a
 [`[node.reflection_probe]` component](../SCENE_FORMAT.md#reflection-probes): scripts have priority within the same
 eight slots. A component does not create a Luau handle. `p.position`, `p.size`,

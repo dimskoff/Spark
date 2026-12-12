@@ -2607,6 +2607,7 @@ export type ReflectionProbeSpec = {
 -- A box-shaped capture of the scene, reflected by the surfaces inside it: a mirror in a hallway reflects the hallway
 -- instead of the sky. Outside every box, and where `blend` leaves room, surfaces keep reflecting the sky. At most 8
 -- probes exist at once; adding one more drops the oldest. Not saved with the scene.
+-- Captures include up to 16 nearby point/spot lights, even off camera, with no shadows. Use "always" for moving lights.
 declare function reflection_probe(spec: ReflectionProbeSpec): ReflectionProbe
 
 declare extern type ReflectionProbe with

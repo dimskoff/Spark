@@ -64,6 +64,9 @@ impl Renderer {
         let rs = &world.render;
         // Automatic exposure: poll last frame's meter and adapt before this frame's numbers are written. The result
         // reaches the shaders through the frame block (`fog_height.z`) and the `auto_exposure` post pass.
+        if level != self.seen_level {
+            self.exposure.forget();
+        }
         self.exposure_begin(rs.postfx.auto_exposure.as_ref(), world.time.dt);
         let samples = self.supported_samples(rs.msaa.max(1));
         self.ensure_scene_target(rs.internal_size(self.width, self.height), samples);
@@ -98,6 +101,7 @@ impl Renderer {
             self.ssr.forget();
             self.ssgi.forget();
             self.probes.level_changed();
+            self.gi_probes.level_changed();
         } else if cut {
             self.forget_history();
             self.forget_occlusion();
@@ -256,13 +260,13 @@ impl Renderer {
                 self.transmission.view(),
                 self.gi_probes.view(),
             );
-            // The capture passes bind the same resources with the probe frame uniform instead.
+            // A capture has its own camera and light list, including lamps behind the main camera.
             self.probe_frame_bind_group = frame_bind_group(
                 &self.device,
                 &self.frame_layout,
                 &self.probe_frame_buffer,
-                &self.lights_buffer,
-                &self.clusters_buffer,
+                &self.probes.lights,
+                &self.probes.clusters,
                 shadow_view,
                 &self.shadow_sampler,
                 sky_view,
@@ -1090,12 +1094,12 @@ impl Renderer {
         self.batches = batches;
         let nearest = world.render.filter == TextureFilter::Nearest;
         let bg = world.scene.background.to_linear();
+        let light_count = self.probes.upload_lights(&self.queue, &world.scene, &self.world_matrices, &self.world_visible, probe.position);
         for (face, color) in colors.iter().enumerate() {
             let (view, proj) = crate::probes::capture_view_proj(probe.position, face);
             let view_proj = proj * view;
-            // The capture runs as a normal opaque pass with the probe's camera: no lights, decals, shadows, SSR, GI,
-            // contact shadows, fog or debug view. Sky lighting (diffuse IBL) and the sun stay: they are what gives the
-            // captured room its own colour.
+            // Opaque surfaces receive diffuse IBL, the sun and a bounded set of unshadowed local lights.
+            // No camera shadow maps, decals, SSR, GI, other probes, contact shadows, fog or debug view.
             let mut pf = *base;
             pf.view_proj = view_proj.to_cols_array_2d();
             pf.view = view.to_cols_array_2d();
@@ -1105,7 +1109,7 @@ impl Renderer {
             pf.camera = [crate::probes::CAPTURE_NEAR, crate::probes::CAPTURE_FAR, std::f32::consts::FRAC_PI_2, 1.0];
             pf.screen = [size as f32, size as f32, size as f32, size as f32];
             pf.prev_view_proj = pf.view_proj;
-            pf.light_count = [0; 4];
+            pf.light_count = [light_count, 0, 0, 0];
             pf.shadow = [0.0; 4];
             pf.shadow_count = [0; 4];
             pf.light_shadow = [0.0; 4];

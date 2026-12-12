@@ -54,8 +54,8 @@ golden_tolerance = 0.001
 golden_max_bad = 0.001
 pack_frames = 5
 pack_golden = "e2e/golden/packed-scene.png"
-# Required renderer GPU tests: assets (3), mipmaps (2), skinning, probes (4), motion (4).
-gpu_render_tests_min = 14
+# Required renderer GPU tests: assets (3), mipmaps (2), skinning, probes (5), motion (4).
+gpu_render_tests_min = 15
 
 [[budgets.target]]
 package = "spark-physics"

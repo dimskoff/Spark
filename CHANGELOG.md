@@ -55,6 +55,8 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Rendering
 
+- Starting a new level clears diffuse bounce and automatic exposure, even with identical camera and grid settings.
+- `--bench` warns when periodic screenshots make the timing and reflection-refresh counts incomplete.
 - A packaged texture or model uses only the import cache shipped with it. Missing or stale derivatives fall back
   to the packed source instead of picking up unrelated data from the launch directory. Loose assets still reload.
 
@@ -63,6 +65,8 @@ read the entries below for your old version and the new one, fix the code, then 
 - Reflection probes refresh across frames in interactive runs. The renderer keeps one capture in flight and
   prefilters it on a worker on desktop. Removed, edited or replaced probes cannot publish a stale result.
   Screenshots wait for their probes to settle. Captured face rows now match the reflections' world directions.
+- A mirror can reflect a wall lit by a lamp behind the camera. Each probe captures up to 16 local point and
+  spot lights without shadow maps. Choose `update = "always"` to follow a moving or changing lamp.
 - BMP and WebP textures work in embedded Play, import, inspection and packed players alongside PNG and JPEG.
 - Imported color mipmaps are no longer used as linear roughness, metallic, occlusion or normal-map data.
   Terrain atlases keep their per-tile levels to avoid seams.

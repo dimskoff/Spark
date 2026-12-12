@@ -233,6 +233,9 @@ pub(crate) const GRID_Y: u32 = 9;
 pub(crate) const GRID_Z: u32 = 24;
 pub(crate) const CLUSTER_COUNT: usize = (GRID_X * GRID_Y) as usize * GRID_Z as usize;
 pub(crate) const MAX_CLUSTER_LIGHTS: usize = 128;
+/// A probe uses one conservative cluster for all six faces. Bound the direct-light work per captured fragment.
+pub(crate) const MAX_CAPTURE_LIGHTS: usize = 16;
+const _: () = assert!(MAX_CAPTURE_LIGHTS > 0 && MAX_CAPTURE_LIGHTS <= MAX_LIGHTS && MAX_CAPTURE_LIGHTS <= MAX_CLUSTER_LIGHTS);
 pub(crate) const HEADER_WORDS: usize = 8;
 pub(crate) const RANGE_WORDS: usize = 2;
 pub(crate) const INDEX_BASE: usize = HEADER_WORDS + RANGE_WORDS * CLUSTER_COUNT;

@@ -77,7 +77,9 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   and opaque-object motion, including deformed meshes, with previous-depth rejection. It does not provide
   independent vectors for transparent layers. Reflection probes share one outstanding capture and a desktop
   filtering worker; interactive frames can use the previous valid result while a refresh runs. Authored probes follow
-  their scene nodes. The CLI reports refresh latency separately from the frame budget; the editor Profiler shows a
+  their scene nodes. Each capture uses a separate list of up to 16 local lights, including off-camera point and
+  spot lights. The capture has no shadows; the main view keeps its own clusters and shadow budget.
+  The CLI reports refresh latency separately from the frame budget; the editor Profiler shows a
   bounded live sample, not the result of a release benchmark. Cascaded sun shadows,
   PBR/IBL with clear coat and fabric sheen, decals (`decals.add`), screen-space reflections and screen-space GI from the
   previous frame (`graphics.ssr`, `graphics.ssgi`), contact shadows, height fog, an atmosphere sky that follows the sun, volumetric sun

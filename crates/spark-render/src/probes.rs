@@ -17,7 +17,9 @@ use spark_core::{Mat4, ObjectId, Vec3, World};
 
 use crate::consts::*;
 use crate::ibl::*;
+use crate::limits::{HEADER_WORDS, MAX_CAPTURE_LIGHTS, RANGE_WORDS};
 use crate::stats::ProbeRefresh;
+use crate::uniforms::LightUniform;
 
 /// Group 0 binding of the probe records.
 pub(crate) const PROBE_BUFFER_BINDING: u32 = 18;
@@ -36,6 +38,10 @@ pub(crate) const CAPTURE_MIPS: u32 = 4;
 pub(crate) const CAPTURE_NEAR: f32 = 0.05;
 /// Far plane of a probe capture (m): a level or a skybox farther than this is outside every practical probe box.
 pub(crate) const CAPTURE_FAR: f32 = 100.0;
+
+// The same storage layout as clusters.rs, but a single range covers the entire cubemap.
+const CAPTURE_INDEX_BASE: usize = HEADER_WORDS + RANGE_WORDS;
+const CAPTURE_CLUSTER_WORDS: usize = CAPTURE_INDEX_BASE + MAX_CAPTURE_LIGHTS;
 
 /// Matches `struct ReflectionProbeRecord` in `sky.wgsl`.
 #[repr(C)]
@@ -77,6 +83,9 @@ impl ProbeOwner {
 
 pub(crate) struct Probes {
     pub(crate) buffer: wgpu::Buffer,
+    /// Scratch bindings 6 and 10 used only by the probe frame group, never by the main view.
+    pub(crate) lights: wgpu::Buffer,
+    pub(crate) clusters: wgpu::Buffer,
     cube: wgpu::Texture,
     /// `CubeArray` view of `cube` bound to the surface and skybox shaders.
     pub(crate) view: wgpu::TextureView,
@@ -211,8 +220,18 @@ impl Probes {
         });
         let view =
             cube.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::CubeArray), ..Default::default() });
+        let storage = |label, size: usize| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
         Self {
             buffer,
+            lights: storage("spark probe lights", size_of::<[LightUniform; MAX_CAPTURE_LIGHTS]>()),
+            clusters: storage("spark probe light indices", size_of::<[u32; CAPTURE_CLUSTER_WORDS]>()),
             cube,
             view,
             capture: Capture::new(device, scene_format),
@@ -228,6 +247,26 @@ impl Probes {
             #[cfg(not(target_arch = "wasm32"))]
             filter: None,
         }
+    }
+
+    /// One upload per cube, not per face. A 1x1x1 grid always selects range zero, regardless of the face's view.
+    /// Its list contains just the packed indices; the usual shader still tests distance, cone and surface normal.
+    pub(crate) fn upload_lights(&self, queue: &wgpu::Queue, scene: &spark_core::Scene, mats: &[Mat4], vis: &[bool], origin: Vec3) -> u32 {
+        let mut lights = [LightUniform::zeroed(); MAX_CAPTURE_LIGHTS];
+        let count = crate::lighting::collect_probe_lights(scene, mats, vis, origin, &mut lights);
+        if count == 0 {
+            return 0; // cluster_light_range skips both buffers when frame.light_count.x is zero.
+        }
+        let mut words = [0u32; CAPTURE_CLUSTER_WORDS];
+        let base = CAPTURE_INDEX_BASE as u32;
+        words[..HEADER_WORDS].copy_from_slice(&[1, 1, 1, RANGE_WORDS as u32, HEADER_WORDS as u32, base, count as u32, 0]);
+        words[HEADER_WORDS..CAPTURE_INDEX_BASE].copy_from_slice(&[base, count as u32]);
+        for (i, index) in words[CAPTURE_INDEX_BASE..].iter_mut().take(count).enumerate() {
+            *index = i as u32;
+        }
+        queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights[..count]));
+        queue.write_buffer(&self.clusters, 0, bytemuck::cast_slice(&words[..CAPTURE_INDEX_BASE + count]));
+        count as u32
     }
 
     /// The capture scratch target, for the passes the renderer records into it.
@@ -620,14 +659,25 @@ mod tests {
         let Some(mut renderer) = crate::test_support::gpu_renderer(32, 32) else { return };
         renderer.set_occlusion(false);
         let mut world = World::new();
-        world.add_mesh(spark_core::MeshData::cube(1.0));
+        let cube = world.add_mesh(spark_core::MeshData::cube(1.0));
+        let wall = world.spawn(cube, spark_core::Material::unlit(spark_core::Color::rgb(1.0, 0.0, 0.0)));
+        world.scene[wall].transform.position = Vec3::NEG_X * 2.5;
+        world.scene[wall].transform.scale = Vec3::new(0.5, 6.0, 6.0);
+        world.render.gi_probes =
+            Some(spark_core::render::GiProbes { min: Vec3::splat(-3.0), max: Vec3::splat(3.0), spacing: 1.0, ..Default::default() });
         let probe = ReflectionProbe { resolution: 16, ..Default::default() };
         let first = world.reflection_probes.add(probe);
         renderer.draw_timed(&world).unwrap();
+        assert!(renderer.gi_probes.sample(Vec3::ZERO, Vec3::NEG_X)[0] > 0.01);
         let mut other = World::new();
+        // Keep the frame number and grid identical: only the world changed. The 7³ grid exceeds
+        // two frame budgets, so a stale centre cannot be fixed by an incidental second trace.
+        other.render.gi_probes = world.render.gi_probes;
         let plane = other.add_mesh(spark_core::MeshData::plane(2.0, 2.0));
         assert_eq!(other.reflection_probes.add(probe), first);
         renderer.draw_timed(&other).unwrap();
+        let clear = renderer.gi_probes.sample(Vec3::ZERO, Vec3::NEG_X);
+        assert!(clear[3] > 0.99 && clear[0] == 0.0, "{clear:?}");
         assert_eq!(renderer.last_stats().probe_refresh.stale, 1);
         assert_eq!(renderer.meshes[plane.0 as usize].as_ref().unwrap().index_count, 6);
         assert_eq!(renderer.probes.pending.as_ref().unwrap().key.level, level_key(&other));
@@ -674,6 +724,58 @@ mod tests {
         assert!(!renderer.probes.is_pending());
         assert_eq!(renderer.probes.count, 0);
         assert!(renderer.probes.captured.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn always_probes_follow_off_camera_point_and_spot_lights() {
+        use spark_core::{Color, Light, Material, MeshData, Quat};
+
+        let _guard = crate::test_support::gpu_guard();
+        let Some(mut renderer) = crate::test_support::gpu_renderer(32, 32) else { return };
+        renderer.set_occlusion(false);
+        renderer.set_gpu_culling(false);
+        let mut world = World::new();
+        world.scene.sun.intensity = 0.0;
+        world.scene.ambient = Color::BLACK;
+        world.scene.background = Color::BLACK;
+        world.scene.camera.position = Vec3::Z * 2.4;
+        world.scene.camera.look_at(Vec3::ZERO);
+        let cube = world.add_mesh(MeshData::cube(1.0));
+        world.spawn(cube, Material::pbr(Color::WHITE, 1.0, 0.05));
+        let wall = world.spawn(cube, Material::color(Color::WHITE));
+        world.scene[wall].transform.position = Vec3::Z * 5.0;
+        world.scene[wall].transform.scale = Vec3::new(12.0, 12.0, 1.0);
+        world.reflection_probes.add(ReflectionProbe {
+            position: Vec3::Z * 2.0,
+            size: Vec3::splat(8.0),
+            resolution: 32,
+            update: ProbeUpdate::Always,
+            ..Default::default()
+        });
+
+        // A whole budget of distant lamps precedes the one that can reach the white wall.
+        // All are behind the camera and outside the mirror's direct lighting range.
+        for i in 0..MAX_CAPTURE_LIGHTS {
+            let far = world.spawn_empty();
+            world.scene[far].transform.position = Vec3::Z * (8.0 + i as f32);
+            world.scene[far].light = Some(Light::point(Color::WHITE, 1.0, 0.5));
+        }
+        let pivot = world.spawn_empty();
+        let lamp = world.spawn_empty();
+        world.scene.set_parent(lamp, Some(pivot)).unwrap();
+        world.scene[pivot].transform.position = Vec3::Z * 3.9;
+        world.scene[lamp].light = Some(Light::point(Color::rgb(1.0, 0.0, 0.0), 4.0, 1.3));
+        let red = renderer.screenshot(&world).unwrap().pixel(16, 16);
+        assert_eq!(renderer.last_stats().cluster_lights, 0);
+        assert!(red[0] > 100 && red[2] < 30, "expected the point-lit reflection: {red:?}");
+
+        world.scene[lamp].light = Some(Light::spot(Color::rgb(0.0, 0.0, 1.0), 4.0, 1.3, std::f32::consts::FRAC_PI_2, 0.2));
+        world.scene[pivot].transform.rotation = Quat::from_rotation_y(std::f32::consts::PI);
+        let blue = renderer.screenshot(&world).unwrap().pixel(16, 16);
+        assert!(blue[2] > 100 && blue[0] < 30, "expected the spot-lit reflection: {blue:?}");
+        world.scene[pivot].transform.rotation = Quat::IDENTITY;
+        let dark = renderer.screenshot(&world).unwrap().pixel(16, 16);
+        assert!(dark[0] < 30 && dark[2] < 30, "spot turned away from the wall: {dark:?}");
     }
 
     #[test]

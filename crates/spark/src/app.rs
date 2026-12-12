@@ -1036,6 +1036,7 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     };
     let mut next_event = 0;
     let mut bench = Bench::default();
+    let mut capture_draws = 0u64;
     let shots_base = app.args.screenshot.clone().unwrap_or_else(|| PathBuf::from("frame.png"));
     let mut last = Instant::now();
     // RND-TIMETRAVEL: `--snapshot-ring N` keeps the last N frames in memory; `--snapshot-out PATH` saves the newest
@@ -1102,6 +1103,7 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
         if let Some(n) = app.args.screenshot_every
             && world.time.frame.is_multiple_of(n)
         {
+            capture_draws += 1;
             let path = numbered(&shots_base, world.time.frame);
             match renderer.as_mut().expect("renderer").screenshot(&world).and_then(|image| image.save_png(&path)) {
                 Ok(()) => log::info!("screenshot saved: {}", path.display()),
@@ -1127,6 +1129,15 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     let bench_output = app.args.bench.then(|| {
         let r = renderer.as_ref().expect("renderer");
         let mut report = bench.json(r.info(), r.last_stats(), (w, h), world.scene.len());
+        // A still renders the scene again and can synchronously publish a pending probe.
+        // Leave recording + benchmarking available for debugging, never as isolated measurements.
+        if capture_draws > 0 {
+            report["capture_draws"] = capture_draws.into();
+            let warning = "Extra screenshot draws are excluded from timings and can complete probes outside the sample. Repeat without --screenshot-every for performance measurements.";
+            report["measurement_warning"] = warning.into();
+            report["probe_refresh"]["incomplete"] = true.into();
+            log::warn!("{warning}");
+        }
         let (gpu_mesh_bytes, gpu_texture_bytes) = r.asset_memory_bytes();
         let resources = serde_json::json!({
             "mesh_bytes": world.assets.mesh_bytes(),

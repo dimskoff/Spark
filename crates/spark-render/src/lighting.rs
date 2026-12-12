@@ -1,9 +1,10 @@
 //! Light collection and shadow maps: sun cascade-less map, point / spot shadow cubes.
 
-use spark_core::{Mat4, Vec3, Vec4};
+use spark_core::{Light, Mat4, ObjectId, Vec3, Vec4};
 
 use crate::consts::*;
 use crate::culling::*;
+use crate::limits::MAX_CAPTURE_LIGHTS;
 use crate::renderer::*;
 use crate::resources::*;
 use crate::uniforms::*;
@@ -17,39 +18,54 @@ pub(crate) struct SelectedLights {
     pub(crate) shadows: Vec<ShadowRequest>,
 }
 
+/// Visibility here is inherited from the scene tree, not culled to any one camera.
+fn active_lights<'a>(
+    scene: &'a spark_core::Scene,
+    mats: &'a [Mat4],
+    vis: &'a [bool],
+) -> impl Iterator<Item = (ObjectId, Light, &'a Mat4, Vec3)> {
+    scene.iter().filter_map(move |(id, obj)| {
+        let light = obj.light?;
+        let i = id.index() as usize;
+        if light.intensity <= 0.0 || !vis[i] {
+            return None;
+        }
+        let m = &mats[i];
+        Some((id, light, m, m.transform_point3(Vec3::ZERO)))
+    })
+}
+
+/// Both views use the same world-space cone and linear intensity. Only the main view assigns shadow slots later.
+fn light_uniform(light: Light, m: &Mat4, pos: Vec3) -> LightUniform {
+    let dir = m.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
+    let c = light.color.to_linear();
+    let li = light.intensity;
+    let (spot, outer, inner) = match light.kind {
+        spark_core::LightKind::Point => (0.0, -2.0, -1.0),
+        spark_core::LightKind::Spot { angle, softness } => {
+            let half = angle * 0.5;
+            (1.0, half.cos(), (half * (1.0 - softness.clamp(0.0, 1.0))).cos())
+        }
+    };
+    LightUniform {
+        position: pos.extend(light.range).to_array(),
+        color: [c[0] * li, c[1] * li, c[2] * li, spot],
+        direction: dir.extend(outer).to_array(),
+        params: [inner, 0.0, 0.0, 0.0],
+    }
+}
+
 /// Lights that can touch the view (sphere vs frustum), closest first, packed for the shader.
 /// Always sorted, ties broken by object index, so the chosen set does not flicker between frames.
 /// Keeps at most [`MAX_LIGHTS`]; the rest are counted in [`SelectedLights::dropped`] and do not ask for shadow maps.
 pub(crate) fn collect_lights(scene: &spark_core::Scene, mats: &[Mat4], vis: &[bool], planes: &[Vec4; 6]) -> SelectedLights {
     let cam = scene.camera.position;
     let mut found: Vec<(f32, spark_core::ObjectId, LightUniform, bool)> = Vec::new();
-    for (id, obj) in scene.iter() {
-        let Some(light) = obj.light else { continue };
-        let i = id.index() as usize;
-        if light.intensity <= 0.0 || !vis[i] {
-            continue;
-        }
-        let m = mats[i];
-        let pos = m.transform_point3(Vec3::ZERO);
+    for (id, light, m, pos) in active_lights(scene, mats, vis) {
         if sphere_outside(planes, pos, light.range) {
             continue;
         }
-        let dir = m.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
-        let c = light.color.to_linear();
-        let li = light.intensity;
-        let (spot, outer, inner) = match light.kind {
-            spark_core::LightKind::Point => (0.0, -2.0, -1.0),
-            spark_core::LightKind::Spot { angle, softness } => {
-                let half = angle * 0.5;
-                (1.0, half.cos(), (half * (1.0 - softness.clamp(0.0, 1.0))).cos())
-            }
-        };
-        let u = LightUniform {
-            position: pos.extend(light.range).to_array(),
-            color: [c[0] * li, c[1] * li, c[2] * li, spot],
-            direction: dir.extend(outer).to_array(),
-            params: [inner, 0.0, 0.0, 0.0],
-        };
+        let u = light_uniform(light, m, pos);
         found.push(((pos.distance(cam) - light.range).max(0.0), id, u, light.shadows));
     }
     found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.index().cmp(&b.1.index())));
@@ -65,6 +81,37 @@ pub(crate) fn collect_lights(scene: &spark_core::Scene, mats: &[Mat4], vis: &[bo
         lights.push(u);
     }
     SelectedLights { lights, dropped, shadows }
+}
+
+/// Keep the nearest influence volumes, then the nearest lamps within them. Break ties by object index.
+/// The six 90-degree frusta form a cube, not a sphere: don't discard lamps near its corners.
+pub(crate) fn collect_probe_lights(
+    scene: &spark_core::Scene,
+    mats: &[Mat4],
+    vis: &[bool],
+    origin: Vec3,
+    out: &mut [LightUniform; MAX_CAPTURE_LIGHTS],
+) -> usize {
+    let mut ranks = [(0.0, 0.0, 0); MAX_CAPTURE_LIGHTS];
+    let mut count = 0;
+    for (id, light, m, pos) in active_lights(scene, mats, vis) {
+        let delta = pos - origin;
+        if delta.abs().max_element() > crate::probes::CAPTURE_FAR + light.range {
+            continue;
+        }
+        let distance = delta.length();
+        let rank = ((distance - light.range).max(0.0), distance, id.index());
+        let at = ranks[..count].partition_point(|key| *key < rank);
+        if at == MAX_CAPTURE_LIGHTS {
+            continue;
+        }
+        count = (count + 1).min(MAX_CAPTURE_LIGHTS);
+        ranks.copy_within(at..count - 1, at + 1);
+        out.copy_within(at..count - 1, at + 1);
+        ranks[at] = rank;
+        out[at] = light_uniform(light, m, pos);
+    }
+    count
 }
 
 /// Gives the closest shadow requests a slot (a light keeps the slot it had) and picks which cubes to render:

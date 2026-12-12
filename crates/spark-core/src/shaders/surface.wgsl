@@ -244,7 +244,7 @@ fn cluster_index(world_pos: vec3<f32>) -> u32 {
 // (offset, count) of the light list of the cluster of that point: `offset` is an absolute word index into
 // `clusters`, `count` how many light indices follow it. A count of 0 means no local light reaches there.
 fn cluster_light_range(world_pos: vec3<f32>) -> vec2<u32> {
-    // Probe captures share the main camera's bindings but never its view-dependent cluster lists.
+    // Probe captures use a separate 1×1×1 grid; the zero-light path need not read either buffer.
     if (frame.light_count.x == 0u) {
         return vec2<u32>(0u);
     }
