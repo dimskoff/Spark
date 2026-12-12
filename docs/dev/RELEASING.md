@@ -3,13 +3,21 @@
 A release is built and verified locally. GitHub Actions may mirror the process when available, but it is not a
 prerequisite and is not the source of truth.
 
+The manual Windows preview workflow runs the same gate on a Windows x64 runner labeled `spark-desktop`.
+The runner needs a usable GPU and desktop session, Python, Git and the native build tools described below.
+The workflow keeps the report and, after success, the verified archive. Publication is a separate manual step.
+This source snapshot does not contain the private evaluator or the 14 gameplay scenarios. The ordinary gate and
+workflow **must fail preflight** until their required fixtures ship in the candidate. A [private run](#private-fixture-run-not-a-self-contained-release)
+can exercise the same checks but cannot qualify the archive for publication.
+
 ## 1. Prepare
 
 1. Close every release-blocking risk in `STATUS.md` or state the platform the release does not support.
 2. Update `[workspace.package].version` in `Cargo.toml` and the matching `CHANGELOG.md` section.
 3. Prepare the exact candidate commit in a clean checkout on each platform being accepted. Install Python 3.11+ and Rustup. On
-   Windows, install Git for Windows. On Linux, install the ALSA, udev, xkbcommon and D-Bus development libraries and
-   use a running display server. CI uses Xvfb on Linux. A usable wgpu adapter is required: a renderer test that
+   Windows, install Git for Windows and the Visual Studio Build Tools C++ desktop workload with the x64 MSVC headers,
+   libraries and a Windows SDK. On Linux, install the ALSA, udev, xkbcommon and D-Bus development libraries and
+   use a running display server. Xvfb can provide the display on Linux. A usable wgpu adapter is required: a renderer test that
    cannot create a device fails the gate instead of skipping.
 4. Install the pinned dependency checkers and the pinned luau-lsp analyzer with
    `python tools/verify.py --install-tools` (`python3` on Unix if needed). The analyzer is downloaded from its
@@ -24,13 +32,16 @@ python tools/verify.py --snapshot --jobs 2
 python3 tools/verify.py --snapshot --jobs 2
 ```
 
-   `-Snapshot` exports HEAD to `target/gate-snapshot/<sha>` and runs the gate there, so the evidence names a
-   commit and not a working tree. The full gate refuses a dirty checkout on purpose; use
+   `--snapshot` exports HEAD to a fresh directory under `target/gate-snapshot/`, checks the source digest before and
+   after the run, and keeps Cargo outputs separate by revision in `target/gate-build/<sha16>`.
+   The full gate refuses a dirty checkout on purpose; use
    `python tools/verify.py --quick` (format, Clippy, the gate's regressions, debug workspace tests) while iterating.
    The gate runs the ignored measurement tests with their recorded budgets and compares every golden, including
    the packed game, against the committed image.
 
-5. Read `target/release-gate/report.json`. It records the commit SHA, platform, architecture, detected GPU, and
+5. Read `target/release-gate/report.json`. Check the run timestamps, `completed`, `passed` and source first.
+   A working tree with `dirty_at_start: true` names its parent commit, not a verified release. The snapshot
+   reports the digest of the exported files. The report records the commit SHA, platform, architecture, detected GPU, and
    each check's result and any failure or skip reason. Every required check must pass. Preserve the report
    alongside the archive. Quick mode is a development check.
 6. Perform the manual editor, input, audio and native-dialog checks on each supported platform, including a clean
@@ -38,16 +49,47 @@ python3 tools/verify.py --snapshot --jobs 2
    a PATH with no Rust tools. It opens the scene project in the installed GUI editor and waits for a frame.
    Windows is the desktop preview target. Linux and macOS remain verification targets until accepted.
 
+### Private fixture run (not a self-contained release)
+
+The snapshot runs the gate and matrix committed at HEAD. It never imports untracked scenarios
+or an evaluator from the working tree by default. Missing required inputs block acceptance.
+The quick check uses the working tree, including local tests, and is not release evidence.
+
+To run the same checks with explicitly supplied, reviewed inputs, use all three options together:
+
+```sh
+python3 tools/verify.py --snapshot --jobs 2 --scenario-pack /private/scenarios.zip --scenario-sha256 "$ZIP_SHA256" --bench-dir /private/bench
+```
+
+The ZIP must contain only the original 14 files named `examples/<game>/tests/<name>.luau`
+(no directory entries). The evaluator directory supplies `bench.py`, `README.md`, `tasks/` and `tests/`;
+results and Python caches are not inputs. It contains executable Python and task commands. Use only a
+trusted evaluator. The gate pins the relative names and bytes of both trees in the release matrix and
+checks the ZIP hash separately before staging private copies outside the exported source. A digest
+identifies reviewed code; it is not a sandbox. The ordinary selftest and task 9 still run.
+
+The `desktop-external` report and archives go only to `target/release-gate/external-fixtures/`.
+The report records the commit, unmodified source digest, ZIP and fixture digests, and `self_contained: false`.
+Even a pass here does not replace the ordinary snapshot report or qualify its archive for publication.
+
 ## 2. Build distribution files
 
 The full gate builds the locked release CLI and GUI editor, packages both executables, tests a fresh install and
-reinstall, and verifies that the installer rejects a broken editor. It runs the template and example catalog,
-scenarios and golden comparisons in [the desktop matrix](../../tools/release-matrix.toml). The installed CLI builds
+reinstall, and verifies that a missing, broken or mismatched editor is rejected without replacing the old pair or
+unrelated files in the install directory. Both installed executables must report the
+candidate version and commit. The gate enumerates templates with `spark new --list-templates`, finds games and
+scenarios under `examples/`, and compares the baselines listed in [the desktop matrix](../../tools/release-matrix.toml). The installed CLI builds
 a packed game, which is then copied out of the project and run without source files. The archive and its SHA-256
 file are in `target/release-gate/`. Keep the archive that passed these checks for the candidate SHA.
 
-CI invokes the same gate. The release workflow collects the verified archives from that run and combines their
-checksums into a single `SHA256SUMS` file. Local releases should use the same verified archives and checksum list.
+Close running Spark processes before updating. Both installers compare CLI and editor versions and revisions
+before replacing either executable. Legacy pairs without a revision are compared by version only. For a CLI-only
+archive, explicitly set `SPARK_CLI_ONLY=1` and choose a `SPARK_BIN` with no existing editor. This never updates just
+the CLI beside an older editor. If Windows keeps a backup locked, the installer prints its exact path. Check the
+new installation and close the old process before removing that backup. Incomplete rollback leaves the recovery
+directory in place and reports its location.
+
+Assemble `SHA256SUMS` from the individual `.sha256` files produced by the gate for this release.
 
 ## 3. Sign and publish
 
@@ -59,9 +101,7 @@ minisign -Sm SHA256SUMS -s spark.key
 ```
 
 Keep `spark.key` offline and never commit it. Publish `spark.pub` in the repository and website. Preview self-update
-is disabled. Manual checksum verification protects against corruption but not a compromised release page; state
-that limitation plainly. Re-enable the updater only after the [signed update path](ROADMAP.md#2-safe-project-changes-and-distribution)
-is accepted.
+is disabled. Keep it disabled until the updater verifies a signed checksum list using the published key.
 
 Create and push the version tag only after the local artifacts are reproducible:
 
@@ -71,7 +111,7 @@ git push origin vX.Y.Z
 ```
 
 Attach archives, individual `.sha256` files, `SHA256SUMS`, its signature when available, and the manual installers.
-Test a fresh install against the draft. The desktop gate checks that the installed preview's `spark update` refuses
+Test a fresh install against the draft. The desktop gate checks that the installed preview's `spark update --self` refuses
 unsigned and corrupt local inputs without replacing the installed pair. Publish after the owner approves distribution.
 
 ## 4. Post-release verification

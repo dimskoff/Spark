@@ -1,0 +1,328 @@
+"""Regressions for conditions that must block desktop acceptance."""
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import verify
+
+
+class VerifyTests(unittest.TestCase):
+    def test_external_inputs_never_publish_the_ordinary_report_or_stage_changed_evaluator_code(self):
+        import hashlib
+        import zipfile
+
+        def pin(name, data):
+            return hashlib.sha256(name.encode() + b"\0" + hashlib.sha256(data).digest()).hexdigest()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work, bench, out = root / "candidate", root / "bench", root / "out"
+            work.mkdir()
+            (work / "examples/game").mkdir(parents=True)
+            bench.mkdir()
+            (bench / "bench.py").write_bytes(b"edited")
+            archive, name, data = root / "private.zip", "examples/game/tests/play.luau", b"-- game"
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr(name, data)
+            pins = {"scenarios_sha256": pin(name, data), "bench_sha256": pin("bench.py", b"reviewed")}
+            args = SimpleNamespace(bench_dir=bench, scenario_pack=archive,
+                                   scenario_sha256=hashlib.sha256(archive.read_bytes()).hexdigest())
+            with (patch.object(verify, "ROOT", work), patch.object(verify, "DIST", out),
+                  patch.object(verify, "head_sha", return_value="a" * 40), patch.object(verify, "run", return_value=""),
+                  patch.dict(verify.MATRIX, {"external_fixtures": pins, "checks": {"scenarios_min": 1}})):
+                stage = root / "stage"
+                gate = verify.Gate("desktop-external")
+                with self.assertRaisesRegex(ValueError, "bench: names or bytes"):
+                    verify.external_inputs(args, gate, stage)
+                self.assertFalse(stage.exists())
+                (bench / "bench.py").write_bytes(b"reviewed")
+                verify.external_inputs(args, gate, stage)
+                self.assertEqual((stage / name).read_bytes(), data)
+                self.assertFalse((work / name).exists())
+                self.assertFalse(gate.report["self_contained"])
+                self.assertEqual(gate.save(), out / "external-fixtures/report.json")
+                self.assertFalse((out / "report.json").exists())
+
+    def test_scenario_discovery_matches_recursive_spark_test_filters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            tests = project / "tests"
+            for name in ("ch1/play.luau", "ch1/_fixture.luau", ".setup.luau", "api.d.luau", "snapshots/old.luau",
+                         "nested/snapshots/old.luau", "_helpers/x.luau", ".history/x.luau", "case.LUAU"):
+                path = tests / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            self.assertEqual(verify.scenarios(project), [tests / "ch1/play.luau"])
+
+    def test_release_workspace_tests_cannot_be_filtered_by_the_job_count(self):
+        with patch.object(verify, "run", return_value="test result: ok. 95 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out") as run:
+            verify.release_workspace_tests(("cargo",), ("-j", "2"), {})
+            self.assertEqual(run.call_args.args, ("cargo", "test", "--locked", "--release", "--workspace",
+                                                 "-j", "2", "--", "--show-output"))
+            with self.assertRaisesRegex(ValueError, "jobs"):
+                verify.release_workspace_tests(("cargo",), "2", {})
+            run.return_value = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out"
+            with self.assertRaisesRegex(ValueError, "filtered"):
+                verify.release_workspace_tests(("cargo",), ("-j", "2"), {})
+            run.return_value = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
+            with self.assertRaisesRegex(ValueError, "no tests"):
+                verify.release_workspace_tests(("cargo",), ("-j", "2"), {})
+
+    def test_update_smoke_never_requests_a_package_update(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            spark = work / verify.FILES[0]
+            for name in verify.FILES[:2]:
+                (work / name).write_bytes(b"installed")
+            error = "self-update is disabled in this preview"
+            body = json.dumps({"command": "update", "ok": False, "exit_code": 1, "stderr": error})
+            with patch.object(verify.subprocess, "run", side_effect=[
+                subprocess.CompletedProcess([], 1, "", error),
+                subprocess.CompletedProcess([], 1, body, ""),
+            ]) as run:
+                verify.check_preview_update(spark, work, {}, work / "test.zip")
+                self.assertEqual([call.args[0] for call in run.call_args_list],
+                                 [[spark, "update", "--self"], [spark, "update", "v0.1.0", "--json"]])
+
+    def test_matrix_is_one_line_json_that_actions_can_expand(self):
+        # A caller feeding this output to GitHub Actions' fromJSON needs one non-empty JSON line.
+        out = subprocess.run(
+            [sys.executable, "-B", str(verify.TOOLS / "verify.py"), "--matrix"],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        self.assertEqual(out.count("\n"), 1, "the matrix must be a single line")
+        matrix = json.loads(out)
+        self.assertTrue(matrix["include"], "an empty matrix would skip the desktop gate")
+        for entry in matrix["include"]:
+            for key in ("name", "os", "arch", "runner", "archive"):
+                self.assertIn(key, entry)
+            self.assertTrue(entry["runner"], entry)
+
+    def test_missing_playground_golden_is_manifest_drift(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(verify, "ROOT", Path(tmp)):
+            examples = verify.ROOT / "examples"
+            goldens = examples / "_golden"
+            goldens.mkdir(parents=True)
+            for name, golden in verify.MATRIX["goldens"].items():
+                project = examples / name
+                project.mkdir(parents=True)
+                (project / "main.luau").touch()
+                (goldens / f"{golden}.png").touch()
+            for n in range(verify.MATRIX["checks"]["examples_min"]):
+                demo = examples / f"demo-{n}"
+                demo.mkdir()
+                (demo / "main.luau").touch()
+            tests = demo / "tests"
+            tests.mkdir()
+            for n in range(verify.MATRIX["checks"]["scenarios_min"]):
+                (tests / f"scenario-{n}.luau").touch()
+            verify.check_catalog()
+            (tests / "scenario-0.luau").unlink()
+            with self.assertRaisesRegex(ValueError, "coverage regression.*scenarios"):
+                verify.check_catalog()
+            (goldens / "playground.png").unlink()
+            with self.assertRaisesRegex(ValueError, "missing.*playground"):
+                verify.check_catalog()
+
+    def test_examples_are_found_even_without_a_baseline_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "showcase" / "new-demo"
+            tests = project / "tests"
+            tests.mkdir(parents=True)
+            (project / "main.luau").touch()
+            scenario = tests / "smoke.luau"
+            scenario.touch()
+            self.assertEqual(verify.example_projects(root), ["showcase/new-demo"])
+            self.assertEqual(verify.scenarios(project), [scenario])
+
+    def test_checksums_end_with_lf_so_sha256sum_accepts_them(self):
+        """The publish job verifies these on Linux; a CRLF line leaves a trailing \\r in the name."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            root, release = tmp / "root", tmp / "release"
+            root.mkdir()
+            release.mkdir()
+            for name in [*verify.FILES[2:], "install.ps1", "install.sh"]:
+                (root / name).write_bytes(b"x")
+            for name in verify.FILES[:2]:
+                (release / name).write_bytes(b"bin")
+            archive = tmp / "spark-test.zip"
+            with patch.object(verify, "ROOT", root), patch.object(verify, "RELEASE", release):
+                for windows in (True, False):
+                    with patch.object(verify, "WINDOWS", windows):
+                        digest = verify.make_archive(archive)
+                        os.utime(release / verify.FILES[0], (315532800, 315532800))
+                        self.assertEqual(digest, verify.make_archive(tmp / "copy"))
+                        verify.extract_installer(archive, tmp)
+                        self.assertEqual((tmp / ("install.ps1" if windows else "install.sh")).read_bytes(), b"x")
+            data = archive.with_name(archive.name + ".sha256").read_bytes()
+            self.assertNotIn(b"\r", data, "a CRLF checksum breaks sha256sum -c on the Linux publish job")
+            self.assertTrue(data.endswith(b"\n"))
+
+    def test_unix_artifacts_run_on_the_cargo_volume_with_the_desktop_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target, home = Path(tmp) / "target", Path(tmp) / "home"
+            target.mkdir()
+            home.mkdir()
+            cookie = home / ".Xauthority"
+            env = {"HOME": str(home), "DISPLAY": ":1"}
+            with (patch.object(verify, "WINDOWS", False), patch.object(verify, "TARGET", target),
+                  patch.object(sys, "platform", "linux"), patch.dict(os.environ, env, clear=True),
+                  patch.object(verify.shutil, "which", return_value=None), verify.artifact_workspace("smoke ") as tmpdir):
+                work = Path(tmpdir)
+                self.assertEqual(work.parent, target)
+                self.assertNotIn("XAUTHORITY", verify.artifact_env(work))
+                cookie.touch()
+                isolated = verify.artifact_env(work)
+                self.assertEqual(isolated["XAUTHORITY"], str(cookie))
+                self.assertEqual(isolated["TMPDIR"], str(work))
+                self.assertEqual(isolated["HOME"], str(work / "profile" / "HOME"))
+                self.assertFalse((Path(isolated["HOME"]) / cookie.name).exists())
+                os.environ["XAUTHORITY"] = "/session/custom"
+                self.assertEqual(verify.artifact_env(work)["XAUTHORITY"], "/session/custom")
+
+    def test_installer_cannot_mask_a_non_executable_unix_archive_entry(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(verify, "WINDOWS", False), patch.object(verify, "ROOT", Path(tmp)):
+            archive = Path(tmp) / "spark-test.tar.gz"
+            (Path(tmp) / "install.sh").write_bytes(b"x")
+            names = [*verify.FILES[:2], "install.sh"]
+            for missing_mode in names:
+                with self.subTest(missing_mode=missing_mode):
+                    with tarfile.open(archive, "w:gz") as bundle:
+                        for name in names:
+                            item = tarfile.TarInfo(name)
+                            item.mode, item.size = (0o644 if name == missing_mode else 0o755), 1
+                            bundle.addfile(item, io.BytesIO(b"x"))
+                    with self.assertRaisesRegex(ValueError, "executable file named " + missing_mode):
+                        verify.extract_installer(archive, Path(tmp))
+
+    def test_scenario_tests_run_with_ci_so_a_missing_snapshot_fails(self):
+        # Without --ci, spark test writes a missing snapshot and exits 0: the first run blesses
+        # whatever the game happens to render. The gate must pass --ci.
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "game"
+            (project / "tests").mkdir(parents=True)
+            (project / "main.luau").touch()
+            (project / "tests" / "sequence.luau").touch()
+            calls = []
+            with patch.object(verify, "run", lambda *args, **kwargs: calls.append([str(a) for a in args])):
+                verify.test_project("spark", project, Path(tmp), {})
+            self.assertEqual(calls[0][:2], ["spark", "test"])
+            self.assertIn("--ci", calls[0], "the gate must not let spark test write a snapshot")
+
+    def test_a_gpu_run_below_the_baseline_is_not_a_pass(self):
+        baseline = verify.gpu_minimum()
+        self.assertGreater(baseline, 1, "a baseline of one test cannot tell a skip from a pass")
+        with self.assertRaisesRegex(ValueError, "reached a GPU adapter"):
+            verify.gpu_reached(baseline - 1)
+        self.assertIn(str(baseline), verify.gpu_reached(baseline))
+
+    def test_workspace_tests_fail_when_every_gpu_test_skipped(self):
+        # The old step returned the prose "no renderer test found a GPU adapter" as a PASS.
+        with patch.object(verify, "run", lambda *args, **kwargs: "test result: ok. 63 passed"):
+            with self.assertRaisesRegex(ValueError, "GPU adapter"):
+                verify.workspace_tests(("cargo",), ("-j", "2"), {})
+
+    def test_measurement_budget_step_refuses_an_empty_ignored_run(self):
+        with patch.object(verify, "run", lambda *args, **kwargs: "test result: ok. 0 passed; 0 failed"):
+            with self.assertRaisesRegex(ValueError, "no measurement test ran"):
+                verify.measurement_budgets(("cargo",), ("-j", "2"), {})
+
+    def test_snapshot_marker_is_immutable_evidence_for_its_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / verify.SNAPSHOT
+            marker.write_text("a" * 40 + "\n", encoding="ascii")
+            (Path(tmp) / "source").write_bytes(b"candidate")
+            with patch.object(verify, "ROOT", Path(tmp)), patch.dict(os.environ, {"SPARK_GATE_DIGEST": verify.source_digest(Path(tmp))}):
+                self.assertEqual(verify.head_sha(), "a" * 40)
+                self.assertIn("immutable snapshot", verify.clean("a" * 40))
+                with self.assertRaisesRegex(ValueError, "does not name HEAD"):
+                    verify.clean("b" * 40)
+                (Path(tmp) / "source").write_bytes(b"modified")
+                with self.assertRaisesRegex(ValueError, "tree changed"):
+                    verify.clean("a" * 40)
+
+    def test_failed_archive_cannot_upload_a_previous_success_as_current(self):
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.object(verify, "ROOT", Path(tmp)), patch.object(verify, "DIST", Path(tmp)),
+              patch.object(verify, "head_sha", return_value="b" * 40), patch.object(verify, "run", return_value=""),
+              patch.object(verify, "snapshot_root", side_effect=OSError("cannot export"))):
+            report = Path(tmp) / "report.json"
+            report.write_text(json.dumps({"passed": True, "sha": "a" * 40}), encoding="utf-8")
+            with self.assertRaisesRegex(OSError, "cannot export"):
+                verify.verify(SimpleNamespace(snapshot=True))
+            current = json.loads(report.read_text(encoding="utf-8"))
+            self.assertEqual(current["sha"], "b" * 40)
+            self.assertFalse(current["passed"] or current["completed"])
+
+    def test_cached_analyzer_is_platform_specific_and_checked_against_the_zip(self):
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(verify, "GATE_ROOT", Path(tmp)),
+              patch.object(verify, "WINDOWS", False), patch.object(verify, "local_platform") as host,
+              patch.object(verify.urllib.request, "urlopen", side_effect=AssertionError("unexpected download")),
+              patch.object(verify, "run", return_value="1.0") as run):
+            cache = Path(tmp) / "tools/luau-lsp-1.0"
+            cache.mkdir(parents=True)
+            spec = {"version": "1.0"}
+            with patch.dict(verify.MATRIX["analysis_tools"], {"luau-lsp": spec}):
+                for platform in ("linux-x64", "macos-arm64"):
+                    host.return_value = (platform, None)
+                    archive = cache / f"{platform}.zip"
+                    member = "luau-lsp" if platform == "linux-x64" else "bin/luau-lsp"
+                    with verify.zipfile.ZipFile(archive, "w") as bundle:
+                        bundle.writestr(member, platform)
+                    spec[platform] = {"asset": archive.name, "sha256": verify.checksum(archive)}
+                    exe = verify.analysis_tool()
+                    self.assertEqual(exe.read_bytes(), platform.encode())
+                    if os.name == "posix":
+                        exe.chmod(0o644)
+                        self.assertTrue(verify.analysis_tool().stat().st_mode & 0o100)
+                    exe.write_bytes(b"stale")
+                    self.assertEqual(verify.analysis_tool().read_bytes(), platform.encode())
+                self.assertEqual((cache / "linux-x64/luau-lsp").read_bytes(), b"linux-x64")
+                run.reset_mock()
+                archive.write_bytes(b"bad")
+                with self.assertRaisesRegex(ValueError, "checksum"):
+                    verify.analysis_tool()
+                run.assert_not_called()
+
+    def test_default_jobs_keeps_a_16_gib_machine_at_two(self):
+        # rust-lld died with os error 1455 at -j 4 on the 15.9 GiB gate machine.
+        with patch.object(verify, "total_memory", lambda: 16 * 1024**3):
+            self.assertEqual(verify.default_jobs(), 2)
+        with patch.object(verify, "total_memory", lambda: 32 * 1024**3):
+            self.assertEqual(verify.default_jobs(), 4)
+
+    def test_goldens_stay_strict_enough_to_see_an_object_vanish(self):
+        # 0.15 passed while 19,440 of 129,600 px (a 139x139 object) differed arbitrarily.
+        checks = verify.MATRIX["checks"]
+        self.assertLessEqual(checks["golden_max_bad"], 0.01, "a loose golden hides a missing object")
+        self.assertLessEqual(checks["golden_tolerance"], 0.01)
+        for target in verify.MATRIX["budgets"]["target"]:
+            self.assertIn("package", target)
+            self.assertIn("test", target)
+
+    def test_unavailable_required_gpu_work_blocks_release(self):
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(verify, "DIST", Path(tmp)),
+              contextlib.redirect_stdout(io.StringIO())):
+            gate = verify.Gate("desktop")
+            gate.check("golden", lambda: self.fail("GPU prerequisite failed"), needs="no graphics adapter")
+            self.assertEqual(gate.finish(), 1)
+            report = json.loads((verify.DIST / "report.json").read_text(encoding="utf-8"))
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["checks"][0]["status"], "skipped")
+            self.assertEqual(report["checks"][0]["detail"], "no graphics adapter")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -15,6 +15,19 @@ the quality and speed of a mainstream engine.
 4. Errors explain themselves: a stable `SPK-` code, the file, the cause and the fix.
 5. `spark-core` owns simulation and knows no GPU, window, sound device or Luau VM.
 
+## Desktop 1.0 acceptance
+
+These checks determine release readiness. The longer-term feature list below is not a reason to call an
+unverified build stable or to hold the preview for work on unrelated platforms.
+
+| Area | Evidence required |
+|---|---|
+| Windows candidate | Full desktop gate on an export of the exact commit. Install that archive on a second Windows machine without Rust; check both build identities, GPU rendering, editor launch, packaging and a player's save after a restart. |
+| 3D authoring | Import a rig and a non-flat level, edit a scene with multiple prefab instances, isolate one override, play both embedded and externally, diagnose a moving object and run the packed player independently. |
+| 2D authoring | Paint a platform in Tiled JSON, undo/redo and save it, verify changed collisions in Play, keyboard and controller input, an animated character, settings and a persistent score in a second process. |
+| Rendering | Compare an interior and an outdoor camera sweep with moving geometry. Inspect motion boundaries, cuts and probe refresh; record p95/p99, sample counts, build and GPU. |
+| Agent workflow | On installed binaries without engine sources, score independent tasks with multiple models and machines. Target ≥18/20 first attempts and no false successes on critical tasks. Starter failures and authored reference successes are not model results. |
+
 ## 1. Architecture and tooling (now)
 
 | ID | Work |
@@ -29,12 +42,12 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | ID | Work |
 |---|---|
 | R-DEBUG | Done: albedo, normals, roughness, metallic, lighting, SSR (`graphics.debug_view`, `spark screenshot --debug-view`). Left: wireframe, overdraw, light complexity |
-| R-GI | Screen-space GI done (`graphics.ssgi`). Left: probe volumes baked from the scene for off-screen bounce |
+| R-GI | Screen-space GI (`graphics.ssgi`), runtime diffuse probes and box-projected reflection probes. The CLI records refresh p95/p99. Left: measured scene budgets, offline baking, volumes, streaming and coverage visualization |
 | R-VOLUME | Sun shafts, height fog and point/spot lights in the fog done. Left: light shadows inside the fog |
 | R-SHADOW | PCSS sun, Poisson point-light and screen-space contact shadows done. Left: contact shadows for point lights |
-| R-MATERIAL | Clear coat (imported from glTF KHR_materials_clearcoat) and sheen done. Left: transmission, subsurface; KHR_materials_* glTF extensions mapped to them |
-| R-AA | Temporal upscaling with sharpening; MSAA path kept for low-end |
-| R-GPU | GPU-driven culling and indirect draws (cluster builder + cull pass); meshlets after it |
+| R-MATERIAL | Clear coat, sheen, transmission and subsurface are implemented. Left: parity tests for glTF material extensions and representative production assets |
+| R-AA | Temporal upscaling and MSAA; opaque rigid, CPU-deformed and skinned motion vectors with depth-history rejection. Left: reactive masks for translucent effects and extended comparisons of moving sequences across GPUs |
+| R-GPU | GPU culling and indirect draws. Left: profiling with many unique meshes and materials, GPU-resident scene data, streaming budgets and meshlet LOD |
 | R-SKY | Physical atmosphere that follows the sun (time of day) done. Left: clouds, stars and moon at night |
 
 ## 3. Animation and physics
@@ -55,7 +68,7 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 |---|---|
 | X-LINUX | Linux desktop passes `python tools/verify.py` (needs a Linux host or working CI) |
 | X-MAC | macOS desktop passes the same gate (needs a Mac or working CI) |
-| X-WEB | Experimental WebGPU export done: wasm32 runtime, browser VFS, `spark build --web` (ADR 0015). Left: browser CI gate, threads, `net.*`/`storage.*`, device recovery, mobile browsers |
+| X-WEB | Experimental WebGPU export: wasm32 runtime, browser VFS, `spark build --web` ([ADR 0016](adr/0016-experimental-web-target.md)). Left: browser CI gate, threads, `net.*`/`storage.*`, device recovery, mobile browsers |
 | X-MOBILE | Android, then iOS: touch input, ASTC textures, lifecycle, `spark build --android` |
 
 ## 5. Ecosystem
@@ -64,19 +77,21 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 |---|---|
 | E-PACKAGES | Package registry index (git-backed), `spark add NAME`, versioned dependencies |
 | E-ASSETS | Starter asset library: characters, props, materials, sounds, usable from templates |
-| E-TEMPLATES | racing and thirdperson added (12 templates, each with a scenario test). Left: rpg, rts, card game |
+| E-TEMPLATES | The CLI ships 12 templates and all starter games include a scenario. The empty skeleton has no game scenario. Left: rpg, rts, card game |
 | E-WORLD | Scene streaming in 32 m cells with a background loader; seeded level generation with a completability check |
 
 ## 6. Editor (the engine side only)
 
-The editor UI is finished later. Until then, every engine feature exposes what the editor will need: a command in the
-command layer (undoable), a reflective component, and a headless preview or report.
+The desktop editor and the command layer ship together. A component needs more than an inspector row: a saved scene
+must activate it in a running game, and undo, replacement and reload must preserve or remove it consistently.
 
 | ID | Work |
 |---|---|
-| ED-HOOKS | Vehicles and cloth are scene components with undoable commands. Left: profiler and console data, nested prefab overrides, asset browser and import settings as engine APIs; decals as components |
+| ED-HOOKS | Scene components include vehicles, cloth, trails, splines, decals and probes. The editor, importer and both exporters share the v1 texture profile. Left: nested prefab overrides, visual editing parity, extension points beyond textures and stable asset browser/profiler APIs |
+| ED-2D | Finite orthogonal Tiled JSON maps: paint and flood fill, layered previews, undo, drafts, conflict checks and Play. Left: visual editing for external tilesets, groups, infinite maps and object layers |
+| ED-DISPLAY | Check the native editor at multiple operating-system DPIs, narrow panels and both languages. A screenshot taken at a UI zoom factor is not a system-DPI test |
 
 ## External blockers
 
-Hosted CI is billing-locked; Linux, macOS, fuzzing, power-loss and audio-device acceptance need hosts this workstation
-does not have.
+Linux and macOS need native runners with working graphics and audio. No result from a Windows development host
+substitutes for a clean installation, device-loss checks or power-loss acceptance.

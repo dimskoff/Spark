@@ -770,7 +770,22 @@ fn write_exe(path: &Path, bytes: &[u8]) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("cannot make '{}' executable: {e}", path.display()))?;
+        check_player_mode(path)?;
+    }
+    Ok(())
+}
+
+/// Some shared volumes acknowledge chmod without persisting the execute bit.
+/// Abort before publishing a broken player or deriving archive modes from it.
+#[cfg(unix)]
+fn check_player_mode(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = std::fs::metadata(path).map_err(|e| format!("cannot inspect '{}': {e}", path.display()))?.permissions().mode();
+    if mode & 0o100 == 0 {
+        return Err(format!("'{}' did not retain its executable bit; use a different --out directory", path.display()));
     }
     Ok(())
 }
@@ -1270,6 +1285,20 @@ mod tests {
             }
         }
         found
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_player_is_executable_before_it_is_archived() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (parent, _) = temp_parent("player-mode");
+        let player = parent.join("player");
+        write_exe(&player, b"player").unwrap();
+        assert_ne!(std::fs::metadata(&player).unwrap().permissions().mode() & 0o100, 0);
+        std::fs::set_permissions(&player, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(check_player_mode(&player).unwrap_err().contains("executable bit"));
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]

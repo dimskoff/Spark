@@ -1,6 +1,6 @@
 # Spark status
 
-Spark 1.0.0 is the first stable, AI-first engine line. The first supported release target is Windows desktop.
+Spark 1.0.0 is a Windows desktop preview. The Luau API follows the 1.x compatibility policy; a stable desktop release still needs clean-machine acceptance.
 What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are at the end of this page.
 
 ## Available today
@@ -16,7 +16,10 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   recovery drafts, asset references and previews: material, animation and particles now preview in
   the editor without running the game. File-based MCP can read and apply commands to scenes with a
   revision check. When Spark writers conflict, the rejected editor edit can be recovered without
-  overwriting the newer file.
+  overwriting the newer file. The `platformer` starter is a playable anchor for the 2D workflow:
+  open `assets/terrain/valley.tmj`, change a platform, save and Play. The visual editor handles finite
+  orthogonal maps with one embedded atlas and plain JSON tile arrays. Locked layers remain read-only in the visual
+  editor. Unsupported maps open in the text editor.
 - **Streamed worlds.** A level can be a folder of `world/cell_X_Z.scene` cells: `world.stream` loads the cells around
   the camera on a background thread (parse, prefab expansion, texture and model decode), instantiates at most `budget`
   cells per frame and unloads beyond radius + 1, with `cell_loaded` / `cell_unloaded` events. `spark world split`
@@ -70,7 +73,12 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   into one storage buffer at group 0 binding 10 instead of a per-pixel 256-light loop, with an honest `lights_dropped`
   counter (distinct lights drawn nowhere) and a separate `cluster_overflow` pair counter, and a three-storage-buffer
   device gate (a device that grants two is refused with `SPK-1501`), GPU skinning
-  with one palette per drawn instance, and a GPU limit profile chosen from the adapter. Cascaded sun shadows,
+  with one palette per drawn instance, and a GPU limit profile chosen from the adapter. Temporal AA uses camera
+  and opaque-object motion, including deformed meshes, with previous-depth rejection. It does not provide
+  independent vectors for transparent layers. Reflection probes share one outstanding capture and a desktop
+  filtering worker; interactive frames can use the previous valid result while a refresh runs. Authored probes follow
+  their scene nodes. The CLI reports refresh latency separately from the frame budget; the editor Profiler shows a
+  bounded live sample, not the result of a release benchmark. Cascaded sun shadows,
   PBR/IBL with clear coat and fabric sheen, decals (`decals.add`), screen-space reflections and screen-space GI from the
   previous frame (`graphics.ssr`, `graphics.ssgi`), contact shadows, height fog, an atmosphere sky that follows the sun, volumetric sun
   shafts, PCSS soft shadows, `graphics.debug_view` (albedo, normals, roughness, metallic, lighting, SSR hits) and the full 11-effect post chain ship. The frame's passes are data: a declarative pass graph
@@ -83,9 +91,11 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   whose depth map has not landed yet culls nothing, exactly like the first frame, instead of paying for the GPU's latency.
   `spark inspect --json` and `spark bench --json`
   report what the color pass drew (`instances`) and what occlusion removed (`occluded`). `spark import` bakes block-compressed
-  mip chains: BC5 for normal maps (two channels, z rebuilt in the shader, half the bytes of a four-channel codec) and BC3 or,
-  with `--bc7`, BC7 for colour; the cache records the codec and a device without BC support loads the uncompressed chain.
-- **Agent workflow.** Templates ship version-matched docs, now split into 17 routed pages under `docs/api/`
+  mip chains: BC5 for normals (x and y, with z rebuilt in the shader) and BC3 or BC7 for colour. Each uses 16 bytes
+  per 4×4 block. A device without BC support loads the uncompressed chain. The editor and importer share
+  [versioned texture rules](../api/assets.md). Opting into export enforcement checks pinned codecs in the staged game;
+  this is a data-only extension, not a native plugin ABI.
+- **Agent workflow.** Templates ship version-matched docs, now split into 38 routed pages under `docs/api/`
   with `llms.txt` pointing at the right one. The CLI and MCP expose API lookup, checks, scenarios, inspection,
   screenshots, diagnosis, game export, and the newer `spark logs`, `spark schema` (the machine-readable component,
   event and global contract), `spark state-diff` (what changed between two runs, or `--restore` of a frame snapshot,
@@ -98,16 +108,16 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   across physics, animation, render and script, naming the `cause` and the next command. Static typing requires
   luau-lsp when requested, reports the analyzer that ran and ships pinned definitions. The generated spawn, body,
   collider and light spec tables are checked against the script parsers, so every documented key must reach a typed
-  converter. The [agent benchmark](AGENT_BENCHMARK.md) ran its first four tasks: 50% on the first attempt, 100% after
-  the agent's own fixes; every retry was a doc gap (tracked in the benchmark protocol).
+  converter. The [agent benchmark](AGENT_BENCHMARK.md) uses separately supplied acceptance and reference fixtures. Its historical result under AGENT-01 is not a score for this revision.
 - **Packages and multiplayer.** Checked-in `spark.lock` and `packages/` support offline run and
   build; a path dependency can drift and is refreshed deliberately. Package mutations use a lock and
   recovery journal, and `spark install --recover` finishes an interrupted operation without the
   source. UDP and loopback support replication and reconnect; a player's own object is predicted on
   its client (it moves on the frame of the input), acknowledged by the host and corrected without a
   snap (`net.correction_speed`, `net.snap_distance`, `net.prediction`), which a two-player
-  `spark test` scenario proves over a 100 ms link with 5 % loss. Public multiplayer acceptance
-  remains open.
+  `spark test` scenario exercises over a 100 ms link with 5 % loss. The multiplayer starter now supports leaving
+  and joining another round. The virtual link uses a shared monotonic clock for delivery, retry and expiry.
+  Real packet-loss, multi-machine reconnect and sustained-load acceptance remain open.
 - **Web (experimental).** `spark build --web path/to/game` writes a folder served over HTTP that runs the game in
   Chrome/Edge with WebGPU: the engine and Luau are one `wasm32-unknown-unknown` module, the page fetches the game into
   the VFS, and the 3D pass uses the same storage-buffer path as the desktop. Not a release channel; no `net.*`,
@@ -116,9 +126,27 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
 
 ## Verification
 
-The full [desktop gate](RELEASING.md) last passed on Windows 11 x64 at `dbee85f` (2026-12-08): 94 of 95 checks and
-one documented skip (this host cannot create symlinks). Hosted CI cannot start runners (billing lock), so Linux and
-macOS have no recorded run. Run `python tools/verify.py --quick` while iterating and `--snapshot` for release evidence.
+A standalone desktop gate requires both the catalog of gameplay scenarios and the evaluator inputs. This
+source snapshot lacks those private fixtures. The [extended check](RELEASING.md#private-fixture-run-not-a-self-contained-release)
+pins their bytes and reports `self_contained: false` separately. It is not a release pass.
+
+The historical [desktop gate](RELEASING.md) passed on Windows 11 x64 at `dbee85f` (2026-12-08): 94 of 95 checks and
+one documented skip (symlink creation unavailable). That report does not verify subsequent commits. This preview
+still needs a clean-machine installation and native Linux and macOS acceptance. Use `python tools/verify.py --quick --jobs 2` while iterating. Only a fresh `--snapshot` run naming the candidate commit is evidence for it.
+
+On 2026-12-12 a Windows x64 development build (working tree based on `8353714`, **not** a release artifact)
+was exercised on a GTX 1660 SUPER with Vulkan. These are authoring checks, not a clean-machine pass:
+
+- The platformer ran through `new`, `check`, `lint`, `test`, `build` and two independent launches. The HUD
+  went from `Coins: 1/3` to `Coins: 0/3`; high contrast and the best score survived. A painted four-cell platform
+  changed the landing height from 620 to 556 after an undo, redo, save and reload in the editor integration test.
+- An independent agent used the public tools to make a small courier game. Its four scenarios and the packed
+  player's loss, restart and lower-score runs passed. This is one project, not a new benchmark score.
+- A separate 3D project loaded a three-clip rig, exercised a single prefab override and ran embedded and in a
+  separate player. The installed game advanced 149 frames to the beacon objective. The 48-triangle rig had no
+  LOD chain, so it did not test LOD transitions.
+- The compact Russian layout was inspected at 1366×768 with 1.5× **editor UI** scale. This is not a system-DPI,
+  physical gamepad, audio-device or IME acceptance run.
 
 ## Open risks
 
@@ -130,9 +158,9 @@ macOS have no recorded run. Run `python tools/verify.py --quick` while iterating
 | FUZZ-01 | Coverage-guided fuzzing cannot link on Windows | Every target runs 1 h on a Linux/macOS host |
 | AUDIO-01 | Device loss is simulated, never heard on real hardware | Manual device matrix on each OS |
 | SYMLINK-01 | On an unprivileged Windows host the packer's symlink test asserts a link-free tree | Gate run with `SPARK_REQUIRE_SYMLINKS=1` on a privileged host |
-| GOLD-01 | `physics-rigs`, `cutscene`, `desktop-task-board`, `strategy-navmesh` have no golden image | Goldens committed and in `tools/release-matrix.toml` |
+| GOLD-01 | `physics-rigs`, `cutscene`, `desktop-task-board`, `strategy-navmesh` have no golden image | Review reference images visually, then commit them and their matrix entries |
 | GIT-01 | On the dev Windows host a process cargo builds intermittently gets `0xC0000022` when msys `sh` starts (git local clone), so `git_packages_are_pinned_by_the_lock` sometimes fails there (the quick gate passed at bdaab80); PowerShell and Python spawn the same git fine | The test passes on a clean Windows host or in CI |
-| AGENT-01 | Agent benchmark: 14/20 first attempt at `292a154`, one model on one machine | Re-run at every release, see [AGENT_BENCHMARK](AGENT_BENCHMARK.md) |
+| AGENT-01 | Historical agent benchmark: 14/20 first attempt at `292a154`, one model on one machine | Reach ≥18/20 with fresh installed builds across models and machines; see [AGENT_BENCHMARK](AGENT_BENCHMARK.md) |
 | WEB-01 | The experimental web export runs one example in headless Chrome; no browser CI, no threads, no `net.*` / `storage.*`, no device recovery | A browser gate on a WebGPU-enabled host and the missing systems land |
 
 ## Hard limits

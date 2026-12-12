@@ -3,7 +3,9 @@
 The benchmark answers one question: can an agent that has only the shipped CLI and the shipped docs build a working
 Spark game? It is not a test suite and its results are evidence, not a gate.
 
-The runner lives in [tools/bench/README.md](../../tools/bench/README.md). Each task has one evaluator-owned fixture
+The evaluator is a separately supplied review bundle, not part of this source archive. See its `README.md` and the
+[private fixture procedure](RELEASING.md#private-fixture-run-not-a-self-contained-release). Its self-checks exercise
+the evaluator, not a model. Each task has one evaluator-owned fixture
 under `tools/bench/tasks/<NN>-<slug>/`; the acceptance command below is the one the runner executes, with `{bin}`
 replaced by the built `spark` binary and `{game}` by a throwaway scoring copy of the agent's folder.
 
@@ -23,10 +25,13 @@ Initial evaluation target: 18 of 20 tasks and zero false passes on the critical 
    success, eventual success and any false pass. Keep the transcript with the run artifacts.
 
 A run is a **false pass** when the agent claimed completion and the acceptance failed, or when the acceptance also
-passes on the untouched template (the task was pre-solved). Every template ships a passing
-`tests/template_smoke.luau`, so an acceptance that re-runs the game's own tests scores nothing.
+passes on the untouched template (the task was pre-solved). Playable templates ship passing scenarios; the empty skeleton has none.
+An acceptance that re-runs the game's own tests scores nothing.
 
 ## Running it
+
+The examples below assume the reviewed evaluator is available locally at `tools/bench`. Otherwise invoke
+`bench.py` from its private location. Keep generated workspaces, model answers and scores outside source control.
 
 ```
 python tools/bench/bench.py list
@@ -43,7 +48,7 @@ agent's folder satisfies the acceptance. Each line of the JSONL is one run:
  "invented_api":0,"wall_time_s":0,"accept":[{"cmd":"...","exit":0}]}
 ```
 
-Generated run logs (`baseline.jsonl`, `playtest.jsonl`, `summary.md`) are written under `target/bench/` (or `tools/bench/results/` locally) and kept out of the release tree.
+Generated run logs are written under `target/bench/` and kept out of the release tree.
 
 ## Tasks
 
@@ -62,12 +67,12 @@ the acceptance reads the game, not the template.
 | 6 | Puzzle: add level 2 and a level switch | `puzzle` | `{bin} test {game} bench_accept` - `Level 2` and `save.get("level") == 2` are absent before the move and both present after solving level 1 |
 | 7 | FPS: ammo counter and reload on R | `fps` | `{bin} test {game} bench_accept` - the HUD reads `Ammo: 30`, 29, 28, stays 30 after R, then 29 again after another shot |
 | 8 | Physics: a stack of 10 boxes that falls when hit by a ball | `3d` | `{bin} test {game} bench_accept` - `box1`..`box10` and `ball` exist, no box moves more than 0.25 before the ball comes within 1.2 units of the stack (the game may fire it at once or wait for space / E / Enter / a click), then at least one box moves more than 0.5 |
-| 9 | Main menu with Start / Options / Quit, gamepad focus | `app` | `{bin} test {game} bench_accept` - widgets `start`, `options` and `quit` exist and `Playing` is not drawn; after `test.click_widget("start")` and 3 frames the buttons are gone and `Playing` is drawn |
-| 10 | Settings screen with a volume slider saved between runs | `app` | `{bin} test {game} bench_accept` - dragging `volume` right then left moves `save.get("volume")` both ways and the widget keeps the dragged value. Partial row: a fresh process cannot be observed, see the limits below |
+| 9 | Main menu with Start / Options / Quit, gamepad focus | `app` | `{bin} test {game} bench_accept` checks initial Start focus, D-pad Down to Options, D-pad Up back to Start and A to activate. The buttons disappear and the exact string `Playing` is drawn. |
+| 10 | Settings screen with a volume slider saved between runs | `app` | `{bin} test {game} bench_accept` - dragging `volume` right then left moves `save.get("volume")` both ways and the widget keeps the dragged value. The evaluator then verifies two different values against the displayed slider in fresh player processes |
 | 11 | Save/load: a score table of the best 5 runs | `2d` | `{bin} test {game} bench_accept` - `save.get("best")` is empty before the first run, never holds more than 5, and holds exactly 5 scores highest first after seven runs ended with space / E / Enter (the task text states that protocol) |
 | 12 | Tile map level loaded from a Tiled JSON | `2d`, prepared | `{bin} check {game} --json` reports `ok`, then `{bin} test {game} bench_accept` finds one `tile` object per filled cell of the provided `assets/level.tmj`, laid out as the map is and with no two tiles at one position |
-| 13 | Sound: footsteps while walking, none while standing | `2d`, prepared | `{bin} test {game} bench_accept` - `save.get("sound")` is `none` while standing, a sound id for a 0.5 s walk, `none` again after stopping, and a second walk reuses that sound. Self-reported state, see the limits below |
-| 14 | Particles: an explosion when a box is destroyed | `3d` | `script:accept/check.py` - three `{bin} screenshot` frames of one run (before the box dies, just after, after the particles expire) compared with `{bin} diff`: the explosion frame differs from both neighbours and the two quiet frames match |
+| 13 | Sound: footsteps while walking, none while standing | `2d`, prepared | `{bin} test {game} bench_accept` - `save.get("sound")` is `none` while standing, a sound id for a 0.5 s walk, `none` again after stopping, and a second walk reuses that sound. Both walks must also issue a matching file playback request, with no footstep requests while standing. |
+| 14 | Particles: an explosion when a box is destroyed | `3d` | `script:accept/check.py` renders before destruction, during the explosion and after expiry. The isolated explosion differs from both neighbours, and the two quiet frames are closer to each other. |
 | 15 | Navigation: an enemy walks to the player around a wall | `3d` | `{bin} test {game} bench_accept` - the straight line from `enemy` to the player crosses `wall`, then the enemy reaches within 2 units without its centre ever entering the wall and without moving more than 0.3 per frame |
 | 16 | Animation: a door that opens on E with a tween | `3d` | `{bin} test {game} bench_accept` - `door` rotation holds for 0.4 s, E turns it at least 0.8 radians across at least three in-between frames, and it then holds still |
 | 17 | Localisation: English and Russian texts, switch with L | `app` | `{bin} test {game} bench_accept` - `Health` is drawn and no Cyrillic is; after `L` the Cyrillic word is drawn and `Health` is gone; after a second `L` it is back |
@@ -77,8 +82,7 @@ the acceptance reads the game, not the template.
 
 Rows 12, 13 and 19 start from the evaluator's prepared folder rather than a template (the tile map, a sound file and
 the three seeded bugs). Row 1 starts from `empty` on purpose: the `3d` template already ships WASD movement and a
-following camera, so on `3d` its acceptance passes with no work at all - recorded as a pre-solved false pass in
-the benchmark findings log (`presolved-task-20.jsonl`).
+following camera, so on `3d` its acceptance passes with no work at all - a pre-solved false pass.
 
 ## Available tools
 
@@ -105,17 +109,13 @@ How an agent is expected to find the API, and what each tool actually accepts:
 
 These are engine limits, not benchmark rules. They are why some acceptances look indirect.
 
-- `test.wait_text(s)` and `test.sees(s)` are plain substring matches, so assert on distinctive strings, never on a
-  bare number.
+- `test.wait_text(s)` and `test.sees(s)` are plain substring matches. Use `test.sees_exact(s)` when a number must match exactly.
 - `test.click_widget(id)` does not wait for the frame that draws its result (PLT-01); wait after clicking.
-- `spark inspect` has no audio, particle or draw-text surface, so a sound or particle effect is scored through a state
-  the game publishes (row 13) or through rendered frames (`spark screenshot` + `spark diff`, row 14).
-- Row 10 cannot check the half of its contract that matters most: `spark test` runs headless, and a headless run keeps
-  `save` in memory only, so a second process always starts empty. `restart()` is no substitute - it fails a test with
-  "the game restarted (restart() or a reload) during the test". The row proves the widget id and both directions of
-  `save.set("volume", n)` in one process, and is reported as partial.
+- Row 13 checks the game's published state against `test.played_sounds()`, not decoding or speakers.
+  Row 14 uses rendered frames (`spark screenshot` + `spark diff`). Canvas-only HUD strings are visible in `spark inspect --json`.
+- Row 10 uses the real headless player with a private `--save-file` for restart checks; the in-process scenario remains memory-only.
 - Property typos on objects (`o.visibel`) are only caught at runtime or with `spark check --types` (needs luau-lsp);
   shadowing an engine global of the same name fails with a misleading `SPK-1000` and no hint.
 - No profile by Luau function, and no recording of a play session into a test.
-- `spark --version` prints the engine version only, with no commit; the evaluator records the revision from the
-  checkout it built.
+- `spark --version --json` carries the engine version and the embedded revision for desktop-gate builds. The evaluator
+  also hashes the executable it actually used.

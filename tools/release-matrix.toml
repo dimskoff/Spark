@@ -37,22 +37,12 @@ sha256 = "1a2ea1ae4f98f8946cefd970a4b54853e11ab4775e6932faa7f60cf920346567"
 asset = "luau-lsp-macos.zip"
 sha256 = "7d3936e8dec6dc77547abd061d2e950da392562a5f94858b880f23dba50d84cd"
 
-[templates]
-# The scenario name is the file the template ships: tests/template_smoke.luau (tests/duel.luau for multiplayer).
-# It was renamed from tests/smoke.luau and this table kept the old name, so every template scenario failed the
-# full gate with "required file missing" even though the template was fine.
-3d = "template_smoke"
-2d = "template_smoke"
-empty = ""
-scene = "template_smoke"
-platformer = "template_smoke"
-topdown = "template_smoke"
-puzzle = "template_smoke"
-fps = "template_smoke"
-multiplayer = "duel"
-app = "template_smoke"
-
 [checks]
+# Coverage floors, not discovery lists. New games, scenarios and templates
+# run automatically; deleting coverage must be a reviewed matrix change.
+examples_min = 46
+scenarios_min = 14
+templates_min = 12
 check_frames = 90
 golden_frames = 40
 golden_size = "480x270"
@@ -64,43 +54,51 @@ golden_tolerance = 0.001
 golden_max_bad = 0.001
 pack_frames = 5
 pack_golden = "e2e/golden/packed-scene.png"
-# Renderer unit tests that must reach an adapter (mips.rs + skinning.rs = 2).
-gpu_render_tests_min = 2
+# Required renderer GPU tests: assets (3), mipmaps (2), skinning, probes (4), motion (4).
+gpu_render_tests_min = 14
 
-[examples]
-"01-hello" = { golden = "01-hello" }
-"02-input" = { golden = "02-input" }
-"03-physics" = { golden = "03-physics" }
-"04-draw-2d" = { golden = "04-draw-2d" }
-"05-ui" = { golden = "05-ui" }
-"06-save" = { golden = "06-save" }
-"07-timers-tweens" = { golden = "07-timers-tweens" }
-"08-scenes" = { golden = "08-scenes" }
-"showcase/auto-exposure" = { golden = "auto-exposure" }
-"showcase/bounce-light" = { golden = "bounce-light" }
-"showcase/gi-probes" = { golden = "gi-probes" }
-"showcase/car-paint" = { golden = "car-paint" }
-"showcase/contact-shadows" = { golden = "contact-shadows" }
-"showcase/day-cycle" = { golden = "day-cycle" }
-"showcase/decals" = { golden = "decals" }
-"showcase/fabrics" = { golden = "fabrics" }
-"showcase/foggy-street" = { golden = "foggy-street" }
-"showcase/glass" = { golden = "glass" }
-"showcase/god-rays" = { golden = "god-rays" }
-"showcase/night-lights" = { golden = "night-lights" }
-"showcase/pbr-gallery" = { golden = "pbr-gallery" }
-"showcase/playground" = { golden = "playground" }
-"showcase/valley-fog" = { golden = "valley-fog" }
-"showcase/reflections" = { golden = "reflections" }
-"showcase/subsurface" = { golden = "subsurface" }
-"showcase/reflection-probes" = { golden = "reflection-probes" }
-"showcase/temporal-upscale" = { golden = "temporal-upscale" }
-"2d-lights-demo" = { golden = "2d-lights-demo" }
-cutscene = {}
-desktop-task-board = {}
-physics-rigs = {}
-ragdoll-demo = {}
-strategy-navmesh = {}
-terrain-demo = { golden = "terrain-demo" }
-crowd-demo = {}
-video-demo = {}
+[[budgets.target]]
+package = "spark-physics"
+test = "physics"
+
+[[budgets.target]]
+package = "spark-script"
+test = "bind_bench"
+
+# Opt-in external verification only. These pin the exact relative names and bytes
+# of the reviewed inputs, independently of ZIP compression or file timestamps.
+[external_fixtures]
+scenarios_sha256 = "9c4e45e9ea0940659665a686b50e07938af23e626df28a6554370707f95e790f"
+bench_sha256 = "f6a0ea8e4e9b8271a456869a1a0a68f616acc601bbbc0b5d51249e289228d8d1"
+
+# A listed baseline is required even if its PNG is accidentally deleted.
+[goldens]
+"01-hello" = "01-hello"
+"02-input" = "02-input"
+"03-physics" = "03-physics"
+"04-draw-2d" = "04-draw-2d"
+"05-ui" = "05-ui"
+"06-save" = "06-save"
+"07-timers-tweens" = "07-timers-tweens"
+"08-scenes" = "08-scenes"
+"showcase/auto-exposure" = "auto-exposure"
+"showcase/bounce-light" = "bounce-light"
+"showcase/gi-probes" = "gi-probes"
+"showcase/car-paint" = "car-paint"
+"showcase/contact-shadows" = "contact-shadows"
+"showcase/day-cycle" = "day-cycle"
+"showcase/decals" = "decals"
+"showcase/fabrics" = "fabrics"
+"showcase/foggy-street" = "foggy-street"
+"showcase/glass" = "glass"
+"showcase/god-rays" = "god-rays"
+"showcase/night-lights" = "night-lights"
+"showcase/pbr-gallery" = "pbr-gallery"
+"showcase/playground" = "playground"
+"showcase/valley-fog" = "valley-fog"
+"showcase/reflections" = "reflections"
+"showcase/subsurface" = "subsurface"
+"showcase/reflection-probes" = "reflection-probes"
+"showcase/temporal-upscale" = "temporal-upscale"
+"2d-lights-demo" = "2d-lights-demo"
+"terrain-demo" = "terrain-demo"

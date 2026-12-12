@@ -1,6 +1,6 @@
 -- Immediate-mode UI: a slider, a checkbox and buttons drive a spinning cube.
 local cube
-local speed, wire, count = 1.0, true, 0
+local speed, wire, added = 1.0, true, {}
 
 function start()
     sun(vec3(-0.4, -1, -0.3), "white", 1.2)
@@ -22,8 +22,12 @@ function render()
     ui.label(60, 88, "Cast shadow", 20)
     cube.cast_shadow = wire
     if ui.button("add", 28, 126, 110, 36, "Add cube") then
-        count += 1
-        spawn(Mesh.cube(0.4), "#66ccff", { position = vec3(-2 + count * 0.6, 0.2, 1.5) })
+        local position = vec3(-2 + (#added + 1) * 0.6, 0.2, 1.5)
+        table.insert(added, spawn(Mesh.cube(0.4), "#66ccff", { name = "Added Cube", position = position }))
     end
-    if ui.button("clear", 148, 126, 110, 36, "Reset") then speed, count = 1, 0 end
+    if ui.button("clear", 148, 126, 110, 36, "Reset") then
+        for _, item in added do item:destroy() end
+        table.clear(added)
+        speed, wire = 1, true
+    end
 end

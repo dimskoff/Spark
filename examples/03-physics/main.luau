@@ -15,7 +15,7 @@ end
 
 function update(dt)
     if input.mouse_pressed("left") then
-        local ball = spawn(Mesh.sphere(0.35), "#e04a4a", { position = camera.position + vec3(0, -0.5, -1), body = { shape = "sphere", radius = 0.35, bounciness = 0.3 } })
+        local ball = spawn(Mesh.sphere(0.35), "#e04a4a", { name = "Ball", position = camera.position + vec3(0, -0.5, -1), body = { shape = "sphere", radius = 0.35, bounciness = 0.3 } })
         ball.velocity = vec3(-0.6, 0.4, -1) * 22
     end
 end

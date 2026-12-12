@@ -1,6 +1,8 @@
 """Run the desktop gate and record evidence for the current Git commit."""
 
 import argparse
+import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -8,6 +10,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -16,6 +19,8 @@ import time
 import tomllib
 import urllib.request
 import zipfile
+import zlib
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,11 +31,13 @@ TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
 WINDOWS = platform.system() == "Windows"
 SUFFIX = ".exe" if WINDOWS else ""
 RELEASE = TARGET / "release"
-DIST = TARGET / "release-gate"
 FILES = ["spark" + SUFFIX, "spark-editor" + SUFFIX, "LICENSE", "THIRD_PARTY_LICENSES.md", "README.md"]
 # A snapshot of HEAD is the only release evidence: this checkout is shared, and a report must not
 # describe a tree that is not the commit it names. --snapshot exports the commit here.
 SNAPSHOT = ".gate-snapshot"
+# Snapshot builds have a per-revision Cargo cache, but leave evidence and pinned tools in the caller's target.
+GATE_ROOT = Path(os.environ.get("SPARK_GATE_ROOT", TARGET)) if (ROOT / SNAPSHOT).is_file() else TARGET
+DIST = GATE_ROOT / "release-gate"
 # The gate is a CI environment on purpose. "spark test" writes a missing snapshot unless CI is set,
 # so the gate sets CI explicitly and also passes --ci: a green run must never bless its own output.
 CI = "1"
@@ -82,38 +89,46 @@ def total_memory():
 def default_jobs():
     """Two jobs on a 16 GiB machine: rust-lld dies with os error 1455 (out of memory) at four.
 
-    Measured in the CEO gate audit on this box (15.9 GiB, 12 threads); .github/workflows/ci.yml
-    passes -Jobs 2 for the same reason. --jobs overrides this.
+    The manual Windows workflow also uses two jobs. --jobs overrides this.
     """
     return 2 if 0 < total_memory() <= 18 * 1024**3 else 4
 
 
-def snapshot_root(sha):
-    """Exported HEAD, or the existing export of the same sha.
+def source_digest(root):
+    """Include names and bytes; a stale marker alone is not evidence that the source remained unchanged."""
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and path != root / SNAPSHOT:
+            digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
 
-    Pitfall measured 2026-12-08: run the snapshot gate with a FRESH CARGO_TARGET_DIR per commit. A shared target
-    directory reused release artifacts of `spark`/`spark-render` from an earlier snapshot and the release CLI build
-    then failed against its own newer sources ('cannot find function with_sim_state', 'no field clusters'). Set
-    CARGO_TARGET_DIR to something like target/gate-<sha8> for each run.
-    """
-    """Export HEAD into target/gate-snapshot/<sha>; the gate then runs that immutable tree."""
-    dest = TARGET / "gate-snapshot" / sha
-    marker = dest / SNAPSHOT
-    if not (marker.is_file() and marker.read_text(encoding="ascii").strip() == sha):
-        shutil.rmtree(dest, ignore_errors=True)
-        dest.mkdir(parents=True, exist_ok=True)
+
+@contextlib.contextmanager
+def snapshot_root(sha):
+    """Always export afresh. A previous interrupted run may have left a modified tree."""
+    parent = TARGET / "gate-snapshot"
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f"{sha[:12]}-", dir=parent) as tmp:
+        dest = Path(tmp)
         archive = subprocess.run(["git", "archive", "--format=tar", sha], cwd=ROOT, check=True, capture_output=True)
         with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as bundle:
             bundle.extractall(dest)
-        marker.write_text(sha + "\n", encoding="ascii")
-    return dest
+        (dest / SNAPSHOT).write_text(sha + "\n", encoding="ascii")
+        yield dest
 
 
 class Gate:
     def __init__(self, mode):
+        snapshot = (ROOT / SNAPSHOT).is_file()
+        self.dist = DIST / "external-fixtures" if mode == "desktop-external" else DIST
         self.report = {
             "sha": head_sha(),
-            "source": "snapshot of HEAD" if (ROOT / SNAPSHOT).is_file() else "working tree",
+            "source": "snapshot of HEAD" if snapshot else "working tree",
+            "self_contained": snapshot and mode == "desktop",
+            "source_digest": os.environ.get("SPARK_GATE_DIGEST") if snapshot else None,
+            "dirty_at_start": not snapshot and bool(run("git", "status", "--porcelain", "--untracked-files=all", capture=True)),
+            "started_utc": datetime.now(timezone.utc).isoformat(),
             "platform": platform.platform(),
             "architecture": platform.machine(),
             "mode": mode,
@@ -144,9 +159,9 @@ class Gate:
         return status == "passed"
 
     def save(self):
-        DIST.mkdir(parents=True, exist_ok=True)
+        self.dist.mkdir(parents=True, exist_ok=True)
         name = "verify-quick.json" if self.report["mode"] == "quick" else "report.json"
-        path = DIST / name
+        path = self.dist / name
         partial = path.with_suffix(".tmp")
         partial.write_text(json.dumps(self.report, indent=2) + "\n", encoding="utf-8")
         partial.replace(path)
@@ -158,7 +173,7 @@ class Gate:
             # all() over an empty list is True; a gate that ran no check is not evidence.
             passed = False
             print("no check ran: an empty report cannot pass", flush=True)
-        self.report.update(completed=True, passed=passed)
+        self.report.update(completed=True, passed=passed, finished_utc=datetime.now(timezone.utc).isoformat())
         path = self.save()
         print(f"verify ({self.report['mode']}): {'passed' if passed else 'FAILED'} [{self.report['sha']}]")
         print(f"Report: {path}")
@@ -178,7 +193,8 @@ def clean(sha):
     if marker.is_file():
         if marker.read_text(encoding="ascii").strip() != sha:
             raise ValueError("the snapshot marker does not name HEAD")
-        # A snapshot has no .git, and nothing writes to it except this gate's own artifacts.
+        if source_digest(ROOT) != os.environ.get("SPARK_GATE_DIGEST"):
+            raise ValueError("the exported source tree changed during verification")
         return f"immutable snapshot of {sha[:12]}"
     if run("git", "rev-parse", "HEAD", capture=True) != sha:
         raise ValueError("HEAD changed during verification")
@@ -202,25 +218,63 @@ def file(path):
     return path
 
 
-def require_scenario(project, name):
-    file(project / "tests" / f"{name}.luau")
+def scenarios(project):
+    """Match spark-cli's test_files: no links, snapshots, private helpers or type definitions."""
+    root = project / "tests"
+    if not root.is_dir() or root.is_symlink():
+        return []
+    files = []
+    pending = [root]
+    while pending:
+        for path in pending.pop().iterdir():
+            name = path.name
+            if name.startswith((".", "_")) or path.is_symlink():
+                continue
+            if path.is_dir():
+                if name != "snapshots":
+                    pending.append(path)
+            elif name.endswith(".luau") and not name.endswith(".d.luau") and path.is_file():
+                files.append(path)
+    return sorted(files)
 
 
-def check_catalog():
-    example_root = ROOT / "examples"
-    games = {p.parent.relative_to(example_root).as_posix() for p in example_root.rglob("main.luau")}
-    listed_games = set(MATRIX["examples"])
-    if games != listed_games:
-        raise ValueError(f"example manifest drift: missing {sorted(games - listed_games)}, extra {sorted(listed_games - games)}")
+def example_projects(example_root):
+    return sorted(p.parent.relative_to(example_root).as_posix() for p in example_root.rglob("main.luau") if p.is_file())
+
+
+def check_catalog(example_root=None):
+    if example_root is None:
+        example_root = ROOT / "examples"
+    games = set(example_projects(example_root))
+    if not games:
+        raise ValueError("the examples directory contains no projects")
+    listed_goldens = MATRIX["goldens"]
+    if missing := set(listed_goldens) - games:
+        raise ValueError(f"golden projects missing: {sorted(missing)}")
     goldens = {p.stem for p in (example_root / "_golden").glob("*.png")}
-    listed_goldens = {entry["golden"] for entry in MATRIX["examples"].values() if "golden" in entry}
-    if goldens != listed_goldens:
-        raise ValueError(f"golden manifest drift: unlisted {sorted(goldens - listed_goldens)}, missing {sorted(listed_goldens - goldens)}")
-    scenarios = {p.relative_to(example_root).as_posix() for p in example_root.glob("**/tests/*.luau")}
-    listed_scenarios = {f"{name}/tests/{entry['scenario']}.luau" for name, entry in MATRIX["examples"].items() if "scenario" in entry}
-    if scenarios != listed_scenarios:
-        raise ValueError(f"scenario manifest drift: unlisted {sorted(scenarios - listed_scenarios)}, missing {sorted(listed_scenarios - scenarios)}")
-    return f"{len(games)} examples, {len(scenarios)} scenarios, {len(goldens)} goldens"
+    expected_goldens = set(listed_goldens.values())
+    if goldens != expected_goldens:
+        raise ValueError(f"golden manifest drift: unlisted {sorted(goldens - expected_goldens)}, missing {sorted(expected_goldens - goldens)}")
+    if len(listed_goldens) != len(expected_goldens):
+        raise ValueError("each golden must belong to exactly one example")
+    all_scenarios = {path for game in games for path in scenarios(example_root / game)}
+    discovered = {path for tests in example_root.rglob("tests") for path in scenarios(tests.parent)}
+    orphaned = discovered - all_scenarios
+    if orphaned:
+        raise ValueError(f"scenarios without an example: {sorted(path.relative_to(example_root).as_posix() for path in orphaned)}")
+    for kind, count in (("examples", len(games)), ("scenarios", len(all_scenarios))):
+        minimum = MATRIX["checks"][kind + "_min"]
+        if count < minimum:
+            note = ("; provide the reviewed private fixture set for a separate, non-release run "
+                    "(see docs/dev/RELEASING.md)") if kind == "scenarios" else ""
+            raise ValueError(f"coverage regression: discovered {count} {kind}, expected at least {minimum}{note}")
+    return f"{len(games)} examples, {len(all_scenarios)} scenarios, {len(goldens)} goldens"
+
+
+def artifact_workspace(prefix):
+    # Unix runners can mount /tmp noexec. Cargo already needs an executable volume;
+    # put the installed pair and packed players there too, outside the source snapshot.
+    return tempfile.TemporaryDirectory(prefix=prefix, dir=None if WINDOWS else TARGET)
 
 
 def artifact_env(work):
@@ -233,7 +287,18 @@ def artifact_env(work):
         env["PATH"] = os.pathsep.join(map(str, [system / "System32", system]))
     else:
         env["PATH"] = "/usr/bin:/bin"
+        # X11 normally finds its cookie via HOME. Keep the desktop connection when
+        # isolating preferences; never copy cookies or override a session's own path.
+        if sys.platform.startswith("linux") and env.get("DISPLAY") and "XAUTHORITY" not in env and env.get("HOME"):
+            authority = Path(env["HOME"]) / ".Xauthority"
+            if authority.is_file():
+                env["XAUTHORITY"] = str(authority.absolute())
     env["TMPDIR" if not WINDOWS else "TEMP"] = str(work)
+    # Redirect game settings, crash logs and saves as well as temporary files.
+    for key in ("APPDATA", "LOCALAPPDATA", "HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "USERPROFILE"):
+        directory = work / "profile" / key
+        directory.mkdir(parents=True, exist_ok=True)
+        env[key] = str(directory)
     # Explicit, not inherited: the installed CLI must behave like the gate's CI in the smoke too.
     env["CI"] = CI
     if WINDOWS:
@@ -250,55 +315,134 @@ def checksum(path):
 
 
 def make_archive(path):
-    inputs = [file(RELEASE / name) for name in FILES[:2]] + [file(ROOT / name) for name in FILES[2:]]
+    inputs = [(file(RELEASE / name), 0o755) for name in FILES[:2]] + [(file(ROOT / name), 0o644) for name in FILES[2:]]
+    # Do not let the build clock, user/group or checkout permissions leak into the package.
+    # This is byte repeatability for identical inputs, not a claim that two compilers emit identical code.
     if WINDOWS:
-        with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for src in inputs:
-                archive.write(src, src.name)
+        with zipfile.ZipFile(path, "w") as archive:
+            for src, mode in [*inputs, (file(ROOT / "install.ps1"), 0o644)]:
+                entry = zipfile.ZipInfo(src.name)
+                entry.create_system = 3
+                entry.external_attr = (0o100000 | mode) << 16
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                entry.file_size = src.stat().st_size
+                with src.open("rb") as stream, archive.open(entry, "w") as member:
+                    shutil.copyfileobj(stream, member)
     else:
-        with tarfile.open(path, "w:gz") as archive:
-            for src in [*inputs, file(ROOT / "install.sh")]:
-                archive.add(src, arcname=src.name)
+        with (path.open("wb") as stream, gzip.GzipFile(filename="", mode="wb", fileobj=stream, mtime=0) as compressed,
+              tarfile.open(mode="w", fileobj=compressed) as archive):
+            for src, mode in [*inputs, (file(ROOT / "install.sh"), 0o755)]:
+                entry = tarfile.TarInfo(src.name)
+                entry.mode = mode
+                entry.size = src.stat().st_size
+                with src.open("rb") as member:
+                    archive.addfile(entry, member)
     digest = checksum(path)
-    # Always LF: the release workflow verifies these files with `sha256sum` on Linux, and a
+    # Always LF: release checksums can be verified with `sha256sum` on Linux, and a
     # CRLF line makes the parsed filename carry a trailing '\r'.
     path.with_name(path.name + ".sha256").write_text(f"{digest}  {path.name}\n", encoding="ascii", newline="\n")
     return digest
+
+
+def extract_installer(archive, work):
+    """Run the exact installer shipped to users, including for the invalid archive checks."""
+    name = "install.ps1" if WINDOWS else "install.sh"
+    if WINDOWS:
+        with zipfile.ZipFile(archive) as bundle:
+            content = bundle.read(name)
+    else:
+        with tarfile.open(archive, "r:gz") as bundle:
+            # /bin/sh and the installer's chmod can hide a broken release tarball.
+            for executable in [*FILES[:2], name]:
+                entries = [item for item in bundle.getmembers() if item.name == executable]
+                if len(entries) != 1 or not entries[0].isfile() or entries[0].mode & 0o111 != 0o111:
+                    raise ValueError(f"{archive.name} must contain exactly one executable file named {executable}")
+            with bundle.extractfile(name) as member:
+                content = member.read()
+    if content != file(ROOT / name).read_bytes():
+        raise ValueError(f"{name} in the archive differs from the verified source")
+    (work / name).write_bytes(content)
 
 
 def installer(archive, install, work, env):
     env = {**env, "SPARK_BIN": str(install), "SPARK_NO_PATH": "1"}
     if WINDOWS:
         exe = Path(env["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-        return [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ROOT / "install.ps1"], {**env, "SPARK_ZIP": str(archive)}
-    return ["/bin/sh", ROOT / "install.sh"], {**env, "SPARK_ARCHIVE": str(archive)}
+        return [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", work / "install.ps1"], {**env, "SPARK_ZIP": str(archive)}
+    return ["/bin/sh", work / "install.sh"], {**env, "SPARK_ARCHIVE": str(archive)}
 
 
 def install_archive(archive, install, work, env):
+    extract_installer(archive, work)
     command, install_env = installer(archive, install, work, env)
+    # Older installers used fixed .new and .failed names and swept every .old* file in SPARK_BIN.
+    # These names can belong to the user. The gate only creates them in its own empty sandbox.
+    install.mkdir(exist_ok=True, parents=True)
+    neighbours = [install / name for stem in ("spark", "spark-editor")
+                  for name in (stem + SUFFIX + ".old-user", stem + ".new" + SUFFIX, stem + SUFFIX + ".failed")]
+    for path in neighbours:
+        with path.open("xb") as stream:
+            stream.write(b"not an installer backup\n")
+    preserved = [(p.stat().st_ino, p.stat().st_mtime_ns, checksum(p)) for p in neighbours]
+
+    def check_neighbours():
+        if preserved != [(p.stat().st_ino, p.stat().st_mtime_ns, checksum(p)) for p in neighbours]:
+            raise ValueError("the installer changed an unrelated file in SPARK_BIN")
+
     run(*command, cwd=work, env=install_env, timeout=180)
     pair = [install / name for name in FILES[:2]]
     expected = [checksum(RELEASE / path.name) for path in pair]
     if [checksum(file(path)) for path in pair] != expected:
         raise ValueError("installed pair differs from the release build")
+    sha = head_sha()
+    identity = check_build_identity(*pair, work, env, sha)
     run(*command, cwd=work, env=install_env, timeout=180)
-    broken = work / archive.name
-    if WINDOWS:
-        with zipfile.ZipFile(broken, "w") as bad:
-            bad.write(pair[0], pair[0].name)
-            bad.writestr(pair[1].name, b"not an executable")
-    else:
-        with tarfile.open(broken, "w:gz") as bad:
-            bad.add(pair[0], arcname=pair[0].name)
-            stub = work / pair[1].name
-            stub.write_text("#!/bin/sh\nexit 1\n", encoding="ascii")
-            stub.chmod(0o755)
-            bad.add(stub, arcname=stub.name)
-    command, bad_env = installer(broken, install, work, env)
-    bad_result = subprocess.run(command, cwd=work, env=bad_env, check=False, timeout=180)
-    if bad_result.returncode == 0 or [checksum(file(path)) for path in pair] != expected:
-        raise ValueError("broken archive was accepted or changed the installed pair")
-    return "fresh install, reinstall, and rejection of a broken editor"
+    if [checksum(file(path)) for path in pair] != expected:
+        raise ValueError("reinstalled pair differs from the release build")
+    check_neighbours()
+
+    def state():
+        return [(p.stat().st_ino, p.stat().st_mtime_ns, checksum(p)) for p in pair]
+
+    # Even a same-byte replacement is a failed preflight: neither old file may be swapped.
+    before = state()
+    broken = work / f"invalid-editor-{archive.name}"
+    for case in ("broken", "missing", "mismatched"):
+        if WINDOWS:
+            with zipfile.ZipFile(broken, "w") as bad:
+                bad.write(pair[0], pair[0].name)
+                if case == "broken":
+                    bad.writestr(pair[1].name, b"not an executable")
+                elif case == "mismatched":
+                    # A real, runnable PE that exits zero for --version, but identifies itself as the CLI.
+                    bad.write(pair[0], pair[1].name)
+        else:
+            with tarfile.open(broken, "w:gz", compresslevel=1) as bad:
+                bad.add(pair[0], arcname=pair[0].name)
+                if case != "missing":
+                    other = ("1" if sha.startswith("0") else "0") + sha[1:]
+                    output = "exit 1" if case == "broken" else f"echo 'spark-editor {identity.replace(sha, other)}'"
+                    script = f"#!/bin/sh\n{output}\n".encode("ascii")
+                    stub = tarfile.TarInfo(pair[1].name)
+                    stub.size, stub.mode = len(script), 0o755
+                    bad.addfile(stub, io.BytesIO(script))
+        command, bad_env = installer(broken, install, work, env)
+        bad_result = subprocess.run(command, cwd=work, env=bad_env, check=False, timeout=180, capture_output=True)
+        if bad_result.returncode == 0 or state() != before:
+            raise ValueError(f"{case} editor was accepted or changed the installed pair")
+        check_neighbours()
+    return "fresh install and reinstall matched; rejected broken, missing and mismatched editors without replacing either file"
+
+
+def check_build_identity(spark, editor, work, env, sha):
+    version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+    cli = json.loads(run(spark, "--version", "--json", cwd=work, env=env, timeout=30, capture=True))
+    if cli != {"version": version, "revision": sha}:
+        raise ValueError(f"installed CLI does not identify this build: {cli}")
+    actual_editor = run(editor, "--version", cwd=work, env=env, timeout=30, capture=True)
+    if actual_editor != f"spark-editor {version} ({sha})":
+        raise ValueError(f"installed editor does not identify this build: {actual_editor!r}")
+    return f"{version} ({sha})"
 
 
 def check_preview_update(spark, work, env, archive):
@@ -313,7 +457,7 @@ def check_preview_update(spark, work, env, archive):
     empty_path = work / "empty PATH"
     empty_path.mkdir(exist_ok=True)
     override = "SPARK_ZIP" if WINDOWS else "SPARK_ARCHIVE"
-    for label, candidate, args in (("unsigned", archive, []), ("corrupt", corrupt, ["v0.1.0", "--json"])):
+    for label, candidate, args in (("unsigned", archive, ["--self"]), ("corrupt", corrupt, ["v0.1.0", "--json"])):
         local = {**env, "PATH": str(empty_path), "SPARK_BIN": str(spark.parent), "SPARK_NO_PATH": "1", override: str(candidate)}
         proc = subprocess.run([spark, "update", *args], cwd=work, env=local, capture_output=True, encoding="utf-8", timeout=15)
         message = proc.stderr
@@ -345,8 +489,9 @@ def probe_gpu(spark, work, env, gate):
     return detail
 
 
-def test_project(spark, project, scenario, work, env):
-    require_scenario(project, scenario)
+def test_project(spark, project, work, env):
+    if not scenarios(project):
+        raise ValueError(f"no game scenarios in {project / 'tests'}")
     # --ci: a test that forgot its snapshot fails instead of writing it. Without this the first run
     # of every new snapshot passed, so a deleted snapshot was indistinguishable from a green test.
     run(spark, "test", project, "--ci", cwd=work, env=env, timeout=120)
@@ -366,19 +511,19 @@ def find_shell():
 
 
 def check_templates(spark, work, env, gate, installed):
+    names = []
+
     def template_catalog():
-        rejected = subprocess.run(
-            [spark, "new", "--template", "release-gate-invalid-template"], cwd=work, env=env,
-            capture_output=True, timeout=30, check=False,
-        )
-        message = rejected.stderr.decode("utf-8", errors="replace")
-        match = re.search(r"unknown template '[^']+' \(use ([^)]+)\)", message)
-        if rejected.returncode != 1 or not match or set(match[1].split(", ")) != set(MATRIX["templates"]):
-            raise ValueError(f"template manifest drift: {message.strip()}")
-        return f"{len(MATRIX['templates'])} templates"
+        output = run(spark, "new", "--list-templates", cwd=work, env=env, timeout=30, capture=True)
+        templates = output.splitlines()
+        if (len(templates) < MATRIX["checks"]["templates_min"] or "scene" not in templates or len(templates) != len(set(templates))
+                or any(not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name) for name in templates)):
+            raise ValueError(f"invalid CLI template catalog: {output!r}")
+        names.extend(templates)
+        return f"{len(names)} templates"
 
     gate.check("template catalog", template_catalog, needs=installed)
-    for name, scenario in MATRIX["templates"].items():
+    for name in names:
         game = work / f"game-{name}"
 
         def create_and_check():
@@ -386,23 +531,25 @@ def check_templates(spark, work, env, gate, installed):
             run(spark, "check", game, "--frames", MATRIX["checks"]["check_frames"], cwd=work, env=env, timeout=120)
 
         created = gate.check(f"template/{name}", create_and_check, needs=installed)
-        if scenario:
-            gate.check(f"template/{name}/scenario", lambda: test_project(spark, game, scenario, work, env), needs=created)
+        if name != "empty" or scenarios(game):
+            gate.check(f"template/{name}/scenario", lambda: test_project(spark, game, work, env), needs=created)
     return work / "game-scene"
 
 
-def check_examples(spark, work, env, gate, installed, gpu):
+def check_examples(spark, work, env, gate, installed, gpu, example_root=None):
+    if example_root is None:
+        example_root = ROOT / "examples"
     checks = MATRIX["checks"]
-    for name, entry in MATRIX["examples"].items():
-        source = ROOT / "examples" / name
+    for name in example_projects(example_root):
+        source = example_root / name
         project = work / "examples" / name
         copied = gate.check(f"example/{name}/fixture", lambda: copy_example(source, project), needs=installed)
         gate.check(f"example/{name}", lambda: run(spark, "check", project, "--frames", checks["check_frames"],
                                                  cwd=work, env=env, timeout=120), needs=copied)
-        if "scenario" in entry:
-            gate.check(f"example/{name}/scenario", lambda: test_project(spark, project, entry["scenario"], work, env), needs=copied)
-        if "golden" in entry:
-            golden = ROOT / "examples" / "_golden" / f"{entry['golden']}.png"
+        if scenarios(source):
+            gate.check(f"example/{name}/scenario", lambda: test_project(spark, project, work, env), needs=copied)
+        if golden_name := MATRIX["goldens"].get(name):
+            golden = ROOT / "examples" / "_golden" / f"{golden_name}.png"
             gate.check(f"example/{name}/golden",
                        lambda: run(spark, "golden", project, "--golden", file(golden),
                                    "--frames", checks["golden_frames"], "--size", checks["golden_size"],
@@ -436,6 +583,34 @@ def pack_and_launch(spark, scene, work, env):
     return "the packed render matches its committed golden, from a directory with only the executable"
 
 
+def pack_and_restart_save_demo(spark, work, env):
+    project = work / "save demo project"
+    copy_example(ROOT / "examples/06-save", project)
+    output = work / "save demo build"
+    report = json.loads(run(spark, "build", project, "--out", output, "--no-zip", "--json",
+                            cwd=work, env=env, timeout=180, capture=True))
+    executable, = (Path(artifact["path"]) for artifact in report["artifacts"] if artifact["kind"] == "executable")
+    installed = work / "save demo installed"
+    installed.mkdir()
+    packed = installed / executable.name
+    shutil.copy2(file(executable), packed)
+    replay = work / "click input.txt"
+    replay.write_text("1 key down space\n2 key up space\n", encoding="ascii")
+    slots = [work / "isolated save.json", work / "isolated save.dat"]
+    command = [packed, "--headless", "--frames", "5", "--size", "320x180", "--input", replay, "--save-file"]
+    for expected in (1, 2):
+        for save_file in slots:
+            run(*command, save_file, cwd=installed, env=env, timeout=120)
+            actual = json.loads(file(save_file).read_text(encoding="utf-8")).get("clicks")
+            if actual != expected:
+                raise ValueError(f"packed save demo {save_file.name}: expected {expected} clicks, got {actual}")
+    # A directory is not a valid output. A logged write error must not masquerade as success.
+    failed = subprocess.run([*command, installed], cwd=installed, env=env, timeout=120, capture_output=True)
+    if failed.returncode != 1 or b"cannot read" not in failed.stdout + failed.stderr:
+        raise ValueError(f"bad save destination did not report an I/O failure (exit {failed.returncode})")
+    return "two independent slots survived restarts; an unreadable path failed the packed player"
+
+
 PACK_GOLDEN = TOOLS / MATRIX["checks"]["pack_golden"]
 
 
@@ -456,7 +631,7 @@ def gpu_reached(count):
 
 def test_gpu(cargo, jobs, env):
     strict = {**env, "SPARK_REQUIRE_GPU_TESTS": "1"}
-    output = run(*cargo, "test", "--locked", "--release", "-p", "spark-render", "--lib", "-j", jobs,
+    output = run(*cargo, "test", "--locked", "--release", "-p", "spark-render", "--lib", *jobs,
                  "--", "--show-output", env=strict, capture=True, timeout=BUILD_TIMEOUT)
     return gpu_reached(output.count(GPU_INIT))
 
@@ -467,28 +642,45 @@ def analysis_tool():
     name, _ = local_platform()
     entry = spec[name]
     version = spec["version"]
-    dest = TARGET / "tools" / f"luau-lsp-{version}"
+    dest = GATE_ROOT / "tools" / f"luau-lsp-{version}"
     dest.mkdir(parents=True, exist_ok=True)
-    exe = dest / ("luau-lsp.exe" if WINDOWS else "luau-lsp")
-    if not exe.is_file():
-        archive = dest / entry["asset"]
+    archive = dest / entry["asset"]
+    # A cached executable's --version proves neither its platform nor its bytes.
+    # Keep sharing the pinned downloads, not the extracted programs, across hosts.
+    with tempfile.TemporaryDirectory(dir=dest) as tmp:
+        staged = Path(tmp)
+        download = archive
         if not archive.is_file():
             url = f"https://github.com/JohnnyMorganz/luau-lsp/releases/download/{version}/{entry['asset']}"
             # A download with no timeout can hang the gate forever; urlretrieve has none.
-            with urllib.request.urlopen(url, timeout=NET_TIMEOUT) as response, archive.open("wb") as stream:
+            download = staged / archive.name
+            with urllib.request.urlopen(url, timeout=NET_TIMEOUT) as response, download.open("wb") as stream:
                 shutil.copyfileobj(response, stream)
-        digest = checksum(archive)
+        digest = checksum(download)
         if digest != entry["sha256"]:
-            archive.unlink()
-            raise ValueError(f"luau-lsp {version} checksum is {digest}, expected {entry['sha256']}")
+            raise ValueError(f"{download} checksum is {digest}, expected {entry['sha256']}; discard the bad cache and retry")
+        if download != archive:
+            download.replace(archive)
         with zipfile.ZipFile(archive) as bundle:
-            bundle.extractall(dest)
-        found = [path for path in dest.rglob(exe.name) if path.is_file()]
-        if not found:
-            raise ValueError(f"{entry['asset']} has no {exe.name}")
-        exe = found[0]
-        if not WINDOWS:
-            exe.chmod(0o755)
+            bundle.extractall(staged)
+        binary = "luau-lsp.exe" if WINDOWS else "luau-lsp"
+        files = [path for path in staged.rglob("*") if path.is_file()]
+        found = [path for path in files if path.name == binary]
+        if len(found) != 1:
+            raise ValueError(f"{archive.name} must contain exactly one {binary}")
+        install = dest / name
+        exe = install / found[0].relative_to(staged)
+        for src in files:
+            dst = install / src.relative_to(staged)
+            if not dst.parent.resolve().is_relative_to(dest.resolve()):
+                raise ValueError(f"{dst} is outside the pinned analyzer cache")
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            executable = dst == exe and not WINDOWS
+            if executable:
+                src.chmod(0o755)
+            if (dst.is_symlink() or not dst.is_file() or checksum(src) != checksum(dst)
+                    or (executable and not os.access(dst, os.X_OK))):
+                src.replace(dst)
     got = run(exe, "--version", capture=True).strip()
     if got != version:
         raise ValueError(f"luau-lsp is {got}, expected {version}")
@@ -502,20 +694,14 @@ def install_tools(jobs):
     print(f"luau-lsp {MATRIX['analysis_tools']['luau-lsp']['version']}: {analysis_tool()}", flush=True)
 
 
-def in_snapshot():
-    """True when this run is the exported snapshot of HEAD rather than a checkout."""
-    return (ROOT / SNAPSHOT).is_file()
-
-
-def workspace_exclude():
-    """Crates whose tests compare compiler diagnostics and therefore cannot run from an exported tree.
-
-    `spark-reflect-derive`'s `tests/ui.rs` is a trybuild suite: it compares `rustc`'s error text verbatim, and
-    that text contains absolute paths, so every case fails inside `target/gate-snapshot/<sha>` even though the
-    code is identical. It runs in the working-tree gate; the snapshot gate records the exclusion instead of
-    pretending the suite passed.
-    """
-    return ["--exclude", "spark-reflect-derive"] if in_snapshot() else []
+def workspace_result(output):
+    results = re.findall(r"^test result: ok\. (\d+) passed; .*?(\d+) filtered out", output, re.MULTILINE)
+    if any(int(filtered) for _, filtered in results):
+        raise ValueError("workspace tests were filtered; the gate requires the full suite")
+    passed = sum(int(count) for count, _ in results)
+    if not passed:
+        raise ValueError("no tests ran in the workspace")
+    return f"{passed} tests passed"
 
 
 def workspace_tests(cargo, jobs, env):
@@ -526,12 +712,10 @@ def workspace_tests(cargo, jobs, env):
     string when every GPU test skipped, so a broken device path looked like a passing workspace.
     """
     strict = {**env, "SPARK_REQUIRE_GPU_TESTS": "1"}
-    output = run(*cargo, "test", "--locked", "--workspace", *workspace_exclude(), *jobs, "--", "--show-output",
+    output = run(*cargo, "test", "--locked", "--workspace", *jobs, "--", "--show-output",
                  env=strict, capture=True, timeout=BUILD_TIMEOUT)
     detail = gpu_reached(output.count(GPU_INIT))
-    if workspace_exclude():
-        detail += " (spark-reflect-derive excluded: a trybuild suite compares absolute paths, so it runs in the working-tree gate)"
-    return detail
+    return f"{workspace_result(output)}; {detail}"
 
 
 def measurement_budgets(cargo, jobs, env):
@@ -543,7 +727,7 @@ def measurement_budgets(cargo, jobs, env):
     ran = []
     targets = MATRIX.get("budgets", {}).get("target", [])
     if not targets:
-        return "no external budget test targets configured"
+        raise ValueError("no release budget tests are configured")
     for target in targets:
         label = f"{target['package']}/{target['test']}"
         # --test-threads=1: two benchmark tests running at once measure each other's CPU time.
@@ -574,16 +758,17 @@ def release_workspace_tests(cargo, jobs, env):
     that the whole suite passes in release mode, which is where optimisations and overflow behave differently.
     """
     strict = {**env, "SPARK_REQUIRE_GPU_TESTS": "1"}
-    exclude = workspace_exclude()
-    output = run(*cargo, "test", "--locked", "--release", "--workspace", *exclude, *jobs, "--", "--show-output",
+    if not isinstance(jobs, tuple) or len(jobs) != 2 or jobs[0] != "-j":
+        raise ValueError("jobs must be the full (-j, count) pair, not a test filter")
+    output = run(*cargo, "test", "--locked", "--release", "--workspace", *jobs, "--", "--show-output",
                  env=strict, capture=True, timeout=BUILD_TIMEOUT)
-    return "the whole suite passed in release mode"
+    return workspace_result(output) + " in release mode"
 
 
 def bless_pack_golden():
     """Rewrite the committed packed-game golden from the release build. Manual; review the picture."""
     spark = file(RELEASE / ("spark" + SUFFIX))
-    with tempfile.TemporaryDirectory(prefix="spark pack golden ") as tmp:
+    with artifact_workspace("spark pack golden ") as tmp:
         work = Path(tmp)
         # The same game folder NAME the end-to-end script uses: the template draws its title in the corner,
         # so a different name is a different picture (measured 0.17 % of pixels, mean error 0.0002).
@@ -611,42 +796,147 @@ def can_create_symlinks():
     SeCreateSymbolicLinkPrivilege (or Developer Mode) answers False and the gate records that limit
     instead of letting a test print "skipped" and pass.
     """
-    probe = TARGET / "symlink-probe"
-    target = TARGET / "symlink-target.txt"
     try:
         TARGET.mkdir(parents=True, exist_ok=True)
-        target.write_text("probe", encoding="utf-8")
-        if probe.is_symlink() or probe.exists():
-            probe.unlink()
-        os.symlink(target, probe)
-        return True
+        with tempfile.TemporaryDirectory(prefix="symlink-check-", dir=TARGET) as folder:
+            target = Path(folder) / "target.txt"
+            target.write_bytes(b"probe")
+            link = Path(folder) / "link"
+            link.symlink_to(target)
+            return link.read_bytes() == b"probe"
     except (OSError, NotImplementedError):
         return False
-    finally:
-        for path in (probe, target):
-            try:
-                if path.is_symlink() or path.exists():
-                    path.unlink()
-            except OSError:
-                pass
 
 
 def development_checks(gate, cargo, jobs, env):
+    gate.check("gate regressions", lambda: run(sys.executable, "-B", TOOLS / "test_verify.py", env=env, timeout=30))
     gate.check("format", lambda: run(*cargo, "fmt", "--all", "--check", env=env, timeout=LINT_TIMEOUT))
     gate.check("Clippy", lambda: run(*cargo, "clippy", "--locked", "--workspace", "--all-targets", *jobs,
                                      "--", "-D", "warnings", env=env, timeout=LINT_TIMEOUT))
     gate.check("debug workspace tests", lambda: workspace_tests(cargo, jobs, env))
 
 
+def pin_files(files, kind):
+    digest = hashlib.sha256()
+    for name, data in sorted(files.items()):
+        digest.update(name.encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(data).digest())
+    actual = digest.hexdigest()
+    if actual != MATRIX.get("external_fixtures", {}).get(kind + "_sha256"):
+        raise ValueError(f"{kind}: names or bytes differ from the reviewed inputs (SHA-256 {actual})")
+    return actual
+
+
+def external_inputs(args, gate, stage):
+    """Validate all bytes before staging. Never extract a ZIP into the source or run Python from it."""
+    limit = 4 * 1024 * 1024
+    with args.scenario_pack.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("the scenario ZIP is too large")
+    gate.report["scenario_zip_sha256"] = hashlib.sha256(raw).hexdigest()
+    if gate.report["scenario_zip_sha256"] != args.scenario_sha256:
+        raise ValueError("the scenario ZIP does not match --scenario-sha256")
+    scripts = {}
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            members = archive.infolist()
+            if len(members) != MATRIX["checks"]["scenarios_min"] or sum(m.file_size for m in members) > limit:
+                raise ValueError("wrong number or size of external scenarios")
+            for entry in members:
+                name = entry.filename
+                if (name != entry.orig_filename or name in scripts or entry.flag_bits & 1
+                        or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                        or stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG)
+                        or not re.fullmatch(r"examples/(?:[a-z0-9-]+/)+tests/[a-z0-9_-]+\.luau", name)):
+                    raise ValueError("expected unique, regular examples/<game>/tests/<name>.luau files only")
+                scripts[name] = archive.read(entry)
+    except (zipfile.BadZipFile, RuntimeError, EOFError, zlib.error) as error:
+        raise ValueError(f"invalid scenario ZIP: {error}") from error
+    gate.report["scenarios_sha256"] = pin_files(scripts, "scenarios")
+
+    # The runner and task commands are executable code, not just data. Keep the
+    # verified bytes in memory and never import, run or re-read the caller's tree.
+    bench = {}
+    remaining = limit
+    pending = [args.bench_dir]
+    while pending:
+        path = pending.pop()
+        meta = path.lstat()
+        if stat.S_ISLNK(meta.st_mode) or getattr(meta, "st_file_attributes", 0) & 0x400:
+            raise ValueError("external evaluator files must not be links or reparse points")
+        if stat.S_ISDIR(meta.st_mode):
+            pending.extend(p for p in path.iterdir() if p.name != "__pycache__"
+                           and (path != args.bench_dir or p.name in ("bench.py", "README.md", "tasks", "tests")))
+            continue
+        if not stat.S_ISREG(meta.st_mode):
+            raise ValueError("expected only regular evaluator files")
+        with path.open("rb") as stream:
+            data = stream.read(remaining + 1)
+        remaining -= len(data)
+        if remaining < 0:
+            raise ValueError("external evaluator is too large")
+        bench[path.relative_to(args.bench_dir).as_posix()] = data
+    gate.report["bench_sha256"] = pin_files(bench, "bench")
+
+    shutil.copytree(ROOT / "examples", stage / "examples", symlinks=True)
+    for parent, files in ((stage, scripts), (stage / "tools/bench", bench)):
+        for name, data in files.items():
+            path = parent / name
+            if not path.parent.resolve().is_relative_to(parent.resolve()):
+                raise ValueError("fixture path leaves the private staging directory")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as stream:
+                stream.write(data)
+    return f"{len(scripts)} scenarios and {len(bench)} evaluator files, both trees matched"
+
+
 def verify(args):
+    external = getattr(args, "scenario_pack", None) is not None
+    desktop = "desktop-external" if external else "desktop"
     if args.snapshot and not (ROOT / SNAPSHOT).is_file():
-        sha = run("git", "rev-parse", "HEAD", capture=True)
-        dest = snapshot_root(sha)
-        forwarded = ["--jobs", str(args.jobs)] + (["--quick"] if args.quick else [])
-        print(f"== snapshot of {sha[:12]} at {dest}", flush=True)
-        return subprocess.run([sys.executable, "-B", str(dest / "tools/verify.py"), *forwarded],
-                              cwd=dest, env={**os.environ, "CARGO_TARGET_DIR": str(TARGET)}, check=False).returncode
-    gate = Gate("quick" if args.quick else "desktop")
+        # A failed export must not leave the previous successful release report
+        # for the workflow's always-upload step. The child replaces this only
+        # after it starts inside the exported tree.
+        pending = Gate(desktop)
+        pending.report["source"] = "snapshot export pending"
+        pending.save()
+        sha = pending.report["sha"]
+        with snapshot_root(sha) as dest:
+            print(f"== snapshot of {sha[:12]} at {dest}", flush=True)
+            env = {**os.environ, "CARGO_TARGET_DIR": str(TARGET / "gate-build" / sha[:16]),
+                   "SPARK_GATE_ROOT": str(TARGET), "SPARK_GATE_DIGEST": source_digest(dest)}
+            cmd = [sys.executable, "-B", str(dest / "tools/verify.py"), "--jobs", str(args.jobs)]
+            if external:
+                cmd.extend(["--snapshot", "--scenario-pack", str(args.scenario_pack.absolute()),
+                            "--scenario-sha256", args.scenario_sha256, "--bench-dir", str(args.bench_dir.absolute())])
+            return subprocess.run(cmd, cwd=dest, env=env, check=False).returncode
+    gate = Gate("quick" if args.quick else desktop)
+    if external:
+        gate.report.update(source="snapshot of HEAD + external fixtures", self_contained=False,
+                           expected_scenario_zip_sha256=args.scenario_sha256)
+    # Replace an older success before doing slow work. An interrupted run must
+    # remain incomplete, including if the very first check never returns.
+    gate.save()
+    if external:
+        with tempfile.TemporaryDirectory(prefix="spark-private-gate-") as tmp:
+            stage = Path(tmp)
+            if not gate.check("pinned external fixtures", lambda: external_inputs(args, gate, stage)):
+                return gate.finish()
+            return verify_candidate(args, gate, stage)
+    return verify_candidate(args, gate, ROOT)
+
+
+def evaluator_inputs(fixtures):
+    evaluator = fixtures / "tools/bench"
+    required = ("bench.py", "tasks/09-app-main-menu-start/reference/main.luau")
+    missing = [item for item in required if not (evaluator / item).is_file()]
+    if missing:
+        raise ValueError("agent evaluator inputs missing: " + ", ".join(missing)
+                         + "; the private fixture mode is separate from release acceptance (docs/dev/RELEASING.md)")
+
+
+def verify_candidate(args, gate, fixtures):
     # CARGO_PROFILE_DEV_DEBUG=0 and the job count keep rust-lld inside this machine's memory: the
     # CEO gate audit reproduced os error 1455 (out of memory) with debug info at -j 4.
     env = {
@@ -654,8 +944,10 @@ def verify(args):
         "CARGO_INCREMENTAL": "0",
         "CARGO_TARGET_DIR": str(TARGET),
         "CARGO_PROFILE_DEV_DEBUG": "0",
+        "PYTHONDONTWRITEBYTECODE": "1",
         "CI": CI,
     }
+    env.pop("SPARK_BLESS", None)
     cargo = ("cargo", f"+{PIN}")
     jobs = ("-j", str(args.jobs))
     sha = gate.report["sha"]
@@ -670,20 +962,25 @@ def verify(args):
             return gate.finish()
         if not gate.check("native platform", lambda: local_platform()[0]):
             return gate.finish()
-        gate.check("example and golden catalog", check_catalog)
+        catalog = gate.check("example and golden catalog", lambda: check_catalog(fixtures / "examples"))
+        evaluator = gate.check("agent evaluator inputs", lambda: evaluator_inputs(fixtures))
+        if not (catalog and evaluator):
+            return gate.finish()
         if not symlinks:
             gate.check("symlink privilege", lambda: "this host cannot create symlinks: the dist exclusions "
                                                     "ran on a link-free tree (AUDIT SYMLINK-01)",
                        needs="desktop host", required=False)
     if args.quick:
+        gate.check("example and golden catalog", check_catalog)
         development_checks(gate, cargo, jobs, env)
-        gate.check("-Quick scope", lambda: "-Quick is format, Clippy, and the "
+        gate.check("-Quick scope", lambda: "-Quick is catalog, gate regressions, format, Clippy, and the "
                                           "debug workspace tests; desktop release steps did not run",
                    needs="quick development mode", required=False)
         return gate.finish()
 
-    for name, checks in (("audit", ()), ("deny", ("--locked", "check", "--hide-inclusion-graph", "licenses", "bans", "sources"))):
-        gate.check(f"dependency/{name}", lambda: run(*cargo, name, *checks, env=env))
+    release_env = {**env, "SPARK_BUILD_REVISION": sha}
+    for name, checks in (("audit", ()), ("deny", ("--locked", "check", "--hide-inclusion-graph", "advisories", "licenses", "bans", "sources"))):
+        gate.check(f"dependency/{name}", lambda: run(*cargo, name, *checks, env=env, timeout=NET_TIMEOUT))
     for package, manifest, features in (
         ("spark-cli", ROOT / "Cargo.toml", ()),
         ("spark-editor", ROOT / "crates/spark-editor/Cargo.toml", ("--features", "gui")),
@@ -704,15 +1001,16 @@ def verify(args):
             shutil.rmtree(msrv_target, ignore_errors=True)
 
         gate.check(f"MSRV/{package}/{msrv}", check_msrv)
-    built_cli = gate.check("locked release CLI", lambda: run(*cargo, "build", "--locked", "--release", "-p", "spark-cli", *jobs, env=env))
+    built_cli = gate.check("locked release CLI", lambda: run(*cargo, "build", "--locked", "--release", "-p", "spark-cli", *jobs,
+                                                             env=release_env, timeout=BUILD_TIMEOUT))
     built_editor = gate.check("locked release GUI editor", lambda: run(*cargo, "build", "--locked", "--release", "-p", "spark-editor",
-                                                                     "--features", "gui", *jobs, env=env))
-    archive = DIST / local_platform()[1]["archive"]
+                                                                     "--features", "gui", *jobs, env=release_env, timeout=BUILD_TIMEOUT))
+    archive = gate.dist / local_platform()[1]["archive"]
     archive.parent.mkdir(parents=True, exist_ok=True)
     archive.unlink(missing_ok=True)
     archive.with_name(archive.name + ".sha256").unlink(missing_ok=True)
     packaged = gate.check("release archive", lambda: make_archive(archive), needs=built_cli and built_editor)
-    with tempfile.TemporaryDirectory(prefix="spark desktop gate ") as tmp:
+    with artifact_workspace("spark desktop gate ") as tmp:
         work = Path(tmp)
         install = work / "installed Spark"
         spark, editor = (install / name for name in FILES[:2])
@@ -722,7 +1020,8 @@ def verify(args):
         isolated_ok = gate.check("artifact environment without Rust on PATH", isolate)
         installed = gate.check("install release archive", lambda: install_archive(archive, install, work, isolated),
                                needs=packaged and isolated_ok)
-        gate.check("installed CLI launch", lambda: run(spark, "--version", cwd=work, env=isolated, timeout=30), needs=installed)
+        gate.check("installed CLI and editor build identity", lambda: check_build_identity(spark, editor, work, isolated, sha),
+                   needs=installed)
         analyzer = {}
 
         def pinned_analyzer():
@@ -742,23 +1041,48 @@ def verify(args):
                    lambda: run(sys.executable, "-B", TOOLS / "e2e/packages.py", spark,
                                shutil.which("git") or "git", work, cwd=work, env=isolated, timeout=150, capture=True),
                    needs=installed and gpu)
-        gate.check("required GPU renderer tests", lambda: test_gpu(cargo, jobs[1], env), needs=gpu)
+        gate.check("required GPU renderer tests", lambda: test_gpu(cargo, jobs, env), needs=gpu)
         # Pass the whole jobs tuple: passing jobs[1] (the string "2") made the splat send "2" to cargo as a test-name
         # FILTER, so every budget test was filtered out and the step read "running 0 tests, 16 filtered out".
         gate.check("measurement budgets", lambda: measurement_budgets(cargo, jobs, env))
         scene = check_templates(spark, work, isolated, gate, installed)
-        check_examples(spark, work, isolated, gate, installed, gpu)
+        check_examples(spark, work, isolated, gate, installed, gpu, fixtures / "examples")
         game_ready = (scene / "game.toml").is_file()
         gate.check("installed editor opens and renders a project",
                    lambda: run(editor, "--smoke", scene, cwd=work, env=isolated, timeout=120), needs=installed and game_ready)
         gate.check("export and run installed-CLI pack", lambda: pack_and_launch(spark, scene, work, isolated),
                    needs=installed and game_ready and gpu)
-        gate.check("CLI and MCP end to end", lambda: run(find_shell(), (TOOLS / "e2e/e2e.sh").as_posix(), spark.as_posix(), timeout=300), needs=installed and gpu)
+        gate.check("packed game saves across processes", lambda: pack_and_restart_save_demo(spark, work, isolated),
+                   needs=installed and gpu)
+        def cli_end_to_end():
+            shell = find_shell()
+            # Use this gate's Python, not a WindowsApps alias. Keep Git's POSIX utilities
+            # while retaining the isolated profile and a PATH free of the Rust toolchain.
+            shell_env = {**isolated, "PYTHON": Path(sys.executable).as_posix(), "PYTHONDONTWRITEBYTECODE": "1"}
+            if WINDOWS:
+                root = shell.parent.parent
+                shell_env["PATH"] = os.pathsep.join([str(root / "usr/bin"), str(root / "bin"), isolated["PATH"]])
+            run(shell, (TOOLS / "e2e/e2e.sh").as_posix(), spark.as_posix(), cwd=work, env=shell_env, timeout=300)
+
+        gate.check("CLI and MCP end to end", cli_end_to_end, needs=installed and gpu)
         gate.check("MCP answers a long tool without blocking the next one",
                    lambda: run(sys.executable, "-B", TOOLS / "e2e/mcp_parallel.py", spark.as_posix(),
                                cwd=work, env=isolated, timeout=180, capture=True),
                    needs=installed and gpu)
-    gate.check("release workspace tests", lambda: release_workspace_tests(cargo, jobs[1], env))
+        bench = fixtures / "tools/bench/bench.py"
+        bench_env = isolated
+        if fixtures != ROOT:
+            bench_env = {k: v for k, v in isolated.items() if not k.upper().startswith("PYTHON")}
+            bench_env.update(PYTHONSAFEPATH="1", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
+        gate.check("independent agent evaluator regressions",
+                   lambda: run(sys.executable, "-B", bench, "selftest", "--bin", spark, "--runs", work / "bench",
+                               cwd=work, env=bench_env, timeout=120, capture=True), needs=installed)
+        gate.check("agent benchmark gamepad contract",
+                   lambda: run(sys.executable, "-B", bench, "score", "--task", "9", "--bin", spark,
+                               "--workspace", bench.parent / "tasks/09-app-main-menu-start/reference",
+                               "--runs", work / "bench", "--out", "-", cwd=work, env=bench_env, timeout=120,
+                               capture=True), needs=installed)
+    gate.check("release workspace tests", lambda: release_workspace_tests(cargo, jobs, env))
     development_checks(gate, cargo, jobs, env)
     gate.check("checkout unchanged", lambda: clean(sha))
     return gate.finish()
@@ -775,7 +1099,14 @@ def main():
     mode.add_argument("--bless-pack-golden", action="store_true",
                       help="rewrite the packed-game golden from the release build (review the picture)")
     parser.add_argument("--jobs", type=int, default=None, help="parallel cargo jobs (default: memory-aware)")
+    parser.add_argument("--scenario-pack", type=Path, help="private scenario ZIP for extended snapshot checks only")
+    parser.add_argument("--scenario-sha256", type=str.lower, help="expected SHA-256 of that ZIP")
+    parser.add_argument("--bench-dir", type=Path, help="reviewed external evaluator directory (executes pinned Python)")
     args = parser.parse_args()
+    if any(v is not None for v in (args.scenario_pack, args.scenario_sha256, args.bench_dir)):
+        if (not args.snapshot or not args.scenario_pack or not args.bench_dir
+                or not re.fullmatch(r"[a-f0-9]{64}", args.scenario_sha256 or "")):
+            parser.error("external verification requires --snapshot --scenario-pack ZIP --scenario-sha256 SHA256 --bench-dir DIR")
     if args.jobs is None:
         args.jobs = default_jobs()
     if args.jobs < 1:
