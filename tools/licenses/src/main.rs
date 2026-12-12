@@ -25,11 +25,11 @@ const ROOTS: &[&str] = &["spark-cli", "spark-editor"];
 const LINKED_BUILD_DEPENDENCIES: &[&str] = &["luau0-src"];
 /// Bundled non-crate material: (name, version, license, source, text file relative to the repo root).
 const ASSETS: &[(&str, &str, &str, &str, &str)] = &[(
-    "Noto Sans (font, crates/spark-core/assets/fonts/NotoSans-Regular.ttf)",
+    "Noto Sans (font, crates/spark-ui/assets/fonts/NotoSans-Regular.ttf)",
     "",
     "OFL-1.1",
     "https://fonts.google.com/noto/specimen/Noto+Sans",
-    "crates/spark-core/assets/fonts/OFL.txt",
+    "crates/spark-ui/assets/fonts/OFL.txt",
 )];
 /// Used instead of the copyright line in the canonical texts below.
 const PLACEHOLDER: &str = "Copyright notices: see the list above.";
