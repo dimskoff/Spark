@@ -325,15 +325,7 @@ pub struct WaterEvent {
 }
 
 /// What a query (ray, overlap, sweep) looks at.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct QueryOptions {
-    /// Skips this object's body.
-    pub ignore: Option<ObjectId>,
-    /// Only bodies of these layers (empty = all).
-    pub layers: Vec<String>,
-    /// Sensors too (they are skipped otherwise).
-    pub sensors: bool,
-}
+pub use spark_types::QueryOptions;
 
 /// How a joint lets its two bodies move. Axes and limits are those of the frames of the [`Joint`] (the free axis is X).
 #[derive(Clone, Copy, Debug, PartialEq)]

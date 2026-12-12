@@ -12,10 +12,11 @@ use std::path::Path;
 
 use glam::{DMat4, Mat4, Quat, Vec3, Vec4};
 
-use crate::assets::{Assets, ImageData, MeshId, TextureId};
-use crate::color::Color;
-use crate::material::{BlendMode, Material};
-use crate::mesh::{Aabb, MeshData, Vertex};
+use spark_types::{ImageData, MeshId, TextureId};
+use crate::sink::AssetSink;
+use spark_types::Color;
+use spark_types::material::{BlendMode, Material};
+use spark_types::mesh::{Aabb, MeshData, Vertex};
 use crate::model::{Channel, Clip, Interpolation, ModelData, ModelNode, Primitive, Property, Skin, SkinWeights};
 
 // ----------------------------------------------------------------------------- binary parser
@@ -560,7 +561,7 @@ fn locate_texture(
     for d in dirs {
         // exact name first (also works for packed games, where directories cannot be listed)
         let exact = d.join(base);
-        if crate::vfs::read(&exact).is_ok() {
+        if spark_types::vfs::read(&exact).is_ok() {
             return Some(exact);
         }
         let files = dir_files(&d, cache);
@@ -632,25 +633,25 @@ fn find_by_tokens(
     best.map(|(_, p)| p.clone())
 }
 
-/// A texture next to the model, or `None` when it is missing, unreadable or over [`crate::assets::MAX_IMAGE_SIDE`]:
+/// A texture next to the model, or `None` when it is missing, unreadable or over [`spark_types::MAX_IMAGE_SIDE`]:
 /// every image this returns is one `ImageData::new` accepts, so an oversized file is skipped instead of panicking.
 fn read_image(path: &Path) -> Option<image::RgbaImage> {
-    let data = crate::vfs::read(path).ok()?;
+    let data = spark_types::vfs::read(path).ok()?;
     let img = image::load_from_memory(&data).ok()?.to_rgba8();
-    if img.width() > crate::assets::MAX_IMAGE_SIDE || img.height() > crate::assets::MAX_IMAGE_SIDE {
+    if img.width() > spark_types::MAX_IMAGE_SIDE || img.height() > spark_types::MAX_IMAGE_SIDE {
         log::warn!(
             "{}: texture {}x{} is over the {} pixel side limit, skipped",
             path.display(),
             img.width(),
             img.height(),
-            crate::assets::MAX_IMAGE_SIDE
+            spark_types::MAX_IMAGE_SIDE
         );
         return None;
     }
     Some(img)
 }
 
-fn load_plain_texture(path: &Path, assets: &mut Assets, cache: &mut HashMap<std::path::PathBuf, Option<TextureId>>) -> Option<TextureId> {
+fn load_plain_texture(path: &Path, assets: &mut dyn AssetSink, cache: &mut HashMap<std::path::PathBuf, Option<TextureId>>) -> Option<TextureId> {
     if let Some(t) = cache.get(path) {
         return *t;
     }
@@ -664,7 +665,7 @@ fn load_plain_texture(path: &Path, assets: &mut Assets, cache: &mut HashMap<std:
 fn build_texture_set(
     color_path: &Path,
     cache: &mut HashMap<std::path::PathBuf, Vec<(String, std::path::PathBuf)>>,
-    assets: &mut Assets,
+    assets: &mut dyn AssetSink,
 ) -> TextureSet {
     let mut set = TextureSet::default();
     let Some(mut color) = read_image(color_path) else { return set };
@@ -728,7 +729,7 @@ fn build_texture_set(
 }
 // ----------------------------------------------------------------------------- loader
 
-pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData, String> {
+pub fn load(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink) -> Result<ModelData, String> {
     let err = |e: String| format!("cannot load model '{}': {e}", path.display());
     let (_version, top) = parse(bytes).map_err(err)?;
     let dir = path.parent().unwrap_or(Path::new("."));
@@ -893,7 +894,7 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData,
     };
 
     let mut material_cache: HashMap<i64, Material> = HashMap::new();
-    let mut build_material = |mat_id: Option<i64>, assets: &mut Assets| -> Material {
+    let mut build_material = |mat_id: Option<i64>, assets: &mut dyn AssetSink| -> Material {
         let Some(id) = mat_id else { return Material { pbr: true, roughness: 0.7, ..Default::default() } };
         if let Some(m) = material_cache.get(&id) {
             return *m;
@@ -1393,10 +1394,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("spark-fbx-big-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let big = dir.join("wide.png");
-        image::RgbaImage::new(crate::assets::MAX_IMAGE_SIDE + 1, 1).save(&big).unwrap();
+        image::RgbaImage::new(spark_types::MAX_IMAGE_SIDE + 1, 1).save(&big).unwrap();
         let ok = dir.join("ok.png");
         image::RgbaImage::new(2, 2).save(&ok).unwrap();
-        let mut assets = Assets::new();
+        let mut assets = crate::sink::StagingAssets::default();
         let mut cache = HashMap::new();
         assert_eq!(load_plain_texture(&big, &mut assets, &mut cache), None);
         assert!(load_plain_texture(&ok, &mut assets, &mut cache).is_some());

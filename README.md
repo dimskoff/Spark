@@ -293,7 +293,12 @@ Exit codes: 0 = clean end (quit, window close, `--frames`), 1 = error or `--time
 | Crate | Role |
 |---|---|
 | `spark` | facade: `App`, prelude, re-exports - use this one from Rust |
-| `spark-core` | world data without GPU: scene, assets, materials, sky, UI widget state, input, time, events, scheduler, audio queue, virtual file system, WGSL shader preludes |
+| `spark-types` | shared foundational types: handles, `Color`, `MeshData`, `Material`, `Input`, `VFS` |
+| `spark-nav` | navigation grids, polygon navmeshes, pathfinding, carving, and local avoidance |
+| `spark-ui` | 2D canvas, text shaping/glyph atlas, and immediate-mode UI |
+| `spark-import` | glTF/GLB/FBX model importers and texture/model import caches |
+| `spark-anim` | animation state machines, IK, motion matching, and 2D skeletons |
+| `spark-core` | world data without GPU: scene, assets, sky, time, events, scheduler, audio queue, WGSL shader preludes, and world orchestration |
 | `spark-render` | wgpu renderer: surface / post shaders, PBR, sky, built-in post effects, 2D canvas, windowed and headless, screenshots. Modules: `renderer` (API, surface, recovery), `init`, `assets`, `scene`, `lighting` (shadows), `scene_target`, `post`, `canvas`, `shaders`, `capture` |
 | `spark-window` | winit window and input mapping, gamepads (gilrs) |
 | `spark-audio` | kira audio backend |
@@ -331,7 +336,7 @@ names. Linux (X11 / Wayland) and macOS are not verified and have no shipped arch
 [Mozilla Public License 2.0](LICENSE). You can use Spark in any project, including closed-source and commercial
 games; changes to the engine's own files must stay open under the MPL. Your game code and assets remain yours.
 
-Bundled font: Noto Sans, [SIL Open Font License](crates/spark-core/assets/fonts/OFL.txt).
+Bundled font: Noto Sans, [SIL Open Font License](crates/spark-ui/assets/fonts/OFL.txt).
 
 Third-party notices are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), shipped with releases and with every `spark build` output; `spark licenses` and `game --licenses` print them. Asset origins: [ASSETS.md](ASSETS.md).
 

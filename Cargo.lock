@@ -4276,6 +4276,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "spark-anim"
+version = "1.0.0"
+dependencies = [
+ "glam 0.34.1",
+ "serde",
+ "spark-import",
+ "spark-reflect",
+ "spark-types",
+]
+
+[[package]]
 name = "spark-api"
 version = "1.0.0"
 dependencies = [
@@ -4325,22 +4336,20 @@ version = "1.0.0"
 dependencies = [
  "bincode",
  "bytemuck",
- "fontdue",
  "glam 0.34.1",
- "gltf",
  "image",
  "log",
- "miniz_oxide 0.8.9",
  "naga",
- "rustybuzz",
  "serde",
  "serde_json",
+ "spark-anim",
  "spark-codecs",
+ "spark-import",
+ "spark-nav",
  "spark-reflect",
+ "spark-types",
+ "spark-ui",
  "spark-video",
- "unicode-bidi",
- "unicode-script",
- "unicode-segmentation",
  "web-time",
 ]
 
@@ -4391,6 +4400,30 @@ dependencies = [
  "trash",
  "ureq",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spark-import"
+version = "1.0.0"
+dependencies = [
+ "bincode",
+ "glam 0.34.1",
+ "gltf",
+ "image",
+ "log",
+ "miniz_oxide 0.8.9",
+ "serde",
+ "spark-codecs",
+ "spark-types",
+]
+
+[[package]]
+name = "spark-nav"
+version = "1.0.0"
+dependencies = [
+ "glam 0.34.1",
+ "log",
+ "spark-types",
 ]
 
 [[package]]
@@ -4481,6 +4514,36 @@ dependencies = [
  "spark-video",
  "toml",
  "ureq",
+]
+
+[[package]]
+name = "spark-types"
+version = "1.0.0"
+dependencies = [
+ "bytemuck",
+ "glam 0.34.1",
+ "image",
+ "log",
+ "miniz_oxide 0.8.9",
+ "serde",
+ "spark-reflect",
+ "web-time",
+]
+
+[[package]]
+name = "spark-ui"
+version = "1.0.0"
+dependencies = [
+ "bytemuck",
+ "fontdue",
+ "glam 0.34.1",
+ "log",
+ "rustybuzz",
+ "serde",
+ "spark-types",
+ "unicode-bidi",
+ "unicode-script",
+ "unicode-segmentation",
 ]
 
 [[package]]

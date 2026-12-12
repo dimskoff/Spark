@@ -14,145 +14,7 @@ mod hot_reload;
 
 pub use guid::*;
 
-/// Handle to a mesh stored in [`Assets`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-pub struct MeshId(pub u32);
-
-/// Handle to a texture stored in [`Assets`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-pub struct TextureId(pub u32);
-
-/// Handle to a cubemap (six square faces) stored in [`Assets`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct CubemapId(pub u32);
-
-/// Cube faces in GPU layer order.
-pub const CUBE_FACES: [&str; 6] = ["+X", "-X", "+Y", "-Y", "+Z", "-Z"];
-
-/// Largest accepted image side in pixels (a 16384 x 16384 RGBA8 image is 1 GiB).
-pub const MAX_IMAGE_SIDE: u32 = 16384;
-
-/// RGBA8 image in sRGB space.
-///
-/// The fields are public for convenience, so every consumer (GPU upload, [`ImageData::save_png`], icons)
-/// calls [`ImageData::validate`] first. Build images with [`ImageData::try_new`] when the size is not trusted.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ImageData {
-    pub width: u32,
-    pub height: u32,
-    pub pixels: Vec<u8>,
-}
-
-impl ImageData {
-    /// Byte length of a `width` x `height` RGBA8 image, or `None` if a side is over [`MAX_IMAGE_SIDE`] or the size overflows.
-    pub fn byte_len(width: u32, height: u32) -> Option<usize> {
-        if width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE {
-            return None;
-        }
-        (width as usize).checked_mul(height as usize)?.checked_mul(4)
-    }
-
-    /// Checked constructor: sides within [`MAX_IMAGE_SIDE`] and `pixels.len() == width * height * 4`.
-    pub fn try_new(width: u32, height: u32, pixels: Vec<u8>) -> Result<Self, String> {
-        let image = Self { width, height, pixels };
-        image.validate()?;
-        Ok(image)
-    }
-
-    /// Fails when the pixel buffer does not match the size (or the size is over the limit).
-    pub fn validate(&self) -> Result<(), String> {
-        let Some(expected) = Self::byte_len(self.width, self.height) else {
-            return Err(format!("image {}x{} is too large (max side {MAX_IMAGE_SIDE})", self.width, self.height));
-        };
-        if self.pixels.len() != expected {
-            return Err(format!("image {}x{} needs {expected} bytes of RGBA pixels, got {}", self.width, self.height, self.pixels.len()));
-        }
-        Ok(())
-    }
-
-    /// Like [`ImageData::try_new`] but panics on a mismatch (for sizes the caller computed itself).
-    pub fn new(width: u32, height: u32, pixels: Vec<u8>) -> Self {
-        match Self::try_new(width, height, pixels) {
-            Ok(image) => image,
-            Err(e) => panic!("ImageData::new: {e}"),
-        }
-    }
-
-    /// 1x1 image of one color.
-    pub fn solid(color: Color) -> Self {
-        Self::new(1, 1, color.to_rgba8().to_vec())
-    }
-
-    /// Checkerboard: `size` pixels wide, `cells` squares per side.
-    pub fn checker(size: u32, cells: u32, a: Color, b: Color) -> Self {
-        let size = size.clamp(1, MAX_IMAGE_SIDE);
-        let cell = (size / cells.max(1)).max(1);
-        let (a, b) = (a.to_rgba8(), b.to_rgba8());
-        let mut pixels = Vec::with_capacity(Self::byte_len(size, size).unwrap_or(0));
-        for y in 0..size {
-            for x in 0..size {
-                pixels.extend(if ((x / cell) + (y / cell)).is_multiple_of(2) { a } else { b });
-            }
-        }
-        Self::new(size, size, pixels)
-    }
-
-    /// Loads a PNG or JPEG file.
-    pub fn load(path: &Path) -> Result<Self, String> {
-        let bytes = crate::vfs::read(path)?;
-        let fail = |e: &dyn std::fmt::Display| format!("cannot load image '{}': {e}", path.display());
-        Self::decode(&bytes).map_err(|e| fail(&e))
-    }
-
-    /// An encoded image (PNG, JPEG) in memory. The size is checked before any pixel memory is allocated.
-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
-        let (w, h) = reader.into_dimensions().map_err(|e| e.to_string())?;
-        if Self::byte_len(w, h).is_none() {
-            return Err(format!("{w}x{h} is too large (max side {MAX_IMAGE_SIDE})"));
-        }
-        let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?.to_rgba8();
-        Self::try_new(img.width(), img.height(), img.into_raw())
-    }
-
-    /// Saves as PNG, creating parent folders.
-    pub fn save_png(&self, path: &Path) -> Result<(), String> {
-        self.validate().map_err(|e| format!("cannot save '{}': {e}", path.display()))?;
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir).map_err(|e| format!("cannot create '{}': {e}", dir.display()))?;
-        }
-        image::save_buffer_with_format(
-            path,
-            &self.pixels,
-            self.width,
-            self.height,
-            image::ExtendedColorType::Rgba8,
-            image::ImageFormat::Png,
-        )
-        .map_err(|e| format!("cannot save '{}': {e}", path.display()))
-    }
-
-    /// The image as a PNG file in memory.
-    pub fn encode_png(&self) -> Result<Vec<u8>, String> {
-        self.validate()?;
-        let mut out = std::io::Cursor::new(Vec::new());
-        image::write_buffer_with_format(
-            &mut out,
-            &self.pixels,
-            self.width,
-            self.height,
-            image::ExtendedColorType::Rgba8,
-            image::ImageFormat::Png,
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(out.into_inner())
-    }
-
-    pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
-        let i = (y as usize * self.width as usize + x as usize) * 4;
-        [self.pixels[i], self.pixels[i + 1], self.pixels[i + 2], self.pixels[i + 3]]
-    }
-}
+pub use spark_types::{CUBE_FACES, CubemapId, ImageData, MAX_IMAGE_SIDE, MeshId, TextureId};
 
 /// A set of textures, models and cubemaps (who holds them: game code, or the current level).
 #[derive(Clone, Debug, Default)]
@@ -260,33 +122,23 @@ pub struct Assets {
     guid_store_spare: GuidStore,
 }
 
-/// Model and its resources, prepared without access to the live game's asset ids.
-#[derive(serde::Serialize, serde::Deserialize)]
-pub struct PreparedModel {
-    #[serde(skip)]
-    pub(crate) path: PathBuf,
-    #[serde(skip)]
-    pub(crate) stamp: Option<SystemTime>,
-    pub(crate) model: ModelData,
-    pub(crate) meshes: Vec<(MeshData, Aabb)>,
-    pub(crate) textures: Vec<ImageData>,
-}
+pub use spark_import::PreparedModel;
 
-impl PreparedModel {
-    /// Decode geometry, animation and textures on a worker thread.
-    pub fn from_bytes(path: PathBuf, stamp: Option<SystemTime>, bytes: &[u8]) -> Result<Self, String> {
-        Self::from_bytes_cancellable(path, stamp, bytes, &|| false)
+impl spark_import::AssetSink for Assets {
+    fn add_mesh(&mut self, mesh: MeshData) -> MeshId {
+        Assets::add_mesh(self, mesh)
     }
 
-    pub(crate) fn from_bytes_cancellable(
-        path: PathBuf,
-        stamp: Option<SystemTime>,
-        bytes: &[u8],
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Self, String> {
-        let mut staging = Assets::new();
-        let model = ModelData::load_bytes_cancellable(&path, bytes, &mut staging, cancelled)?;
-        Ok(Self { path, stamp, model, meshes: staging.meshes, textures: staging.textures })
+    fn mesh_bounds(&self, id: MeshId) -> Aabb {
+        Assets::mesh_bounds(self, id)
+    }
+
+    fn add_texture(&mut self, image: ImageData) -> TextureId {
+        Assets::add_texture(self, image)
+    }
+
+    fn texture(&self, id: TextureId) -> Option<&ImageData> {
+        Assets::texture(self, id)
     }
 }
 

@@ -20,28 +20,7 @@ use crate::terrain::TerrainId;
 use crate::trail::TrailSpec;
 use crate::vehicle::Vehicle;
 
-/// Handle to an object in a [`Scene`]. Stays valid until the object is destroyed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ObjectId {
-    index: u32,
-    generation: u32,
-}
-
-impl ObjectId {
-    pub fn index(self) -> u32 {
-        self.index
-    }
-
-    /// Unique 64-bit value (index + generation), stable while the object lives.
-    pub fn to_bits(self) -> u64 {
-        ((self.generation as u64) << 32) | self.index as u64
-    }
-
-    /// Inverse of [`ObjectId::to_bits`]. The id may refer to a destroyed object.
-    pub fn from_bits(bits: u64) -> Self {
-        Self { index: bits as u32, generation: (bits >> 32) as u32 }
-    }
-}
+pub use spark_types::ObjectId;
 
 /// Local position, rotation and scale of an [Object] (relative to its parent, or the world).
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
@@ -904,10 +883,10 @@ impl Scene {
             let slot = &mut self.slots[index as usize];
             slot.generation = generation;
             slot.object = Some(object);
-            ObjectId { index, generation: slot.generation }
+            ObjectId::from_raw(index, slot.generation)
         } else {
             self.slots.push(Slot { generation, object: Some(object) });
-            ObjectId { index: self.slots.len() as u32 - 1, generation }
+            ObjectId::from_raw(self.slots.len() as u32 - 1, generation)
         };
         if let Some(p) = parent {
             self[p].children.push(id);
@@ -932,8 +911,8 @@ impl Scene {
         let mut removed = Vec::new();
         let mut stack = vec![id];
         while let Some(cur) = stack.pop() {
-            let slot = &mut self.slots[cur.index as usize];
-            if slot.generation != cur.generation {
+            let slot = &mut self.slots[cur.index() as usize];
+            if slot.generation != cur.generation() {
                 continue;
             }
             let Some(o) = slot.object.take() else { continue };
@@ -942,7 +921,7 @@ impl Scene {
                 self.camera_nodes.retain(|c| *c != cur);
             }
             stack.extend(o.children);
-            self.free.push(cur.index);
+            self.free.push(cur.index());
             self.count -= 1;
             if scripted {
                 self.unregister_script(cur);
@@ -984,16 +963,16 @@ impl Scene {
     /// The live object in slot index (what ObjectId::index / the scene dump report), if any.
     pub fn id_of_index(&self, index: u32) -> Option<ObjectId> {
         let s = self.slots.get(index as usize)?;
-        s.object.as_ref().map(|_| ObjectId { index, generation: s.generation })
+        s.object.as_ref().map(|_| ObjectId::from_raw(index, s.generation))
     }
 
     pub fn get(&self, id: ObjectId) -> Option<&Object> {
-        self.slots.get(id.index as usize).filter(|s| s.generation == id.generation).and_then(|s| s.object.as_ref())
+        self.slots.get(id.index() as usize).filter(|s| s.generation == id.generation()).and_then(|s| s.object.as_ref())
     }
 
     pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut Object> {
         self.revision = next_revision();
-        self.slots.get_mut(id.index as usize).filter(|s| s.generation == id.generation).and_then(|s| s.object.as_mut())
+        self.slots.get_mut(id.index() as usize).filter(|s| s.generation == id.generation()).and_then(|s| s.object.as_mut())
     }
 
     pub fn len(&self) -> usize {
@@ -1008,7 +987,7 @@ impl Scene {
         self.slots
             .iter()
             .enumerate()
-            .filter_map(|(i, s)| s.object.as_ref().map(|o| (ObjectId { index: i as u32, generation: s.generation }, o)))
+            .filter_map(|(i, s)| s.object.as_ref().map(|o| (ObjectId::from_raw(i as u32, s.generation), o)))
     }
 
     /// The objects of the game: [`Scene::iter`] without the engine's own helpers ([`Object::is_transient`]). Use
@@ -1080,7 +1059,7 @@ impl Scene {
                 matrices[idx as usize] = m;
                 visible[idx as usize] = vis;
                 for c in &o.children {
-                    stack.push((c.index, m, vis));
+                    stack.push((c.index(), m, vis));
                 }
             }
         }
@@ -1288,14 +1267,14 @@ impl Scene {
         let mut stack: Vec<(ObjectId, usize)> = self.roots().into_iter().rev().map(|r| (r, 0)).collect();
         while let Some((id, depth)) = stack.pop() {
             let Some(o) = self.get(id) else { continue };
-            self.dump_object(&mut out, id, o, depth, &mats[id.index as usize]);
+            self.dump_object(&mut out, id, o, depth, &mats[id.index() as usize]);
             stack.extend(o.children.iter().rev().map(|c| (*c, depth + 1)));
         }
         out
     }
 
     fn dump_object(&self, out: &mut String, id: ObjectId, o: &Object, depth: usize, world: &Mat4) {
-        let name = if o.name.is_empty() { format!("#{}", id.index) } else { format!("\"{}\" #{}", o.name, id.index) };
+        let name = if o.name.is_empty() { format!("#{}", id.index()) } else { format!("\"{}\" #{}", o.name, id.index()) };
         let e = o.euler();
         let b = o.local_bounds.transform(world);
         let indent = "  ".repeat(depth.min(64));
@@ -1341,13 +1320,13 @@ fn fmt_v(v: Vec3) -> String {
 impl std::ops::Index<ObjectId> for Scene {
     type Output = Object;
     fn index(&self, id: ObjectId) -> &Object {
-        self.get(id).unwrap_or_else(|| panic!("object #{} does not exist (destroyed?)", id.index))
+        self.get(id).unwrap_or_else(|| panic!("object #{} does not exist (destroyed?)", id.index()))
     }
 }
 
 impl std::ops::IndexMut<ObjectId> for Scene {
     fn index_mut(&mut self, id: ObjectId) -> &mut Object {
-        self.get_mut(id).unwrap_or_else(|| panic!("object #{} does not exist (destroyed?)", id.index))
+        self.get_mut(id).unwrap_or_else(|| panic!("object #{} does not exist (destroyed?)", id.index()))
     }
 }
 /// The slot bookkeeping of a Scene that no game API exposes: every slot with its generation (so an old

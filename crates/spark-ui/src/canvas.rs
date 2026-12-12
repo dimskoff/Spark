@@ -12,8 +12,8 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine2, Vec2};
 
-use crate::assets::TextureId;
-use crate::color::Color;
+use spark_types::TextureId;
+use spark_types::Color;
 use crate::text::{FontId, Fonts, MAX_GLYPH_PX, wrap_lines};
 
 /// Default virtual screen height.

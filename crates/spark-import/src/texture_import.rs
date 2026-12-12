@@ -6,8 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::assets::ImageData;
-use crate::sha256::Sha256;
+use spark_types::ImageData;
+use spark_codecs::sha256::Sha256;
 
 pub const DIRECTORY: &str = "spark-import";
 const MAGIC: &[u8; 8] = b"SPKTEX02";
@@ -107,7 +107,7 @@ impl TextureMips {
         (self.rgba_tail.len() + self.blocks.len()) as u64
     }
 
-    pub(crate) fn matches(&self, image: &ImageData) -> bool {
+    pub fn matches(&self, image: &ImageData) -> bool {
         let (tail, blocks) = self.format.chain_bytes(image.width, image.height);
         self.rgba_tail.len() == tail && self.blocks.len() == blocks
     }
@@ -169,7 +169,7 @@ pub fn decode(cache: &[u8], source: &[u8]) -> Option<(ImageData, TextureMips)> {
 /// Loads prebuilt mips when their source still matches. Original bytes remain the fallback.
 pub fn load(root: &Path, path: &Path, source: &[u8]) -> Result<(ImageData, Option<TextureMips>), String> {
     if let Some(cache) = cache_path(root, path)
-        && let Ok(bytes) = crate::vfs::read(&cache)
+        && let Ok(bytes) = spark_types::vfs::read(&cache)
         && let Some((image, mips)) = decode(&bytes, source)
     {
         return Ok((image, Some(mips)));
@@ -286,7 +286,7 @@ fn downsample_normal(src: &[u8], (w, h): (u32, u32), (nw, nh): (u32, u32)) -> Ve
 mod tests {
     use super::*;
 
-    /// A stand-in codec: the real ones live with the importer (texpresso) and in `crate::bc7`. It writes one byte
+    /// A stand-in codec: the real ones live with the importer (texpresso) and in `spark_codecs::bc7`. It writes one byte
     /// per block, so a test sees which levels were encoded and how many blocks each one took.
     fn mark_levels(_data: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
         out.extend(std::iter::repeat_n(7u8, (width.div_ceil(4) * height.div_ceil(4) * 16) as usize));

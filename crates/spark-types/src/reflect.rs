@@ -4,14 +4,14 @@
 
 use spark_reflect::{AssetKind, FieldType, ReflectError, ReflectField, Value};
 
-use crate::assets::{CubemapId, MeshId, TextureId};
+use crate::handles::{CubemapId, MeshId, TextureId};
 use crate::color::Color;
-use crate::shader::ShaderId;
+use crate::handles::ShaderId;
 
 /// Smallest positive `f32`: an inclusive range bound that means "greater than 0" for `f32` values (radii, masses,
 /// the clip planes), which is what the scripting API checks (`positive`). Used as
 /// `range = GREATER_THAN_ZERO..=f32::MAX`: `0.0` is rejected, any positive `f32` (denormals too) is accepted.
-pub(crate) const GREATER_THAN_ZERO: f32 = f32::from_bits(1);
+pub const GREATER_THAN_ZERO: f32 = f32::from_bits(1);
 
 /// Colors are four floats (`r g b a`), reflected as `Value::Color`.
 impl ReflectField for Color {

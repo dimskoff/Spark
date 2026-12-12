@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 
 use glam::{Vec2, Vec3};
 
-use crate::assets::{MeshId, PreparedModel};
-use crate::clock::SystemTime;
-use crate::mesh::MeshData;
+use spark_types::MeshId;
+use crate::sink::PreparedModel;
+use spark_types::clock::SystemTime;
+use spark_types::mesh::MeshData;
 use crate::model::{Interpolation, check_tree};
 
 const MAGIC: &[u8; 8] = b"SPKMDL02";
@@ -56,7 +57,7 @@ pub fn cache_path(root: &Path, path: &Path) -> Option<PathBuf> {
 }
 
 fn fingerprint(bytes: &[u8]) -> [u8; 32] {
-    let mut sha = crate::sha256::Sha256::new();
+    let mut sha = spark_codecs::sha256::Sha256::new();
     sha.update(bytes);
     sha.finalize()
 }
@@ -72,7 +73,7 @@ pub fn load(
         return Err("model loading cancelled".into());
     }
     if let Some(cache) = cache_path(root, &path)
-        && let Ok(encoded) = crate::vfs::read(&cache)
+        && let Ok(encoded) = spark_types::vfs::read(&cache)
         && let Some(model) = decode(&path, stamp, bytes, &encoded)
     {
         return Ok(model);
@@ -95,11 +96,11 @@ pub fn decode(path: &Path, stamp: Option<SystemTime>, source: &[u8], cache: &[u8
         return None;
     }
     for (name, hash) in &model.model.dependencies {
-        if crate::vfs::game_relative(name).ok()?.as_str() != name {
+        if spark_types::vfs::game_relative(name).ok()?.as_str() != name {
             return None;
         }
         let parent = path.parent()?;
-        if fingerprint(&crate::vfs::read(&parent.join(name)).ok()?) != *hash {
+        if fingerprint(&spark_types::vfs::read(&parent.join(name)).ok()?) != *hash {
             return None;
         }
     }

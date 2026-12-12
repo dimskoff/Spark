@@ -17,6 +17,11 @@ categories = ["game-engines"]
 web-time = "1"
 spark = { path = "crates/spark" }
 spark-codecs = { path = "crates/spark-codecs" }
+spark-types = { path = "crates/spark-types" }
+spark-ui = { path = "crates/spark-ui" }
+spark-import = { path = "crates/spark-import" }
+spark-nav = { path = "crates/spark-nav" }
+spark-anim = { path = "crates/spark-anim" }
 spark-core = { path = "crates/spark-core" }
 spark-window = { path = "crates/spark-window" }
 spark-render = { path = "crates/spark-render" }

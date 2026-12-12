@@ -16,10 +16,10 @@
 use glam::{Affine2, Vec2};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::assets::TextureId;
+use spark_types::TextureId;
 use crate::canvas::{Align, Canvas, Layer, SpriteParams, TextParams};
-use crate::color::Color;
-use crate::input::{Input, Key, MouseButton, PadAxis, PadButton};
+use spark_types::Color;
+use spark_types::input::{Input, Key, MouseButton, PadAxis, PadButton};
 
 /// Rectangle in virtual pixels (origin top-left, Y down).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -183,7 +183,7 @@ fn valid_style_name(name: &str) -> bool {
 /// A widget kind as the `&'static str` the engine records (see [WidgetInfo]), for putting the widgets of a
 /// restored frame back (crate::snapshot). The engine's widget calls pass these six literals; anything else is
 /// `None`, and a snapshot cannot bring such a widget back.
-pub(crate) fn widget_kind(kind: &str) -> Option<&'static str> {
+pub fn widget_kind(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "button" => "button",
         "slider" => "slider",
@@ -367,7 +367,7 @@ pub struct WidgetInfo {
     pub style: WidgetStyle,
 }
 
-/// Immediate-mode UI state, kept across frames in [`crate::World::ui`].
+/// Immediate-mode UI state, kept across frames in `World::ui`.
 #[derive(Clone, Debug, Default)]
 pub struct Ui {
     /// Widget under the mouse cursor this frame.
@@ -661,7 +661,7 @@ impl Ui {
     }
     /// Installs the widgets a restored frame had recorded (see crate::snapshot): what that frame itself drew
     /// (`drawn`) and what last_widgets reports about the frame before the snapshot (`last`).
-    pub(crate) fn restore_widgets(&mut self, drawn: Vec<WidgetInfo>, last: Vec<WidgetInfo>) {
+    pub fn restore_widgets(&mut self, drawn: Vec<WidgetInfo>, last: Vec<WidgetInfo>) {
         self.widgets = drawn;
         self.widgets_prev = last;
     }

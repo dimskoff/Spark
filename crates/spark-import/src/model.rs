@@ -1,19 +1,19 @@
 //! 3D models: glTF 2.0 (`.glb` / `.gltf`) loading - meshes, base-color materials, the node hierarchy,
-//! skins and animation clips. Spawning and playback live in [`crate::animation`].
+//! skins and animation clips. Spawning and playback live in `spark_anim`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use glam::{Mat4, Quat, Vec3, Vec4};
 
-use crate::assets::{Assets, ImageData, MeshId, TextureId};
-use crate::color::Color;
-use crate::material::Material;
-use crate::mesh::{Aabb, MeshData, Vertex};
+use spark_types::{ImageData, MeshId, TextureId};
+use crate::sink::AssetSink;
+use spark_types::Color;
+use spark_types::material::Material;
+use spark_types::mesh::{Aabb, MeshData, Vertex};
 
 /// Handle to a model stored in [`Assets`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ModelId(pub u32);
+pub use spark_types::ModelId;
 
 /// One node of the model hierarchy (a bone, a mesh holder or an empty).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -133,12 +133,12 @@ fn slerp(a: Vec4, b: Vec4, k: f32) -> Vec4 {
 }
 
 /// `q` with length 1; a zero, tiny or non-finite quaternion (bad data in a file) is no rotation.
-pub(crate) fn unit_quat(q: Quat) -> Quat {
+pub fn unit_quat(q: Quat) -> Quat {
     let len = q.length();
     if len.is_finite() && len > 1e-6 { q / len } else { Quat::IDENTITY }
 }
 
-/// A node hierarchy from a file is a tree: no node is its own ancestor. Deeper than [`crate::doc::MAX_DEPTH`] is fine
+/// A node hierarchy from a file is a tree: no node is its own ancestor. Deeper than `MAX_DEPTH` is fine
 /// for a rig (matrices are computed by walking up), but a cycle is an error.
 pub(crate) fn check_tree(nodes: &[ModelNode]) -> Result<(), String> {
     // 0 = not seen, 1 = on the current walk, 2 = known to reach a root.
@@ -229,7 +229,7 @@ pub struct ModelData {
     /// Bind-pose bounds in model space.
     pub bounds: Aabb,
     /// Files read by a glTF model, relative to the model's folder, with their content hashes.
-    pub(crate) dependencies: BTreeMap<String, [u8; 32]>,
+    pub dependencies: BTreeMap<String, [u8; 32]>,
 }
 
 impl ModelData {
@@ -374,23 +374,23 @@ impl ModelData {
     }
 
     /// Loads a `.glb` / `.gltf` file, adding its meshes and textures to `assets`.
-    pub fn load(path: &Path, assets: &mut Assets) -> Result<Self, String> {
+    pub fn load(path: &Path, assets: &mut dyn AssetSink) -> Result<Self, String> {
         let err = |e: String| format!("cannot load model '{}': {e}", path.display());
-        let bytes = crate::vfs::read(path).map_err(err)?;
+        let bytes = spark_types::vfs::read(path).map_err(err)?;
         Self::load_bytes(path, &bytes, assets)
     }
 
     /// Like [`ModelData::load`] for file contents already in memory. `path` selects the format (`.fbx`, otherwise glTF),
     /// names the model and is the folder external files (textures, `.bin`) are looked up in. Malformed data gives
     /// `Err`, never a panic.
-    pub fn load_bytes(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<Self, String> {
+    pub fn load_bytes(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink) -> Result<Self, String> {
         Self::load_bytes_cancellable(path, bytes, assets, &|| false)
     }
 
     pub(crate) fn load_bytes_cancellable(
         path: &Path,
         bytes: &[u8],
-        assets: &mut Assets,
+        assets: &mut dyn AssetSink,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, String> {
         let err = |e: String| format!("cannot load model '{}': {e}", path.display());
@@ -403,11 +403,11 @@ impl ModelData {
         // The `gltf` crate (1.4) panics on some malformed accessors (size asserts, arithmetic overflow, `unreachable!`),
         // so a bad file must not take the game down: turn any panic inside the glTF reader into an error.
         // `caught` also tells the app's panic hook that this panic is not fatal (no error box, no crash log).
-        crate::panics::caught(|| Self::load_gltf(path, bytes, assets, cancelled))
+        spark_types::panics::caught(|| Self::load_gltf(path, bytes, assets, cancelled))
             .unwrap_or_else(|_| Err(err("malformed glTF data (the glTF reader rejected it)".into())))
     }
 
-    fn load_gltf(path: &Path, bytes: &[u8], assets: &mut Assets, cancelled: &dyn Fn() -> bool) -> Result<Self, String> {
+    fn load_gltf(path: &Path, bytes: &[u8], assets: &mut dyn AssetSink, cancelled: &dyn Fn() -> bool) -> Result<Self, String> {
         let err = |e: String| format!("cannot load model '{}': {e}", path.display());
         let checkpoint = || if cancelled() { Err("model loading cancelled".to_owned()) } else { Ok(()) };
         let gltf = gltf::Gltf::from_slice(bytes).map_err(|e| err(e.to_string()))?;
@@ -431,7 +431,7 @@ impl ModelData {
 
         // Images (decoded lazily: only those used as base color).
         let mut images: Vec<Option<TextureId>> = vec![None; gltf.images().len()];
-        let mut image = |index: usize, assets: &mut Assets| -> Result<TextureId, String> {
+        let mut image = |index: usize, assets: &mut dyn AssetSink| -> Result<TextureId, String> {
             if let Some(id) = images[index] {
                 return Ok(id);
             }
@@ -507,8 +507,8 @@ impl ModelData {
                     unlit: m.unlit(),
                     double_sided: m.double_sided(),
                     blend: match m.alpha_mode() {
-                        gltf::material::AlphaMode::Blend => crate::material::BlendMode::Alpha,
-                        _ => crate::material::BlendMode::Opaque,
+                        gltf::material::AlphaMode::Blend => spark_types::material::BlendMode::Alpha,
+                        _ => spark_types::material::BlendMode::Opaque,
                     },
                     // Kept for `obj.pbr = true`; models keep the classic look by default.
                     metallic: pbr.metallic_factor().clamp(0.0, 1.0),
@@ -620,7 +620,7 @@ impl ModelData {
                             // at `TRANSMISSION_TINT_DISTANCE`, so raise every channel to that ratio. An infinite
                             // distance (the glTF default) keeps white: no absorption.
                             let exponent = if distance.is_finite() && distance > 0.0 {
-                                crate::material::TRANSMISSION_TINT_DISTANCE / distance
+                                spark_types::material::TRANSMISSION_TINT_DISTANCE / distance
                             } else {
                                 0.0
                             };
@@ -826,7 +826,7 @@ type OrmKey = (Option<usize>, Option<(usize, u32)>);
 
 /// One map with R = occlusion, G = roughness, B = metallic out of the glTF textures (either may be missing; they may have
 /// different sizes, then the larger one decides).
-fn pack_orm(assets: &mut Assets, mr: Option<TextureId>, ao: Option<(TextureId, f32)>) -> Result<TextureId, String> {
+fn pack_orm(assets: &mut dyn AssetSink, mr: Option<TextureId>, ao: Option<(TextureId, f32)>) -> Result<TextureId, String> {
     let get = |t: TextureId| assets.texture(t).filter(|i| i.width > 0 && i.height > 0).ok_or("empty texture");
     let mr = mr.map(get).transpose()?;
     let ao = match ao {
@@ -879,8 +879,8 @@ fn read_uri(dir: &Path, uri: &str, dependencies: &mut BTreeMap<String, [u8; 32]>
     }
     let rel = external_model_path(uri)
         .ok_or_else(|| format!("refusing external file '{uri}': model files may only reference files next to / below the model"))?;
-    let bytes = crate::vfs::read(&dir.join(&rel))?;
-    let mut hash = crate::sha256::Sha256::new();
+    let bytes = spark_types::vfs::read(&dir.join(&rel))?;
+    let mut hash = spark_codecs::sha256::Sha256::new();
     hash.update(&bytes);
     dependencies.insert(rel.to_string_lossy().replace('\\', "/"), hash.finalize());
     Ok(bytes)

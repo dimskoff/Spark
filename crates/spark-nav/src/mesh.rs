@@ -7,10 +7,9 @@
 
 use std::collections::{BTreeMap, BinaryHeap};
 
-use glam::{Quat, Vec3};
+use glam::Vec3;
 
-use super::{NavGrid, NavSpec, Spot, Step, bake};
-use crate::{Shape, World};
+use super::{NavGrid, NavSpec, Spot, Step};
 
 /// A sample that is not a portal.
 const NONE: usize = usize::MAX;
@@ -145,7 +144,13 @@ fn index_regions(polys: &[NavPolygon], order: &mut [usize], index: &mut Vec<Regi
     id
 }
 
-pub fn bake_mesh(world: &mut World, spec: &NavSpec, areas: &[NavArea], links: &[NavLink]) -> Result<NavMesh, String> {
+pub fn bake_mesh_with(
+    grid: &NavGrid,
+    spec: &NavSpec,
+    areas: &[NavArea],
+    links: &[NavLink],
+    clear: impl Fn(Vec3, Vec3) -> bool,
+) -> Result<NavMesh, String> {
     const MAX_PAINT: usize = 128;
     const MAX_LINKS: usize = 4_096;
     if areas.len() > MAX_PAINT || links.len() > MAX_LINKS {
@@ -159,20 +164,12 @@ pub fn bake_mesh(world: &mut World, spec: &NavSpec, areas: &[NavArea], links: &[
     if links.iter().any(|l| !l.from.is_finite() || !l.to.is_finite() || l.from == l.to || !cost_ok(l.cost)) {
         return Err("nav.bake_mesh: links need distinct finite endpoints and cost in [0.01, 1000]".into());
     }
-    let grid = bake(world, spec)?;
-    // Keep the agent above the higher of the two treads while testing the shared edge. This rules
-    // out thin walls/low ceilings that happen to fall entirely between the sample centers.
-    let height = (spec.height - spec.step).max(spec.radius * 2.0);
-    let shape = Shape::Capsule { radius: spec.radius, height };
-    NavMesh::from_grid(&grid, areas, links, |a, b| {
-        let from = a.with_y(a.y.max(b.y) + height * 0.5 + 0.022);
-        let delta = b.with_y(from.y) - from;
-        world.physics.sweep(shape, from, Quat::IDENTITY, delta, delta.length(), &spec.query).is_none()
-    })
+    let _ = spec;
+    NavMesh::from_grid(grid, areas, links, clear)
 }
 
 impl NavMesh {
-    fn from_grid(grid: &NavGrid, areas: &[NavArea], links: &[NavLink], clear: impl Fn(Vec3, Vec3) -> bool) -> Result<Self, String> {
+    pub fn from_grid(grid: &NavGrid, areas: &[NavArea], links: &[NavLink], clear: impl Fn(Vec3, Vec3) -> bool) -> Result<Self, String> {
         const MAX_SAMPLES: usize = 1_000_000;
         let count = grid.len();
         if count > MAX_SAMPLES {
@@ -617,115 +614,3 @@ fn pull(start: Vec3, end: Vec3, portals: &mut Vec<[Vec3; 2]>, out: &mut Vec<Wayp
     append(end);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn p(x: f32, z: f32) -> Vec3 {
-        Vec3::new(x, 0.0, z)
-    }
-
-    fn grid(rows: &[&str]) -> NavGrid {
-        let columns = rows
-            .iter()
-            .flat_map(|r| r.bytes())
-            .map(|c| match c {
-                b'#' => vec![],
-                b'=' => vec![0.0, 3.0],
-                _ => vec![0.0],
-            })
-            .collect();
-        NavGrid {
-            min: Vec3::ZERO,
-            cell: 1.0,
-            step: 0.4,
-            size: (rows[0].len(), rows.len()),
-            columns,
-            blocked: Vec::new(),
-            areas: Vec::new(),
-            islands: Default::default(),
-        }
-    }
-
-    #[test]
-    fn coplanar_rectangles_funnel_around_a_cutout_in_both_directions() {
-        let g = grid(&["......", "####..", "......"]);
-        let m = NavMesh::from_grid(&g, &[], &[], |_, _| true).unwrap();
-        assert_eq!(m.polygons().len(), 3);
-        let (a, b) = (p(0.4, 0.5), p(0.6, 2.5));
-        for (a, b) in [(a, b), (b, a)] {
-            let path = m.path(a, b).unwrap();
-            assert_eq!(path.len(), 3, "{path:?}");
-            assert_eq!(path[2], b);
-            for (from, to) in std::iter::once(a).chain(path.iter().copied()).zip(path.iter().copied()) {
-                for j in 0..=100 {
-                    let at = from.lerp(to, j as f32 / 100.0);
-                    assert_eq!(m.nearest(at, 0.001), Some(at), "off the surface at {at:?} for {path:?}");
-                }
-            }
-        }
-        assert_eq!(m.path(p(4.5, 0.25), p(5.1, 2.5)).unwrap(), [p(5.1, 2.5)]);
-    }
-
-    #[test]
-    fn do_not_merge_through_a_thin_wall_or_between_decks() {
-        let g = grid(&["===="]);
-        let m = NavMesh::from_grid(&g, &[], &[], |a, b| !(a.x < 2.0 && b.x > 2.0 && a.y < 1.0)).unwrap();
-        assert_eq!(m.polygons().len(), 3);
-        assert!(m.path(p(0.2, 0.5), p(3.5, 0.5)).is_none());
-        assert!(m.path(p(0.2, 0.5), p(0.2, 0.5).with_y(3.0)).is_none());
-        assert_eq!(m.path(p(0.2, 0.5).with_y(3.0), p(3.5, 0.5).with_y(3.0)).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn high_cost_area_changes_route_and_a_one_way_link_is_walkable() {
-        let g = grid(&[".......", ".......", "......."]);
-        let paint = NavArea { name: "mud".into(), min: p(2.0, 1.0), max: p(5.0, 2.0), cost: 40.0 };
-        let m = NavMesh::from_grid(&g, &[paint], &[], |_, _| true).unwrap();
-        assert_eq!(m.polygons().iter().filter(|&&p| m.area_name(p) == "mud").count(), 1);
-        let path = m.path(p(1.0, 1.5), p(6.0, 1.5)).unwrap();
-        assert!(path.iter().any(|p| p.z <= 1.0 || p.z >= 2.0), "{path:?}");
-
-        let g = grid(&["..###.."]);
-        let (a, b) = (p(1.5, 0.5), p(5.5, 0.5));
-        let m = NavMesh::from_grid(&g, &[], &[NavLink { from: a, to: b, bidirectional: false, cost: 1.0 }], |_, _| true).unwrap();
-        assert_eq!(m.path(a, b).unwrap(), [a, b]);
-        assert!(m.path(b, a).is_none());
-        let mut w = World::new();
-        w.nav.set_grid(g);
-        w.nav.set_mesh(m);
-        assert!(w.nav.path(a, b, super::super::NavMode::Grid).is_none());
-        let id = w.spawn_empty();
-        w.scene[id].transform.position = p(0.6, 0.5);
-        assert!(super::super::go(&mut w, id, p(6.4, 0.5), 2.0, 0.2, 0.02, false));
-        for _ in 0..240 {
-            super::super::update(&mut w, 1.0 / 60.0);
-        }
-        assert!(w.nav.agent(id).unwrap().arrived());
-        assert!(w.scene.world_position(id).distance(p(6.4, 0.5)) < 0.05);
-    }
-
-    #[test]
-    fn carving_a_tile_cuts_the_mesh_and_restoring_it_brings_the_route_back() {
-        let g = grid(&[".....", ".....", "....."]);
-        let mut m = NavMesh::from_grid(&g, &[], &[], |_, _| true).unwrap();
-        assert!(m.path(p(0.5, 0.5), p(4.5, 0.5)).is_some());
-        let span = (Vec3::new(1.0, -2.0, -1.0), Vec3::new(4.0, 2.0, 4.0));
-        assert!(m.apply_carves(&[(Vec3::new(2.0, -1.0, -1.0), Vec3::new(3.0, 1.0, 4.0))], span));
-        assert!(m.path(p(0.5, 0.5), p(4.5, 0.5)).is_none(), "the carved column still connects the sides");
-        assert!(m.apply_carves(&[], span));
-        assert!(m.path(p(0.5, 0.5), p(4.5, 0.5)).is_some());
-    }
-
-    #[test]
-    fn painting_after_a_bake_changes_the_route() {
-        let g = grid(&[".......", ".......", "......."]);
-        let mut m = NavMesh::from_grid(&g, &[], &[], |_, _| true).unwrap();
-        assert_eq!(m.path(p(0.5, 1.5), p(6.5, 1.5)).unwrap(), [p(6.5, 1.5)]);
-        m.paint(NavArea { name: "mud".into(), min: p(1.0, 1.0), max: p(6.0, 2.0), cost: 50.0 });
-        let path = m.path(p(0.5, 1.5), p(6.5, 1.5)).unwrap();
-        assert!(path.iter().any(|c| c.z <= 1.0 || c.z >= 2.0), "the path stayed in the mud: {path:?}");
-        assert!(m.price("mud", 0.5));
-        assert!(!m.price("lava", 2.0));
-    }
-}

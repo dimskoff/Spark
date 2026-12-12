@@ -9,7 +9,7 @@
 
 use glam::{Mat4, Quat, Vec3};
 
-use crate::model::{Clip, ModelData, Property};
+use spark_import::model::{Clip, ModelData, Property};
 
 /// Most bones a database compares. A character needs its feet and hips, not every finger.
 pub const MAX_MOTION_FEATURES: usize = 16;
@@ -417,12 +417,12 @@ fn interval(what: &str, value: f32, least: f32, most: f32) -> Result<f32, String
 }
 
 /// Validates the seconds between searches of a spec (the database does not use it, the instance timer does).
-pub(crate) fn search_interval(value: f32) -> Result<f32, String> {
+pub fn search_interval(value: f32) -> Result<f32, String> {
     interval("search", value, MIN_MOTION_SEARCH, MAX_MOTION_SEARCH)
 }
 
 /// Validates the seconds to blend to a matched pose of a spec.
-pub(crate) fn blend_time(value: f32) -> Result<f32, String> {
+pub fn blend_time(value: f32) -> Result<f32, String> {
     interval("blend", value, MIN_MOTION_BLEND, MAX_MOTION_BLEND)
 }
 
@@ -462,7 +462,7 @@ fn local_pose(model: &ModelData, clip: &Clip, time: f32) -> Vec<(Vec3, Quat, Vec
         let value = channel.sample(time);
         match channel.property {
             Property::Translation => local.0 = value.truncate(),
-            Property::Rotation => local.1 = crate::model::unit_quat(Quat::from_vec4(value)),
+            Property::Rotation => local.1 = spark_import::model::unit_quat(Quat::from_vec4(value)),
             Property::Scale => local.2 = value.truncate(),
         }
     }
@@ -567,8 +567,8 @@ fn turn_towards(from: Vec3, to: Vec3, k: f32) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mesh::Aabb;
-    use crate::model::{Channel, Interpolation, ModelNode};
+    use spark_types::Aabb;
+    use spark_import::model::{Channel, Interpolation, ModelNode};
 
     fn node(name: &str, parent: Option<usize>, translation: Vec3) -> ModelNode {
         ModelNode {

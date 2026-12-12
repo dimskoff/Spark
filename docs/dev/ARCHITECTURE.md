@@ -26,7 +26,12 @@ spark-net      transport, UDP, loopback     used by spark-script
 
 | Crate | Responsibility |
 |---|---|
-| `spark-core` | `World`, scene/runtime data, assets, input, time, backend interfaces, commands/history, documents, UI, animation and navigation |
+| `spark-types` | Shared foundational types: handles (`ObjectId`, `MeshId`, `TextureId`, `ShaderId`, `ModelId`), `Color`, `MeshData`, `Material`, `Input`/`Actions`, `VFS` |
+| `spark-nav` | Navigation grids, polygon navmeshes, A*/funnel pathfinding, carving, area painting, and local avoidance |
+| `spark-ui` | 2D canvas batching, text shaping/glyph atlas (`fontdue`/`rustybuzz`), and immediate-mode UI layout/widgets |
+| `spark-import` | 3D model importers (glTF/GLB/FBX), prepared model staging/caching, and texture import/mip caching |
+| `spark-anim` | Skeletal animation state machines, blend trees, 2-bone/look-at IK, motion matching, and 2D skeletons |
+| `spark-core` | `World`, scene graph, assets store, time, events, scheduler, commands/history, documents, snapshots, and `World`-level orchestration over `spark-types`/`spark-nav`/`spark-ui`/`spark-import`/`spark-anim` |
 | `spark` | application runner and the single windowed/headless frame path |
 | `spark-script` | Luau VM, bindings, scheduler, modules, object scripts and scenario-test runtime |
 | `spark-render`, `spark-window`, `spark-audio`, `spark-physics` | device and platform backends |

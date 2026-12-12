@@ -243,7 +243,7 @@ fn fonts() -> FontDefinitions {
     // The engine's font: complete Latin + Cyrillic coverage, matches the in-game look.
     fonts
         .font_data
-        .insert("noto".into(), Arc::new(FontData::from_static(include_bytes!("../../spark-core/assets/fonts/NotoSans-Regular.ttf"))));
+        .insert("noto".into(), Arc::new(FontData::from_static(include_bytes!("../../spark-ui/assets/fonts/NotoSans-Regular.ttf"))));
     if let Some(p) = fonts.families.get_mut(&FontFamily::Proportional) {
         p.insert(0, "noto".into());
     }

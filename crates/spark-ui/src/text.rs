@@ -9,7 +9,7 @@ use glam::Vec2;
 use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::assets::ImageData;
+use spark_types::ImageData;
 
 const DEFAULT_FONT: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
 /// Side of the glyph atlas at first; it doubles when a frame needs more glyphs, up to [`MAX_ATLAS_SIZE`].
@@ -158,7 +158,7 @@ impl Fonts {
         if let Some(&id) = self.paths.get(path) {
             return Ok(id);
         }
-        let bytes = crate::vfs::read(path).map_err(|e| format!("cannot read font: {e}"))?;
+        let bytes = spark_types::vfs::read(path).map_err(|e| format!("cannot read font: {e}"))?;
         let bytes: std::sync::Arc<[u8]> = bytes.into();
         let font = fontdue::Font::from_bytes(bytes.clone(), fontdue::FontSettings::default())
             .map_err(|e| format!("'{}' is not a valid .ttf/.otf font: {e}", path.display()))?;

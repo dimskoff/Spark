@@ -1,9 +1,9 @@
 use glam::Vec2;
 use spark_reflect::{Reflect, ReflectEnum};
 
-use crate::assets::TextureId;
+use crate::handles::TextureId;
 use crate::color::Color;
-use crate::shader::ShaderId;
+use crate::handles::ShaderId;
 
 /// How a material is combined with what is behind it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, ReflectEnum, serde::Serialize, serde::Deserialize)]
@@ -57,7 +57,7 @@ pub struct Material {
     pub tiling: Vec2,
     /// Ignore lighting: shows the exact color (UI, glowing things, sprites).
     pub unlit: bool,
-    /// Surface shader (`None` = [`crate::RenderSettings::shader`], else the engine default).
+    /// Surface shader (`None` = `RenderSettings::shader`, else the engine default).
     #[reflect(readonly, transient, lua = "shader")]
     pub shader: Option<ShaderId>,
     /// Free per-material numbers for custom shaders (`object.data` in WGSL).
