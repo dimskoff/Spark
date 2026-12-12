@@ -148,6 +148,23 @@ was exercised on a GTX 1660 SUPER with Vulkan. These are authoring checks, not a
 - The compact Russian layout was inspected at 1366×768 with 1.5× **editor UI** scale. This is not a system-DPI,
   physical gamepad, audio-device or IME acceptance run.
 
+On a later Windows development build (CLI SHA-256 `d01fb278de23b4def3c3f007240d1de2fc1ab1740394ba5a632923b0b957f19f`,
+no embedded revision), all 12 templates, 11 starter scenarios, 46 examples, 14 private scenarios and 29 golden
+comparisons passed. A four-player race completed five legs in a network simulation (80 ms one-way, 7% loss)
+and independently on localhost UDP. Two returning players kept their scores; all four finished at 5/5/4/4.
+Two separate processes writing the same slot also reproduced a conflict without losing the winning save.
+These checks do not substitute for a sustained multi-host run or the independent agent benchmark.
+
+Headless Debian 13 x86-64, Rust 1.99.1, 2026-12-12:
+
+- The `cff9d0b` source archive passed `cargo test --locked -j 2 -p spark-core -p spark-project --lib` (256 + 52)
+  and `cargo test --locked -j 2 -p spark-script --lib` (79). `cargo check --locked -j 2 -p spark-cli` failed
+  in `ab_glyph 0.2.32` against `owned_ttf_parser 0.25.3`.
+- On a copy differing only in the `Cargo.lock` entry for `ab_glyph 0.2.33` (lock SHA-256
+  `303d0b692b16001c9a92c6d7a1a68aa1ba1f0ebe914a495bb96afe7847541c24`), both that CLI check and
+  `cargo check --locked -j 2 -p spark-editor --features gui` passed. The binaries were not linked or run.
+  This does not cover subsequent source edits or replace desktop acceptance.
+
 ## Open risks
 
 | ID | Risk | Closes when |

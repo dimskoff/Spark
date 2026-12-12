@@ -8,6 +8,8 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### CLI
 
+- Linux builds now use a matching `ab_glyph` and `owned_ttf_parser` pair for Wayland window decorations.
+
 - Use `spark.import.toml` to set a color or normal role and optionally pin a codec for a texture. With
   `require_on_export = true`, packed, loose and web players check the pinned caches before replacing a build.
 - `spark assets --validate` distinguishes a hand rename from several unclaimed copies with the same hash.

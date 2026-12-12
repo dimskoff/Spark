@@ -19,9 +19,11 @@ can exercise the same checks but cannot qualify the archive for publication.
    libraries and a Windows SDK. On Linux, install the ALSA, udev, xkbcommon and D-Bus development libraries and
    use a running display server. Xvfb can provide the display on Linux. A usable wgpu adapter is required: a renderer test that
    cannot create a device fails the gate instead of skipping.
-4. Install the pinned dependency checkers and the pinned luau-lsp analyzer with
-   `python tools/verify.py --install-tools` (`python3` on Unix if needed). The analyzer is downloaded from its
-   GitHub release and checked against `tools/release-matrix.toml`; the gate runs `spark check --types` with it.
+4. Run `python tools/verify.py --install-tools --jobs 2` (`python3` on Unix if needed) to install the CLI and editor
+   minimum Rust versions through Rustup, the pinned Cargo dependency checkers and the verified luau-lsp analyzer.
+   The gate checks the plugin versions against `tools/release-matrix.toml` and runs `spark check --types` with the analyzer.
+   A locked build is not an offline build: dependency checks still refresh advisory databases and registry metadata.
+   A failed update must not be bypassed by accepting stale or incomplete results.
    Run the desktop gate:
 
 ```powershell

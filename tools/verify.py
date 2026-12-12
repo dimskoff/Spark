@@ -280,11 +280,16 @@ def artifact_workspace(prefix):
 def artifact_env(work):
     env = os.environ.copy()
     for key in list(env):
-        if key.upper().startswith(("CARGO", "RUST", "SPARK_")):
+        if key.upper().startswith(("CARGO", "RUST", "SPARK_")) or key.upper() in (
+                "PYTHONHOME", "PYTHONPATH", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
             del env[key]
     if WINDOWS:
         system = Path(env["SYSTEMROOT"])
         env["PATH"] = os.pathsep.join(map(str, [system / "System32", system]))
+        # A redirected LOCALAPPDATA looks like a machine with no runtimes to the
+        # Windows Python manager. A launcher must never install into the smoke's
+        # temporary profile or change the real user's per-user registrations.
+        env["PYTHON_MANAGER_AUTOMATIC_INSTALL"] = "false"
     else:
         env["PATH"] = "/usr/bin:/bin"
         # X11 normally finds its cookie via HOME. Keep the desktop connection when
@@ -687,11 +692,53 @@ def analysis_tool():
     return exe
 
 
+def msrv_targets():
+    for package, manifest, features in (
+        ("spark-cli", ROOT / "Cargo.toml", ()),
+        ("spark-editor", ROOT / "crates/spark-editor/Cargo.toml", ("--features", "gui")),
+    ):
+        config = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        msrv = (config["workspace"] if package == "spark-cli" else config)["package"]["rust-version"]
+        version = msrv if msrv.count(".") == 2 else f"{msrv}.0"
+        yield package, msrv, version, features
+
+
 def install_tools(jobs):
+    for version in sorted({target[2] for target in msrv_targets()}):
+        run("rustup", "toolchain", "install", version, "--profile", "minimal", "--no-self-update",
+            timeout=NET_TIMEOUT * 5)
     for name, version in MATRIX["dependency_tools"].items():
         run("cargo", f"+{PIN}", "install", "--locked", name, "--version", version, "-j", jobs,
             timeout=BUILD_TIMEOUT)
     print(f"luau-lsp {MATRIX['analysis_tools']['luau-lsp']['version']}: {analysis_tool()}", flush=True)
+
+
+def check_dependency_tool(cargo, name, env):
+    tool = "cargo-" + name
+    expected = MATRIX["dependency_tools"][tool]
+    lock = file(ROOT / "Cargo.lock")
+    # cargo-audit has no --locked. Without --file it can run cargo update
+    # when the lockfile is missing. Check the actual plugin, not an install receipt.
+    flags = (("--file", lock) if name == "audit" else
+             ("--locked", "--config", file(ROOT / "deny.toml"), "check", "--hide-inclusion-graph",
+              "advisories", "licenses", "bans", "sources"))
+    hint = f"{tool} {expected} required; run tools/verify.py --install-tools"
+    try:
+        reported = run(*cargo, name, "--version", capture=True, env=env, timeout=30)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise ValueError(f"{hint} ({error})") from error
+    if name not in reported or reported.split()[-1:] != [expected]:
+        raise ValueError(f"{hint} (got {reported!r})")
+    run(*cargo, name, *flags, env=env, timeout=NET_TIMEOUT)
+    return f"{tool} {expected} checked Cargo.lock"
+
+
+def check_msrv(package, version, features, jobs, env):
+    # A previous msrv-cli/ or msrv-editor/ is not ours to delete. Only use
+    # this invocation's directory and an already provisioned compiler.
+    with tempfile.TemporaryDirectory(prefix="msrv-", dir=TARGET, ignore_cleanup_errors=True) as target:
+        run("rustup", "run", version, "cargo", "check", "--locked", "-p", package, *features, *jobs,
+            env={**env, "CARGO_TARGET_DIR": target}, timeout=BUILD_TIMEOUT)
 
 
 def workspace_result(output):
@@ -979,28 +1026,10 @@ def verify_candidate(args, gate, fixtures):
         return gate.finish()
 
     release_env = {**env, "SPARK_BUILD_REVISION": sha}
-    for name, checks in (("audit", ()), ("deny", ("--locked", "check", "--hide-inclusion-graph", "advisories", "licenses", "bans", "sources"))):
-        gate.check(f"dependency/{name}", lambda: run(*cargo, name, *checks, env=env, timeout=NET_TIMEOUT))
-    for package, manifest, features in (
-        ("spark-cli", ROOT / "Cargo.toml", ()),
-        ("spark-editor", ROOT / "crates/spark-editor/Cargo.toml", ("--features", "gui")),
-    ):
-        manifest_key = "workspace" if package == "spark-cli" else "package"
-        config = tomllib.loads(manifest.read_text(encoding="utf-8"))[manifest_key]
-        msrv = config["package"]["rust-version"] if package == "spark-cli" else config["rust-version"]
-        version = msrv if msrv.count(".") == 2 else f"{msrv}.0"
-
-        msrv_target = TARGET / ("msrv-" + package.removeprefix("spark-"))
-
-        def check_msrv():
-            run("rustup", "toolchain", "install", version, "--profile", "minimal", "--no-self-update",
-                timeout=NET_TIMEOUT * 5)
-            run("cargo", f"+{version}", "check", "--locked", "-p", package, *features, *jobs,
-                env={**env, "CARGO_TARGET_DIR": str(msrv_target)}, timeout=BUILD_TIMEOUT)
-            # The MSRV target directories are 4+ GiB each; a green gate does not need to keep them.
-            shutil.rmtree(msrv_target, ignore_errors=True)
-
-        gate.check(f"MSRV/{package}/{msrv}", check_msrv)
+    for name in ("audit", "deny"):
+        gate.check(f"dependency/{name}", lambda: check_dependency_tool(cargo, name, env))
+    for package, msrv, version, features in msrv_targets():
+        gate.check(f"MSRV/{package}/{msrv}", lambda: check_msrv(package, version, features, jobs, env))
     built_cli = gate.check("locked release CLI", lambda: run(*cargo, "build", "--locked", "--release", "-p", "spark-cli", *jobs,
                                                              env=release_env, timeout=BUILD_TIMEOUT))
     built_editor = gate.check("locked release GUI editor", lambda: run(*cargo, "build", "--locked", "--release", "-p", "spark-editor",
@@ -1074,6 +1103,8 @@ def verify_candidate(args, gate, fixtures):
         if fixtures != ROOT:
             bench_env = {k: v for k, v in isolated.items() if not k.upper().startswith("PYTHON")}
             bench_env.update(PYTHONSAFEPATH="1", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
+            if WINDOWS:
+                bench_env["PYTHON_MANAGER_AUTOMATIC_INSTALL"] = "false"
         gate.check("independent agent evaluator regressions",
                    lambda: run(sys.executable, "-B", bench, "selftest", "--bin", spark, "--runs", work / "bench",
                                cwd=work, env=bench_env, timeout=120, capture=True), needs=installed)
@@ -1093,7 +1124,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--quick", action="store_true")
     mode.add_argument("--matrix", action="store_true", help="print the GitHub Actions runner matrix")
-    mode.add_argument("--install-tools", action="store_true", help="install the pinned Cargo dependency checkers")
+    mode.add_argument("--install-tools", action="store_true", help="install MSRV toolchains, dependency checkers and luau-lsp")
     mode.add_argument("--snapshot", action="store_true",
                       help="export HEAD and run the full gate there: a shared working tree is not release evidence")
     mode.add_argument("--bless-pack-golden", action="store_true",

@@ -17,6 +17,65 @@ import verify
 
 
 class VerifyTests(unittest.TestCase):
+    def test_isolated_profile_cannot_trigger_windows_python_provisioning(self):
+        inherited = {"SYSTEMROOT": "C:/Windows", "PYTHON_MANAGER_AUTOMATIC_INSTALL": "true",
+                     "PYTHONHOME": "user-runtime", "PYTHONPATH": "user-imports", "OPENAI_API_KEY": "not-a-secret"}
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(verify, "WINDOWS", True),
+              patch.dict(os.environ, inherited), patch.object(verify.shutil, "which", return_value=None)):
+            isolated = verify.artifact_env(Path(tmp))
+            self.assertEqual(isolated["LOCALAPPDATA"], str(Path(tmp) / "profile" / "LOCALAPPDATA"))
+            self.assertEqual(isolated["PYTHON_MANAGER_AUTOMATIC_INSTALL"], "false")
+            self.assertFalse({"PYTHONHOME", "PYTHONPATH", "OPENAI_API_KEY"} & isolated.keys())
+            self.assertEqual(os.environ["PYTHON_MANAGER_AUTOMATIC_INSTALL"], "true")
+
+    def test_preflight_plugins_require_the_actual_pin_and_an_existing_lock(self):
+        cargo = ("cargo", "+pinned")
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(verify, "ROOT", Path(tmp)),
+              patch.object(verify, "run") as run):
+            with self.assertRaisesRegex(ValueError, "Cargo.lock"):
+                verify.check_dependency_tool(cargo, "audit", {})
+            run.assert_not_called()
+            lock, policy = Path(tmp) / "Cargo.lock", Path(tmp) / "deny.toml"
+            lock.touch()
+            policy.touch()
+            run.side_effect = ValueError("no such command")
+            with self.assertRaisesRegex(ValueError, "install-tools"):
+                verify.check_dependency_tool(cargo, "audit", {})
+            run.side_effect = None
+            for name in ("audit", "deny"):
+                tool = "cargo-" + name
+                run.reset_mock()
+                run.return_value = tool + " 0.0.0"
+                with self.assertRaisesRegex(ValueError, "install-tools"):
+                    verify.check_dependency_tool(cargo, name, {})
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(run.call_args.args, (*cargo, name, "--version"))
+                run.return_value = f"{tool} {verify.MATRIX['dependency_tools'][tool]}"
+                verify.check_dependency_tool(cargo, name, {})
+                flags = (("--file", lock) if name == "audit" else
+                         ("--locked", "--config", policy, "check", "--hide-inclusion-graph",
+                          "advisories", "licenses", "bans", "sources"))
+                self.assertEqual(run.call_args.args, (*cargo, name, *flags))
+
+    def test_preflight_msrv_uses_a_private_target_on_success_and_failure(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(verify, "TARGET", Path(tmp)):
+            previous = Path(tmp) / "msrv-editor"
+            previous.mkdir()
+            marker = previous / "keep"
+            marker.touch()
+            args = ("spark-editor", "1.95.0", ("--features", "gui"), ("-j", "2"), {})
+            with patch.object(verify, "run") as run:
+                verify.check_msrv(*args)
+                self.assertEqual(run.call_args.args, ("rustup", "run", "1.95.0", "cargo", "check", "--locked",
+                                                     "-p", "spark-editor", "--features", "gui", "-j", "2"))
+                self.assertNotEqual(Path(run.call_args.kwargs["env"]["CARGO_TARGET_DIR"]), previous)
+                run.side_effect = ValueError("toolchain missing")
+                with self.assertRaisesRegex(ValueError, "toolchain missing"):
+                    verify.check_msrv(*args)
+                self.assertEqual(run.call_count, 2)
+            self.assertEqual(list(Path(tmp).iterdir()), [previous])
+            self.assertTrue(marker.exists())
+
     def test_external_inputs_never_publish_the_ordinary_report_or_stage_changed_evaluator_code(self):
         import hashlib
         import zipfile

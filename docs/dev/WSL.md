@@ -57,10 +57,10 @@ export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -pr
 export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
 vulkaninfo --summary
 
-cargo build -p spark-cli
+cargo build --locked -p spark-cli
 target/debug/spark new /tmp/demo --template 3d
-target/debug/spark check /tmp/demo --json       # compiles and renders 60 headless frames
-target/debug/spark screenshot /tmp/demo --out /tmp/demo.png
+target/debug/spark check /tmp/demo --json       # 60 CPU simulation frames; no GPU or renderer
+target/debug/spark screenshot /tmp/demo --out /tmp/demo.png   # exercises the renderer
 ```
 
 Lavapipe is a CPU device: a frame that takes milliseconds on a real GPU can take a second here.

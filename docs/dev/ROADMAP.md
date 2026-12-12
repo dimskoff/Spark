@@ -27,6 +27,9 @@ unverified build stable or to hold the preview for work on unrelated platforms.
 | 2D authoring | Paint a platform in Tiled JSON, undo/redo and save it, verify changed collisions in Play, keyboard and controller input, an animated character, settings and a persistent score in a second process. |
 | Rendering | Compare an interior and an outdoor camera sweep with moving geometry. Inspect motion boundaries, cuts and probe refresh; record p95/p99, sample counts, build and GPU. |
 | Agent workflow | On installed binaries without engine sources, score independent tasks with multiple models and machines. Target ≥18/20 first attempts and no false successes on critical tasks. Starter failures and authored reference successes are not model results. |
+| Multiplayer | Verify ownership, leave/rejoin and continued play under latency and loss, then repeat multi-process play across native hosts. A localhost run does not cover routing, sleep or device migration. |
+| Extensions | Version the editor/import/export data contract. Verify edited settings, diagnostics and failure without modifying unrelated artifacts. Native in-process code is not part of this contract. |
+| Desktop portability | Pass the same locked desktop gate on Linux x64 and macOS arm64 with real rendering, input and sound. Headless checks establish compile and CPU coverage only. |
 
 ## 1. Architecture and tooling (now)
 
