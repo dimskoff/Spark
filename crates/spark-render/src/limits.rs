@@ -1,6 +1,6 @@
 //! Which device profile Spark asks an adapter for, and the limits and features that profile implies.
 //!
-//! Spark 1.0 targets desktop GPUs; there is no web / WebGL2 target and no web export. A native GPU must not be opened
+//! Spark targets desktop GPUs and has an experimental WebGPU export. A native GPU must not be opened
 //! with the WebGL2 baseline: that pins the uniform binding to 16 KiB, the buffer size to 256 MiB, sampled textures to
 //! 16 and bind groups to 4, which caps every later feature. The baseline is only the floor of the limited profile (an
 //! adapter that cannot accept the desktop request), and a GL adapter must not be asked for storage buffers or 64 KiB

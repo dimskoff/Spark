@@ -5,15 +5,19 @@
 //! captures the scene from the probe's centre as six cube faces into a shared scratch cube array, reads them back,
 //! prefilters them on the CPU with the sky prefilter (`ibl::specular`) and uploads the result into the probe's layers.
 //!
-//! Captures are synchronous and at most one staging readback is in flight per probe: a probe is a scene snapshot, not a
-//! per-frame effect, and pretending otherwise would make the frame's cost depend on how many probes a game keeps.
+//! Interactive rendering starts at most one capture at a time and polls it across frames. Desktop prefiltering runs
+//! on a worker. Still captures can wait for the probes so screenshots do not depend on GPU or worker timing.
+
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use bytemuck::{Pod, Zeroable};
+use spark_core::clock::Instant;
 use spark_core::reflection_probe::{MAX_PROBE_RESOLUTION, MAX_REFLECTION_PROBES, ProbeUpdate, ReflectionProbe};
-use spark_core::{Mat4, Vec3, World};
+use spark_core::{Mat4, ObjectId, Vec3, World};
 
 use crate::consts::*;
 use crate::ibl::*;
+use crate::stats::ProbeRefresh;
 
 /// Group 0 binding of the probe records.
 pub(crate) const PROBE_BUFFER_BINDING: u32 = 18;
@@ -45,9 +49,31 @@ pub(crate) struct ProbeRecord {
 
 pub(crate) const BUFFER_SIZE: u64 = (MAX_REFLECTION_PROBES * std::mem::size_of::<ProbeRecord>()) as u64;
 
-/// Which probe the cube layers of a slot currently belong to. `(id, revision)` and not just the revision: a new probe
-/// reusing an evicted slot starts at revision 1 again, and must not inherit the old cube.
-type Captured = Option<(u64, u64)>;
+/// Script handles and generational scene ids are independent namespaces. Neither may inherit the other's cube.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeOwner {
+    Script(u64),
+    Scene(ObjectId),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct SceneProbe {
+    object: ObjectId,
+    probe: ReflectionProbe,
+    revision: u64,
+}
+
+type SceneSlots = [Option<SceneProbe>; MAX_REFLECTION_PROBES];
+type Captured = Option<(ProbeOwner, u64)>;
+
+impl ProbeOwner {
+    fn accepts(self, world: &World, authored: &SceneSlots, slot: usize, revision: u64) -> bool {
+        match self {
+            Self::Script(id) => world.reflection_probes.accepts_capture(slot, id, revision),
+            Self::Scene(id) => authored[slot].is_some_and(|p| p.object == id && p.revision == revision),
+        }
+    }
+}
 
 pub(crate) struct Probes {
     pub(crate) buffer: wgpu::Buffer,
@@ -56,11 +82,104 @@ pub(crate) struct Probes {
     pub(crate) view: wgpu::TextureView,
     capture: Capture,
     captured: [Captured; MAX_REFLECTION_PROBES],
+    authored: SceneSlots,
+    warned_overflow: bool,
     /// `ReflectionProbes::version` already uploaded to `buffer`.
     uploaded: Option<u64>,
     /// Record slots the shader loops over: 0 when the world has no probe, all of them otherwise (an empty slot has
     /// blend 0, so a hole left by a removal reads as "not there" instead of the removed probe).
     pub(crate) count: u32,
+    pending: Option<ProbeJob>,
+    next_slot: usize,
+    draw: u64,
+    refresh: ProbeRefresh,
+    #[cfg(not(target_arch = "wasm32"))]
+    filter: Option<mpsc::SyncSender<FilterRequest>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProbeKey {
+    slot: usize,
+    id: ProbeOwner,
+    revision: u64,
+    level: (u64, u64),
+}
+
+impl ProbeKey {
+    fn is_current(self, world: &World, authored: &SceneSlots) -> bool {
+        self.level == level_key(world) && self.id.accepts(world, authored, self.slot, self.revision)
+    }
+}
+
+/// Two previews may use the same renderer, both starting at generation zero with probe #1.
+pub(crate) fn level_key(world: &World) -> (u64, u64) {
+    (world.reflection_probes.epoch(), world.level().generation)
+}
+
+type ProbeLevels = Vec<Vec<[f32; 4]>>;
+
+pub(crate) struct ProbeReadback {
+    buffer: wgpu::Buffer,
+    ready: Receiver<Result<(), wgpu::BufferAsyncError>>,
+    size: u32,
+    padded: u32,
+    format: wgpu::TextureFormat,
+}
+
+impl ProbeReadback {
+    pub(crate) fn new(buffer: wgpu::Buffer, size: u32, padded: u32, format: wgpu::TextureFormat) -> Self {
+        let (send, ready) = mpsc::channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+            let _ = send.send(result);
+        });
+        Self { buffer, ready, size, padded, format }
+    }
+
+    fn filter(self) -> Result<ProbeLevels, String> {
+        let slice = self.buffer.slice(..);
+        let data = slice.get_mapped_range().map_err(|error| format!("{error:?}"))?;
+        let faces = decode_faces(&data, self.size, self.padded, self.format);
+        drop(data);
+        self.buffer.unmap();
+        let source = faces.and_then(|faces| CubeSource::from_linear(self.size, faces)).ok_or("invalid probe face data")?;
+        Ok(specular(&source, PROBE_SIZE, PROBE_MIPS))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct FilterRequest {
+    readback: ProbeReadback,
+    done: mpsc::Sender<Result<ProbeLevels, String>>,
+}
+
+/// One reusable worker per renderer, with no backlog. If a level is unloaded while it is filtering, dropping the
+/// result receiver cancels publication and the next level can submit new GPU work without waiting for the old one.
+#[cfg(not(target_arch = "wasm32"))]
+fn filter_worker() -> Result<mpsc::SyncSender<FilterRequest>, String> {
+    let (send, receive) = mpsc::sync_channel::<FilterRequest>(0);
+    std::thread::Builder::new()
+        .name("spark-probe-filter".into())
+        .spawn(move || {
+            while let Ok(request) = receive.recv() {
+                let _ = request.done.send(request.readback.filter());
+            }
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(send)
+}
+
+enum ProbeJobState {
+    Readback(ProbeReadback),
+    Mapped(ProbeReadback),
+    #[cfg(not(target_arch = "wasm32"))]
+    Filtering(Receiver<Result<ProbeLevels, String>>),
+}
+
+struct ProbeJob {
+    key: ProbeKey,
+    started: Instant,
+    start_draw: u64,
+    state: ProbeJobState,
 }
 
 /// Shared scratch target of every capture: six faces, mips down to the smallest accepted resolution, and a depth
@@ -98,8 +217,16 @@ impl Probes {
             view,
             capture: Capture::new(device, scene_format),
             captured: [None; MAX_REFLECTION_PROBES],
+            authored: [None; MAX_REFLECTION_PROBES],
+            warned_overflow: false,
             uploaded: None,
             count: 0,
+            pending: None,
+            next_slot: 0,
+            draw: 0,
+            refresh: ProbeRefresh::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            filter: None,
         }
     }
 
@@ -108,20 +235,99 @@ impl Probes {
         &self.capture
     }
 
-    pub(crate) fn cube(&self) -> &wgpu::Texture {
-        &self.cube
+    pub(crate) fn begin_frame(&mut self) {
+        self.draw = self.draw.wrapping_add(1);
+        self.refresh = ProbeRefresh::default();
+    }
+
+    pub(crate) fn refresh(&self) -> ProbeRefresh {
+        ProbeRefresh { pending: self.is_pending(), ..self.refresh }
+    }
+
+    pub(crate) fn level_changed(&mut self) {
+        if self.pending.take().is_some() {
+            self.refresh.stale += 1;
+        }
+        self.next_slot = 0;
+        self.captured.fill(None);
+        self.authored.fill(None);
+        self.warned_overflow = false;
+        self.uploaded = None;
+    }
+
+    /// Reconcile visible scene nodes before accepting any asynchronous work. Script handles keep their own slots.
+    /// World-space boxes follow their node's centre, even off camera. Other scene edits must not dirty a still probe.
+    pub(crate) fn prepare(&mut self, world: &World, matrices: &[Mat4], visible: &[bool]) {
+        let mut free = [true; MAX_REFLECTION_PROBES];
+        for (slot, ..) in world.reflection_probes.entries() {
+            free[slot] = false;
+        }
+        let mut candidates = world.scene.iter().filter_map(|(object, node)| {
+            let spec = node.reflection_probe?;
+            let i = object.index() as usize;
+            if !visible[i] {
+                return None;
+            }
+            let position = matrices[i].transform_point3(Vec3::ZERO);
+            let probe = ReflectionProbe { position, size: spec.size, blend: spec.blend, update: spec.update, resolution: spec.resolution };
+            Some(SceneProbe { object, probe, revision: self.draw })
+        });
+
+        // Select in scene order, reserve surviving slots first, then assign newcomers from the high end (scripts
+        // normally grow from slot zero). All scratch space is bounded even when a file contains thousands of probes.
+        let mut next = [None; MAX_REFLECTION_PROBES];
+        let mut newcomers = [None; MAX_REFLECTION_PROBES];
+        for (i, entry) in candidates.by_ref().take(MAX_REFLECTION_PROBES - world.reflection_probes.len()).enumerate() {
+            let previous = self.authored.iter().position(|p| p.is_some_and(|p| p.object == entry.object));
+            if let Some(slot) = previous
+                && free[slot]
+            {
+                free[slot] = false;
+                next[slot] = self.authored[slot].filter(|p| p.probe == entry.probe).or(Some(entry));
+            } else {
+                newcomers[i] = Some(entry);
+            }
+        }
+        for (slot, entry) in (0..MAX_REFLECTION_PROBES).rev().filter(|&i| free[i]).zip(newcomers.into_iter().flatten()) {
+            next[slot] = Some(entry);
+        }
+        if !self.warned_overflow && candidates.next().is_some() {
+            log::warn!("reflection probe limit ({MAX_REFLECTION_PROBES}): skipping excess scene probes; script probes keep their slots");
+            self.warned_overflow = true;
+        }
+        for (slot, entry) in next.into_iter().enumerate() {
+            if self.authored[slot] != entry {
+                self.authored[slot] = entry;
+                self.captured[slot] = None;
+                self.uploaded = None;
+            }
+        }
+    }
+
+    fn entries(&self, world: &World) -> impl Iterator<Item = (usize, ProbeOwner, u64, ReflectionProbe)> {
+        let script = world.reflection_probes.entries().map(|(slot, id, rev, p)| (slot, ProbeOwner::Script(id), rev, *p));
+        let scene = self
+            .authored
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, entry)| entry.map(|p| (slot, ProbeOwner::Scene(p.object), p.revision, p.probe)));
+        script.chain(scene)
     }
 
     /// Uploads the probe records when the world's collection changed. `self.count` is what the shader loops over.
     pub(crate) fn sync(&mut self, queue: &wgpu::Queue, world: &World) {
         let probes = &world.reflection_probes;
-        self.count = if probes.is_empty() { 0 } else { MAX_REFLECTION_PROBES as u32 };
+        self.count = if probes.is_empty() && self.authored.iter().all(Option::is_none) { 0 } else { MAX_REFLECTION_PROBES as u32 };
         if self.uploaded == Some(probes.version()) {
             return;
         }
         self.uploaded = Some(probes.version());
         let mut records = [ProbeRecord::zeroed(); MAX_REFLECTION_PROBES];
-        for (slot, _id, _revision, probe) in probes.entries() {
+        for (slot, id, _, probe) in self.entries(world) {
+            let Some((captured_id, revision)) = self.captured[slot] else { continue };
+            if captured_id != id || !id.accepts(world, &self.authored, slot, revision) {
+                continue;
+            }
             if let Some(record) = records.get_mut(slot) {
                 let half = probe.half_extents();
                 *record = ProbeRecord {
@@ -133,24 +339,114 @@ impl Probes {
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&records));
     }
 
-    /// Probes whose cube is stale this frame: `Always` ones every frame, `Once` / `Manual` ones when their revision
-    /// changed since the last capture (a new probe, `update()`, or a field setter).
-    pub(crate) fn due(&self, world: &World) -> Vec<(usize, u64, u64, ReflectionProbe)> {
-        world
-            .reflection_probes
-            .entries()
+    /// Once/Manual captures become due when their revision changes. Always stays due after each capture.
+    pub(crate) fn due(&self, world: &World) -> Vec<(ProbeKey, ReflectionProbe)> {
+        if self.is_pending() {
+            return Vec::new();
+        }
+        let mut due: Vec<_> = self
+            .entries(world)
             .filter_map(|(slot, id, revision, probe)| {
-                let fresh = self.captured.get(slot).copied().flatten() != Some((id, revision));
-                (probe.update == ProbeUpdate::Always || fresh).then_some((slot, id, revision, *probe))
+                let stale = self.captured.get(slot).copied().flatten() != Some((id, revision));
+                (probe.update == ProbeUpdate::Always || stale).then_some((ProbeKey { slot, id, revision, level: level_key(world) }, probe))
             })
-            .collect()
+            .collect();
+        due.sort_by_key(|(key, _)| (key.slot + MAX_REFLECTION_PROBES - self.next_slot) % MAX_REFLECTION_PROBES);
+        due
     }
 
-    /// Remembers that a slot's cube now holds `revision` of probe `id`.
-    pub(crate) fn mark_captured(&mut self, slot: usize, id: u64, revision: u64) {
-        if let Some(entry) = self.captured.get_mut(slot) {
-            *entry = Some((id, revision));
+    pub(crate) fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(crate) fn set_pending(&mut self, key: ProbeKey, readback: ProbeReadback, started: Instant) {
+        self.refresh.submitted += 1;
+        self.next_slot = (key.slot + 1) % MAX_REFLECTION_PROBES;
+        self.pending = Some(ProbeJob { key, started, start_draw: self.draw, state: ProbeJobState::Readback(readback) });
+    }
+
+    /// Poll the GPU readback or CPU prefilter without waiting in interactive frames.
+    pub(crate) fn advance(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World, wait: bool) {
+        let Some(job) = self.pending.take() else { return };
+        // Check before poll/recv: neither a screenshot nor the next valid probe should have to wait for stale work.
+        if !job.key.is_current(world, &self.authored) {
+            self.refresh.stale += 1;
+            return;
         }
+        if let Err(error) = self.finish_job(job, device, queue, wait) {
+            self.refresh.failed += 1;
+            log::warn!("reflection probe capture failed: {error}");
+        }
+    }
+
+    fn finish_job(&mut self, job: ProbeJob, device: &wgpu::Device, queue: &wgpu::Queue, wait: bool) -> Result<(), String> {
+        let key = job.key;
+        let mut state = job.state;
+        let levels = loop {
+            match state {
+                ProbeJobState::Readback(readback) => {
+                    let poll = if wait { wgpu::PollType::wait_indefinitely() } else { wgpu::PollType::Poll };
+                    device.poll(poll).map_err(|error| error.to_string())?;
+                    match readback.ready.try_recv() {
+                        Ok(result) => result.map_err(|error| error.to_string())?,
+                        Err(TryRecvError::Empty) if !wait => {
+                            self.pending = Some(ProbeJob { state: ProbeJobState::Readback(readback), ..job });
+                            return Ok(());
+                        }
+                        Err(error) => return Err(error.to_string()),
+                    }
+                    state = ProbeJobState::Mapped(readback);
+                }
+                ProbeJobState::Mapped(readback) => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if !wait {
+                        let worker = match &self.filter {
+                            Some(worker) => worker,
+                            None => self.filter.insert(filter_worker()?),
+                        };
+                        let (done, receive) = mpsc::channel();
+                        let state = match worker.try_send(FilterRequest { readback, done }) {
+                            Ok(()) => ProbeJobState::Filtering(receive),
+                            Err(mpsc::TrySendError::Full(request)) => ProbeJobState::Mapped(request.readback),
+                            Err(mpsc::TrySendError::Disconnected(_)) => {
+                                self.filter = None;
+                                return Err("reflection probe worker stopped".into());
+                            }
+                        };
+                        self.pending = Some(ProbeJob { state, ..job });
+                        return Ok(());
+                    }
+                    break readback.filter()?;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                ProbeJobState::Filtering(receive) => {
+                    if wait {
+                        break receive.recv().map_err(|error| error.to_string())??;
+                    }
+                    match receive.try_recv() {
+                        Ok(levels) => break levels?,
+                        Err(TryRecvError::Empty) => {
+                            self.pending = Some(ProbeJob { state: ProbeJobState::Filtering(receive), ..job });
+                            return Ok(());
+                        }
+                        Err(error) => return Err(error.to_string()),
+                    }
+                }
+            }
+        };
+        write_cube_array_levels(queue, &self.cube, key.slot as u32 * 6, &levels);
+        self.captured[key.slot] = Some((key.id, key.revision));
+        self.uploaded = None;
+        self.refresh.completed += 1;
+        // A still may also drain an interactive capture. Count it, but do not report its wait as async latency.
+        // WebAssembly filters on the frame thread and has no asynchronous worker.
+        if wait || cfg!(target_arch = "wasm32") {
+            self.refresh.blocking_completed += 1;
+        } else {
+            self.refresh.async_latency = Some(job.started.elapsed());
+            self.refresh.async_frames = self.draw.wrapping_sub(job.start_draw);
+        }
+        Ok(())
     }
 }
 
@@ -226,7 +522,10 @@ pub(crate) fn decode_faces(data: &[u8], size: u32, padded: u32, format: wgpu::Te
     let mut faces = Vec::with_capacity(6);
     for face in 0..6 {
         let mut texels = Vec::with_capacity((size * size) as usize);
-        for y in 0..size {
+        // A right-handed capture looks down the face with the cube's +V as camera-up.
+        // Raster rows run down from +NDC Y; IBL rows run in the opposite direction.
+        // Flip on readback, not in the projection (which would also flip the winding).
+        for y in (0..size).rev() {
             let row = (face * size + y) * padded;
             for x in 0..size {
                 let start = row + x * bytes;
@@ -254,6 +553,244 @@ pub(crate) fn decode_faces(data: &[u8], size: u32, padded: u32, format: wgpu::Te
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ProbeOwner::{Scene, Script};
+
+    const NO_NODES: SceneSlots = [None; MAX_REFLECTION_PROBES];
+
+    #[test]
+    fn a_frame_submits_probe_work_and_later_frames_publish_it() {
+        let _guard = crate::test_support::gpu_guard();
+        let Some(mut renderer) = crate::test_support::gpu_renderer(32, 32) else { return };
+        let mut world = World::new();
+        let id = world.reflection_probes.add(ReflectionProbe { resolution: 16, ..Default::default() });
+        renderer.draw_timed(&world).unwrap();
+        let started = renderer.last_stats().probe_refresh;
+        assert_eq!((started.submitted, started.completed, started.pending), (1, 0, true));
+        assert!(renderer.probes.is_pending());
+        assert_eq!(renderer.probes.captured[0], None);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while renderer.probes.captured[0].is_none() {
+            assert!(std::time::Instant::now() < deadline, "the probe pipeline did not publish its result");
+            renderer.draw_timed(&world).unwrap();
+        }
+        assert_eq!(renderer.probes.captured[0], Some((Script(id), 1)));
+        assert!(!renderer.probes.is_pending());
+        let done = renderer.last_stats().probe_refresh;
+        assert_eq!((done.submitted, done.completed, done.stale, done.failed, done.pending), (0, 1, 0, 0, false));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(done.async_latency.is_some() && done.async_frames >= 1 && done.blocking_completed == 0);
+        renderer.draw_timed(&world).unwrap();
+        assert!(renderer.last_stats().probe_refresh.async_latency.is_none(), "a completion cannot be counted twice");
+    }
+
+    #[test]
+    fn a_completed_job_cannot_replace_the_capture_of_a_reused_slot() {
+        let mut world = World::new();
+        let old_id = world.reflection_probes.add(ReflectionProbe::default());
+        let (slot, id, revision, _) = world.reflection_probes.entries().next().unwrap();
+        let request = ProbeKey { slot, id: Script(id), revision, level: level_key(&world) };
+        assert!(request.is_current(&world, &NO_NODES));
+        assert!(world.reflection_probes.remove(old_id));
+        world.reflection_probes.add(ReflectionProbe::default());
+        assert!(!request.is_current(&world, &NO_NODES));
+    }
+
+    #[test]
+    fn refresh_is_not_an_edit_and_the_same_counters_in_another_world_do_not_match() {
+        let mut world = World::new();
+        let mut other = World::new();
+        let id = world.reflection_probes.add(ReflectionProbe::default());
+        assert_eq!(other.reflection_probes.add(ReflectionProbe::default()), id);
+        let request = ProbeKey { slot: 0, id: Script(id), revision: 1, level: level_key(&world) };
+        assert!(!request.is_current(&other, &NO_NODES));
+        world.reflection_probes.touch(id);
+        assert!(request.is_current(&world, &NO_NODES));
+        world.reflection_probes.get_mut(id).unwrap().position = Vec3::X;
+        assert!(!request.is_current(&world, &NO_NODES));
+        let moved = ProbeKey { revision: 3, ..request };
+        assert!(moved.is_current(&world, &NO_NODES));
+        world.note_scene_loaded("another.scene", true);
+        assert!(!moved.is_current(&world, &NO_NODES));
+    }
+
+    #[test]
+    fn scene_changes_cancel_old_work_and_always_does_not_starve_other_modes() {
+        let _guard = crate::test_support::gpu_guard();
+        let Some(mut renderer) = crate::test_support::gpu_renderer(32, 32) else { return };
+        renderer.set_occlusion(false);
+        let mut world = World::new();
+        world.add_mesh(spark_core::MeshData::cube(1.0));
+        let probe = ReflectionProbe { resolution: 16, ..Default::default() };
+        let first = world.reflection_probes.add(probe);
+        renderer.draw_timed(&world).unwrap();
+        let mut other = World::new();
+        let plane = other.add_mesh(spark_core::MeshData::plane(2.0, 2.0));
+        assert_eq!(other.reflection_probes.add(probe), first);
+        renderer.draw_timed(&other).unwrap();
+        assert_eq!(renderer.last_stats().probe_refresh.stale, 1);
+        assert_eq!(renderer.meshes[plane.0 as usize].as_ref().unwrap().index_count, 6);
+        assert_eq!(renderer.probes.pending.as_ref().unwrap().key.level, level_key(&other));
+        assert_eq!(renderer.probes.captured[0], None);
+        renderer.screenshot(&other).unwrap();
+        let still = renderer.last_stats().probe_refresh;
+        assert_eq!((still.completed, still.blocking_completed, still.async_latency), (1, 1, None));
+        assert!(renderer.probes.due(&other).is_empty());
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Deliberately keep the sender alive: a stale filter must be dropped, not polled until it finishes.
+            let (send, receive) = mpsc::channel();
+            let key = ProbeKey { slot: 0, id: Script(first), revision: 1, level: level_key(&other) };
+            renderer.probes.pending =
+                Some(ProbeJob { key, started: Instant::now(), start_draw: renderer.probes.draw, state: ProbeJobState::Filtering(receive) });
+            other.reflection_probes.get_mut(first).unwrap().position = Vec3::X;
+            renderer.draw_timed(&other).unwrap();
+            assert!(send.send(Ok(Vec::new())).is_err());
+            let cancelled = renderer.last_stats().probe_refresh;
+            assert_eq!((cancelled.stale, cancelled.completed, cancelled.async_latency), (1, 0, None));
+            assert_eq!(renderer.probes.pending.as_ref().unwrap().key.revision, 2);
+        }
+        other.reflection_probes.get_mut(first).unwrap().update = ProbeUpdate::Always;
+        let manual = other.reflection_probes.add(ReflectionProbe { update: ProbeUpdate::Manual, ..probe });
+        other.note_scene_loaded("arena.scene", true);
+        renderer.draw_timed(&other).unwrap();
+        assert_eq!(renderer.probes.pending.as_ref().unwrap().key.id, Script(first));
+        // A pending job from the former level cannot occupy the only slot after another level change.
+        other.note_scene_loaded("gallery.scene", true);
+        renderer.draw_timed(&other).unwrap();
+        assert_eq!(renderer.probes.pending.as_ref().unwrap().key.level, level_key(&other));
+        assert_eq!(renderer.probes.captured[0], None);
+        renderer.probes.advance(&renderer.device, &renderer.queue, &other, true);
+        assert_eq!(renderer.probes.due(&other)[0].0.id, Script(manual));
+        renderer.screenshot(&other).unwrap();
+        assert_eq!(renderer.probes.captured[1], Some((Script(manual), 1)));
+        assert_eq!(renderer.probes.due(&other).len(), 1);
+        assert_eq!(renderer.probes.due(&other)[0].0.id, Script(first));
+        other.reflection_probes.touch(manual);
+        assert_eq!(renderer.probes.due(&other)[0].0.id, Script(manual));
+        other.reset();
+        renderer.draw_timed(&other).unwrap();
+        assert!(!renderer.probes.is_pending());
+        assert_eq!(renderer.probes.count, 0);
+        assert!(renderer.probes.captured.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_scene_probe_reflects_the_wall_behind_the_camera_and_follows_its_owner() {
+        use spark_core::reflection_probe::ReflectionProbeComponent;
+        use spark_core::{Color, Material, MeshData};
+
+        let _guard = crate::test_support::gpu_guard();
+        let Some(mut renderer) = crate::test_support::gpu_renderer(32, 32) else { return };
+        renderer.set_occlusion(false);
+        renderer.set_gpu_culling(false);
+        let mut world = World::new();
+        world.render.shadows = false;
+        world.scene.sun.intensity = 0.0;
+        world.scene.ambient = Color::BLACK;
+        world.scene.background = Color::BLACK;
+        world.scene.camera.position = Vec3::Z * 3.0;
+        world.scene.camera.look_at(Vec3::ZERO);
+        let cube = world.add_mesh(MeshData::cube(1.0));
+        world.spawn(cube, Material::pbr(Color::WHITE, 1.0, 0.05));
+        let wall = world.spawn(cube, Material::unlit(Color::RED));
+        world.scene[wall].transform.position = Vec3::Z * 5.0;
+        world.scene[wall].transform.scale = Vec3::new(12.0, 12.0, 1.0);
+
+        let room = world.spawn_empty();
+        let node = world.spawn_empty();
+        world.scene.set_parent(node, Some(room)).unwrap();
+        world.scene[room].transform.position = Vec3::Z;
+        world.scene[node].transform.position = Vec3::Z * 0.5;
+        let spec = ReflectionProbeComponent { resolution: 32, size: Vec3::splat(8.0), ..Default::default() };
+        world.scene[node].reflection_probe = Some(spec);
+        renderer.draw_timed(&world).unwrap();
+        let key = renderer.probes.pending.as_ref().unwrap().key;
+        assert_eq!(key.id, Scene(node));
+        assert_eq!(renderer.probes.authored[key.slot].unwrap().probe.position, Vec3::Z * 1.5);
+
+        // A parent motion invalidates the old readback. The still must use the new box on this very draw.
+        world.scene[room].transform.position = Vec3::Z * 1.5;
+        let reflected = renderer.screenshot(&world).unwrap().pixel(16, 16);
+        let refresh = renderer.last_stats().probe_refresh;
+        assert_eq!((refresh.stale, refresh.submitted, refresh.completed), (1, 1, 1));
+        assert!(reflected[0] > 120 && reflected[0] > reflected[1].saturating_add(60), "expected a red reflection: {reflected:?}");
+        world.scene[wall].transform.position.x = 0.2;
+        renderer.draw_timed(&world).unwrap();
+        assert_eq!(renderer.last_stats().probe_refresh.submitted, 0, "an unrelated edit cannot dirty a Once probe");
+        world.scene[room].visible = false;
+        let hidden = renderer.screenshot(&world).unwrap().pixel(16, 16);
+        assert!(hidden[0] < 30, "the hidden probe left its old reflection: {hidden:?}");
+        assert_eq!(renderer.probes.count, 0);
+
+        world.scene[room].visible = true;
+        renderer.draw_timed(&world).unwrap();
+        assert!(world.destroy_object(node));
+        let replacement = world.spawn_empty();
+        world.scene[replacement].reflection_probe = Some(spec);
+        renderer.draw_timed(&world).unwrap();
+        assert_eq!(renderer.last_stats().probe_refresh.stale, 1);
+        assert_eq!(renderer.probes.pending.as_ref().unwrap().key.id, Scene(replacement));
+
+        // Filling the budget at runtime displaces the scene capture, not a live script handle.
+        let runtime = ReflectionProbe { resolution: 16, ..Default::default() };
+        let ids = [(); MAX_REFLECTION_PROBES].map(|()| world.reflection_probes.add(runtime));
+        renderer.draw_timed(&world).unwrap();
+        assert_eq!(renderer.last_stats().probe_refresh.stale, 1);
+        assert!(renderer.probes.authored.iter().all(Option::is_none));
+        assert!(ids.iter().all(|&id| world.reflection_probes.get(id).is_some()));
+        assert!(world.reflection_probes.remove(ids[0]));
+        renderer.draw_timed(&world).unwrap();
+        assert_eq!(renderer.probes.authored[0].unwrap().object, replacement);
+        assert!(ids[1..].iter().all(|&id| world.reflection_probes.get(id).is_some()));
+    }
+
+    #[test]
+    fn a_first_probe_sees_the_current_gpu_pose_even_behind_the_camera_with_cpu_culling() {
+        use spark_core::animation::GpuSkinJob;
+        use spark_core::model::{Primitive, SkinWeights};
+        use spark_core::{Color, Material, MeshData, ModelData};
+
+        let _guard = crate::test_support::gpu_guard();
+        let Some(mut renderer) = crate::test_support::gpu_renderer(32, 32) else { return };
+        if !renderer.supports_gpu_skinning() {
+            crate::test_support::unavailable("the adapter cannot skin a probe subject");
+            return;
+        }
+        renderer.set_gpu_culling(false);
+        renderer.set_occlusion(false);
+        let mut world = World::new();
+        renderer.configure_skinning(&mut world);
+        world.scene.background = Color::BLACK;
+        world.scene.camera.position = Vec3::ZERO;
+        world.scene.camera.look_at(Vec3::NEG_Z);
+        world.render.shadows = false;
+        let cube = MeshData::cube(2.0);
+        let count = cube.vertices.len();
+        let mesh = world.add_mesh(cube);
+        let skin = SkinWeights { joints: vec![[0; 4]; count], weights: vec![[1.0, 0.0, 0.0, 0.0]; count] };
+        let prim = Primitive { mesh, material: Material::unlit(Color::WHITE), skin: Some(skin), morph_targets: vec![], lod: vec![] };
+        let object = world.spawn(mesh, prim.material);
+        world.scene.get_mut(object).unwrap().transform.position = Vec3::new(3.0, 0.0, 4.0);
+        let model = world.assets.add_model(ModelData { meshes: vec![vec![prim]], ..Default::default() });
+        world.animator.gpu_jobs.insert(
+            object,
+            GpuSkinJob { object, mesh, model, mesh_index: 0, primitive: 0, joints: vec![Mat4::from_translation(-3.0 * Vec3::X)] },
+        );
+        world.reflection_probes.add(ReflectionProbe { resolution: 16, ..Default::default() });
+        renderer.draw_timed(&world).unwrap();
+        assert_eq!(renderer.last_stats().draw_calls, 0, "probe-only objects leaked into the main pass");
+        let ProbeJobState::Readback(readback) = renderer.probes.pending.take().unwrap().state else { panic!("no probe readback") };
+        readback.ready.try_recv().unwrap().unwrap();
+        let slice = readback.buffer.slice(..);
+        let data = slice.get_mapped_range().unwrap();
+        let faces = decode_faces(&data, readback.size, readback.padded, readback.format).unwrap();
+        // Only the posed cube covers the centre of +Z. The bind pose and an empty first skin buffer do not.
+        assert!(faces[4][8 * 16 + 8][0] > 0.9, "the probe did not see the deformed cube");
+        drop(data);
+        readback.buffer.unmap();
+    }
 
     #[test]
     fn probe_records_fit_one_uniform_binding() {
@@ -264,9 +801,9 @@ mod tests {
 
     #[test]
     fn a_capture_reads_back_every_face_row() {
-        // 2x2 sRGB faces, rows padded to 8 bytes: the decoder must skip the padding, not the texels.
+        // Give every camera ray a different red value and include a whole row of padding.
         let size = 2;
-        let padded = 8;
+        let padded = 16;
         let mut data = vec![0u8; (6 * size * padded) as usize];
         for face in 0..6u32 {
             for y in 0..size {
@@ -277,11 +814,19 @@ mod tests {
             }
         }
         let faces = decode_faces(&data, size, padded, wgpu::TextureFormat::Rgba8UnormSrgb).expect("six faces");
-        assert_eq!(faces.len(), 6);
-        for (face, texels) in faces.iter().enumerate() {
-            assert_eq!(texels.len(), 4);
-            // srgb8_to_linear(0) = 0 and the sequence is strictly increasing, so the order tells the faces apart.
-            assert!(texels[0][0] < texels[3][0], "face {face} kept its rows");
+        let cube = CubeSource::from_linear(size, faces).unwrap();
+        for face in 0..6 {
+            let (view, projection) = capture_view_proj(Vec3::ZERO, face);
+            let inverse = (projection * view).inverse();
+            for y in 0..2 {
+                for x in 0..2 {
+                    let ndc = Vec3::new(x as f32 - 0.5, 0.5 - y as f32, 0.5);
+                    let direction = inverse.project_point3(ndc).normalize();
+                    let red = cube.sample(direction.to_array())[0];
+                    let expected = srgb8_to_linear((face * 4 + y * 2 + x) as u8);
+                    assert!((red - expected).abs() < 1e-5, "face {face} at ({x}, {y}): {red} vs {expected}");
+                }
+            }
         }
     }
 }

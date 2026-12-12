@@ -12,6 +12,14 @@ read the entries below for your old version and the new one, fix the code, then 
   The slot has its own `.storage` directory and reports write failures on exit. Save migrations reject direct
   writes inside a step to keep rollback atomic. `save.delete` now documents its existing boolean result.
 
+### Rendering
+
+- Reflection probes refresh across frames in interactive runs. The renderer keeps one capture in flight and
+  prefilters it on a worker on desktop. Removed, edited or replaced probes cannot publish a stale result.
+  Screenshots wait for their probes to settle. Captured face rows now match the reflections' world directions.
+- TAA tracks moving opaque models and CPU/GPU-deformed meshes as well as camera motion. Replaced models,
+  camera cuts and newly uncovered surfaces reject the previous frame rather than dragging it over the new image.
+
 ### Editor
 
 - A new look and a simpler layout, in the spirit of Godot and Roblox Studio: Phosphor icons instead of emoji, rounded

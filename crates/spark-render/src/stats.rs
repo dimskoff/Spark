@@ -27,10 +27,34 @@ pub struct PassTiming {
     pub gpu_ms: f32,
 }
 
+/// Reflection-probe work observed during one draw. Interactive draws can publish at most one asynchronous result.
+/// A still can wait for several captures; those count as blocking completions, never as async latency samples.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProbeRefresh {
+    /// Captures submitted for readback, not the number of faces.
+    pub submitted: u32,
+    /// Valid results published to the cube array (includes blocking completions).
+    pub completed: u32,
+    /// Captures discarded because their world, slot or probe changed.
+    pub stale: u32,
+    /// GPU readback or filter errors. Neither these nor cancelled work enter the latency distribution.
+    pub failed: u32,
+    /// The subset of completions that required the synchronous path.
+    pub blocking_completed: u32,
+    /// One job is still in flight at the end of the draw.
+    pub pending: bool,
+    /// Time from starting the six faces until the filtered cube upload is queued and its revision published.
+    /// Includes GPU readback, the worker and the wait for the next poll; not a GPU timestamp or a frame time.
+    pub async_latency: Option<std::time::Duration>,
+    /// Number of draw intervals between submission and that publication, independent of simulation time.
+    pub async_frames: u64,
+}
+
 /// Numbers about the last rendered frame.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameStats {
     pub draw_calls: u32,
+    pub probe_refresh: ProbeRefresh,
     /// Objects skipped because they were outside the camera view (culling phase 1). Objects the previous frame's
     /// depth proved hidden are counted in `occluded` instead, never here.
     pub culled: u32,

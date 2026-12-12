@@ -85,7 +85,7 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_bench",
-            "Run the game headless, draw every frame and report frame times (p50 / p95 / max) and render counters. draw_calls, instances and triangles are the 3D pass; canvas_draw_calls and canvas_quads count the 2D canvas separately, so a game drawing only shapes, sprites and text still reports what it drew.",
+            "Run the game headless, draw every frame and report frame times (p50 / p95 / p99 / max) and render counters. draw_calls, instances and triangles are the 3D pass; canvas_draw_calls and canvas_quads count the 2D canvas separately, so a game drawing only shapes, sprites and text still reports what it drew.",
             json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 1 }, "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" } }),
             &["path"],
         ),
@@ -97,7 +97,7 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_report",
-            "One headless run that replaces spark_profile + spark_bench + spark_inspect: per-system CPU time, frame times (p50/p95/max), render counters (draw_calls, culled, occluded, instances, triangles, lights_dropped, cluster_overflow for the 3D pass; canvas_draw_calls and canvas_quads for the 2D canvas), physics counters, resource counts and bytes, the scene and the run identity (seed, viewport, frames, engine version) in one JSON. Prefer it over the three calls when you need the numbers of one run.",
+            "One headless run that replaces spark_profile + spark_bench + spark_inspect: per-system CPU time, frame times (p50/p95/p99/max), render counters (draw_calls, culled, occluded, instances, triangles, lights_dropped, cluster_overflow for the 3D pass; canvas_draw_calls and canvas_quads for the 2D canvas), physics counters, resource counts and bytes, the scene and the run identity (seed, viewport, frames, engine version) in one JSON. Prefer it over the three calls when you need the numbers of one run.",
             json!({
                 "path": path_prop(),
                 "frames": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "frames to run (default 60)" },

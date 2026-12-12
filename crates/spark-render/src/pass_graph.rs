@@ -36,6 +36,8 @@ pub(crate) enum Resource {
     MsaaDepth,
     /// The single-sample scene depth the post chain and culling phase 2 read.
     SceneDepth,
+    /// Previous color and depth exist before this frame; a reset bypasses both at resolve time.
+    TemporalHistory,
     /// The single-sample scene color image.
     SceneColor,
     /// This frame's opaque scene color copy, refracted by transmissive surfaces.
@@ -51,7 +53,7 @@ pub(crate) enum Resource {
 impl Resource {
     /// Images that exist before the first pass (made with the scene target or opened by the frame).
     fn is_external(self) -> bool {
-        matches!(self, Self::MsaaDepth | Self::Output)
+        matches!(self, Self::MsaaDepth | Self::Output | Self::TemporalHistory)
     }
 }
 
@@ -62,6 +64,7 @@ impl std::fmt::Display for Resource {
             Self::LightShadow => write!(f, "light shadow cubes"),
             Self::MsaaDepth => write!(f, "msaa depth"),
             Self::SceneDepth => write!(f, "scene depth"),
+            Self::TemporalHistory => write!(f, "previous temporal color and depth"),
             Self::SceneColor => write!(f, "scene color"),
             Self::Transmission => write!(f, "transmission color"),
             Self::PostImage(slot) => write!(f, "post image {slot}"),
@@ -252,6 +255,12 @@ impl FrameGraph {
     pub(crate) fn extend_post(&mut self, stages: &[Stage]) {
         for stage in stages {
             let mut inputs = vec![stage_resource(stage.input)];
+            if stage.entry == StageEntry::Velocity {
+                inputs.push(Resource::SceneDepth);
+            } else if stage.shader == ShaderRef::Fx(PostFxKind::Taa) && stage.entry == StageEntry::Spark {
+                inputs.push(Resource::TemporalHistory);
+                inputs.push(Resource::SceneDepth); // recorded together with this resolve for the next frame
+            }
             if let Some(aux) = stage.aux_view {
                 let aux = stage_resource(aux);
                 if !inputs.contains(&aux) {
@@ -749,6 +758,22 @@ mod tests {
         let range = ranges.iter().find(|r| r.resource == Resource::PostImage(slot)).expect("the half-res image range");
         assert_eq!(range.first_write, prefilter);
         assert!(range.last_read.is_some_and(|last| last > prefilter), "the half-res image is read after it is made: {range:?}");
+    }
+
+    #[test]
+    fn temporal_resolve_cannot_outlive_a_missing_velocity_or_depth_pass() {
+        let mut graph = FrameGraph::scene(ScenePasses { taa: true, msaa: true, depth_wanted: true, ..Default::default() });
+        graph.extend_post(&post_chain(&[PostFxKind::Taa, PostFxKind::Tonemap]));
+        graph.validate().unwrap();
+        let velocity = graph.index_of("fx:taa:velocity").unwrap();
+        let resolve = graph.index_of("fx:taa:resolve").unwrap();
+        let image = graph.pass(velocity).unwrap().outputs[0];
+        assert!(graph.pass(resolve).unwrap().inputs.contains(&Resource::TemporalHistory));
+        assert_eq!(graph.lifetimes().iter().find(|r| r.resource == image).unwrap().last_read, Some(resolve));
+        graph.remove("fx:taa:velocity").unwrap();
+        assert!(matches!(graph.validate(), Err(GraphError::MissingInput { resource, .. }) if resource == image));
+        graph.remove("depth_resolve").unwrap();
+        assert!(matches!(graph.validate(), Err(GraphError::MissingInput { resource: Resource::SceneDepth, .. })));
     }
 
     /// Inserting a pass moves it directly after its anchor; inserting after an unknown name is an error, not a silent

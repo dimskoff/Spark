@@ -12,6 +12,24 @@ use crate::renderer::*;
 use crate::resources::*;
 
 impl Renderer {
+    /// Asset generations, mesh/texture uids and skin sources are local to a world. Reusing an editor renderer for a
+    /// different world must not feed its first capture the old world's geometry, cubemap or material bindings.
+    pub(crate) fn forget_world_assets(&mut self) {
+        self.meshes.clear();
+        self.mesh_uids.clear();
+        self.textures.clear();
+        self.texture_uids.clear();
+        self.cubemaps.clear();
+        self.cubemap_uids.clear();
+        self.data_textures.clear();
+        self.normal_mapped_groups.clear();
+        self.shaders.clear();
+        self.skinning = None;
+        self.ibl.key = None;
+        self.ibl.last_frame = None;
+        self.frame_group_stale = true;
+    }
+
     /// GPU payload bytes currently owned for game meshes and textures, including mip levels.
     /// Render targets, pipeline state and device allocator overhead are tracked separately.
     pub fn asset_memory_bytes(&self) -> (u64, u64) {
@@ -28,7 +46,7 @@ impl Renderer {
     }
 
     /// Uploads meshes/textures added to `assets` since the last frame.
-    pub(crate) fn sync_assets(&mut self, assets: &Assets) {
+    pub(crate) fn sync_assets(&mut self, assets: &Assets, frame: u64) {
         // After a reload the ids are new, but what was loaded from unchanged files is the same data: its GPU copy stays.
         let (mut old_meshes, mut old_textures, mut old_cubemaps) = (HashMap::new(), HashMap::new(), HashMap::new());
         if assets.generation() != self.assets_generation {
@@ -67,7 +85,11 @@ impl Renderer {
             for (i, slot) in self.meshes.iter_mut().enumerate() {
                 let id = MeshId(i as u32);
                 let version = assets.mesh_version(id);
-                if slot.as_ref().is_some_and(|g| g.version == version) {
+                // A free-list slot can be reused between frames, even for an identically sized mesh.
+                let uid = assets.mesh_uid(id);
+                let same_mesh = self.mesh_uids[i] == uid;
+                self.mesh_uids[i] = uid;
+                if same_mesh && slot.as_ref().is_some_and(|g| g.version == version) {
                     continue;
                 }
                 let Some(data) = assets.mesh(id).filter(|d| !d.vertices.is_empty() && !d.indices.is_empty()) else {
@@ -76,6 +98,11 @@ impl Renderer {
                 };
                 match slot {
                     Some(gpu) if gpu.vertex_count == data.vertices.len() && gpu.index_count as usize == data.indices.len() => {
+                        // CPU skinning and morphs update a mesh in place. Keep last frame's positions before the upload.
+                        if same_mesh && let Some(h) = &mut self.taa {
+                            let key = crate::motion::Source::Mesh(uid);
+                            h.motion.before_write(&self.device, key, &mut gpu.vertices, frame);
+                        }
                         gpu.version = version;
                         self.queue.write_buffer(&gpu.vertices, 0, bytemuck::cast_slice(&data.vertices));
                         self.queue.write_buffer(&gpu.indices, 0, bytemuck::cast_slice(&data.indices));

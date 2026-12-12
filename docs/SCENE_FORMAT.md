@@ -69,7 +69,7 @@ does not break anything that points at it.
 
 A component is a sub-table of the node: `[node.transform]`, `[node.mesh]`, `[node.material]`, `[node.body]`, `[node.body2d]`,
 `[node.vehicle]`, `[node.cloth]`, `[node.trail]`, `[node.spline]`, `[node.light]`, `[node.camera]`, `[node.particles]`,
-`[node.animator]` and `[node.script]`. A missing
+`[node.animator]`, `[node.reflection_probe]`, `[node.nav_agent]`, `[node.nav_obstacle]` and `[node.script]`. A missing
 component means the node does not have it; a missing field means the default. `transform` and `material` are always
 there, so writing them is only needed to change something.
 
@@ -91,6 +91,31 @@ line 8: unknown field `masss` on Body; did you mean `mass`? (node 'crate', [node
 | Enum | `kind = "static"`, or with data `kind = { type = "spot", angle = 50.0, softness = 0.4 }` |
 | Asset | a project-relative path with forward slashes (`"assets/hero.glb"`) or a GUID reference `"guid:<32 lowercase hex>"` (see "Asset ids and renames"); `{ path = "..." }` is also read |
 | Number | integers for integer fields; `1.0` style for float fields (an integer is accepted there, too) |
+
+### Reflection probes
+
+Put a node near the middle of a room to capture its opaque surroundings for glossy surfaces. The box is
+axis-aligned: its centre follows the node's world position, while its dimensions are world metres independent
+of node rotation or scale. Hiding the node or an ancestor releases its slot.
+
+```toml
+[[node]]
+id = "gallery_probe"
+name = "Gallery Probe"
+[node.transform]
+position = [0, 3, 2]
+[node.reflection_probe]
+size = [12, 7, 12]
+blend = 1.0
+update = "Once"
+resolution = 128
+```
+
+In files the spellings are `"Once"`, `"Always"`, `"Manual"`; in Luau they are lowercase. A scene component
+captures on first use and after edits. `"Always"` also follows changes to the room over time. For a manual
+refresh button, create the probe in Luau instead and call `p:update()`: components have no script handle.
+The eight slots are shared with Luau probes, which have priority. Resolution in a file is 32–512; the current
+renderer rounds down to a power of two and caps each face at 128 px. Keep a probe still during capture.
 
 ### Compound bodies
 

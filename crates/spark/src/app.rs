@@ -1075,8 +1075,9 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
         }
         let update = frame_start.elapsed();
         if app.args.bench {
-            match renderer.as_mut().expect("renderer").draw_timed(&world) {
-                Ok((record, gpu)) => bench.add(update, record, gpu),
+            let renderer = renderer.as_mut().expect("renderer");
+            match renderer.draw_timed(&world) {
+                Ok((record, gpu)) => bench.add_rendered(update, record, gpu, renderer.last_stats().probe_refresh),
                 Err(e) => {
                     reason = EndReason::Error(e);
                     break;

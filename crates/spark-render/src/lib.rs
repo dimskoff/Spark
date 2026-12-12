@@ -21,6 +21,7 @@
 //! - `probes`       - reflection probes: captures of the scene prefiltered into cube-array layers
 //! - `pass_graph`   - the frame's passes as data: order, resources, lifetimes and per-pass timings
 //! - `post`         - post chain and the final 2D "ui" layer
+//! - `motion`       - temporal object transforms and vertex history for TAA
 //! - `clusters`     - clustered lighting: the view-space grid a frame's lights are binned into (ADR 0012)
 //! - `canvas`       - 2D canvas drawing
 //! - `shaders`      - game / built-in shader modules and pipelines
@@ -44,6 +45,7 @@ mod init;
 mod lighting;
 mod limits;
 mod mips;
+mod motion;
 mod occlusion;
 mod pass_graph;
 mod post;
@@ -62,7 +64,7 @@ mod uniforms;
 
 pub use limits::GpuProfile;
 pub use renderer::Renderer;
-pub use stats::{FrameStats, GpuInfo};
+pub use stats::{FrameStats, GpuInfo, ProbeRefresh};
 pub use wgpu;
 
 #[cfg(test)]

@@ -30,7 +30,7 @@ pub enum ProbeUpdate {
     /// Once, then again only when the probe changes.
     #[default]
     Once,
-    /// Every frame (a moving object or light inside the box).
+    /// Keep refreshing as capture capacity permits (a moving object or light inside the box).
     Always,
     /// Only when the game calls `probe:update()` or changes a field.
     Manual,
@@ -148,18 +148,41 @@ struct Entry {
     probe: ReflectionProbe,
     /// Bumped on every edit so the renderer knows a `Manual` / `Once` probe needs a capture.
     revision: u64,
+    /// The last revision that changed the probe itself. A refresh request leaves in-flight images valid.
+    edited_at: u64,
 }
 
 /// The reflection probes of a world.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug)]
 pub struct ReflectionProbes {
+    epoch: u64,
     list: Vec<Entry>,
     next: u64,
     /// Changes on every edit; the renderer uploads records only when it changes.
     version: u64,
 }
 
+impl Default for ReflectionProbes {
+    fn default() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self { epoch: NEXT.fetch_add(1, Ordering::Relaxed), list: Vec::new(), next: 0, version: 0 }
+    }
+}
+
+impl Clone for ReflectionProbes {
+    fn clone(&self) -> Self {
+        // A fork can diverge while the original still has work in flight.
+        Self { list: self.list.clone(), next: self.next, version: self.version, ..Self::default() }
+    }
+}
+
 impl ReflectionProbes {
+    /// Identity of this collection, independent of the scene generation and per-world handle numbers.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     /// Adds a probe and returns its id. At [`MAX_REFLECTION_PROBES`] the oldest one is removed first and its slot is
     /// reused.
     pub fn add(&mut self, probe: ReflectionProbe) -> u64 {
@@ -171,7 +194,7 @@ impl ReflectionProbes {
         };
         self.next += 1;
         // Revision 1 means "never captured": a new Once / Manual probe must render on its first frame.
-        self.list.push(Entry { id: self.next, slot, probe, revision: 1 });
+        self.list.push(Entry { id: self.next, slot, probe, revision: 1, edited_at: 1 });
         self.version += 1;
         self.next
     }
@@ -202,8 +225,14 @@ impl ReflectionProbes {
     pub fn get_mut(&mut self, id: u64) -> Option<&mut ReflectionProbe> {
         let entry = self.list.iter_mut().find(|e| e.id == id)?;
         entry.revision += 1;
+        entry.edited_at = entry.revision;
         self.version += 1;
         Some(&mut entry.probe)
+    }
+
+    /// A snapshot can stay visible while a newer refresh is pending, but never after a field edit or slot reuse.
+    pub fn accepts_capture(&self, slot: usize, id: u64, revision: u64) -> bool {
+        self.list.iter().any(|e| e.slot == slot && e.id == id && (e.edited_at..=e.revision).contains(&revision))
     }
 
     pub fn clear(&mut self) {
@@ -223,9 +252,11 @@ impl ReflectionProbes {
 
     /// Probes with their stable renderer slot and current revision, in slot order.
     pub fn entries(&self) -> impl Iterator<Item = (usize, u64, u64, &ReflectionProbe)> {
-        let mut slots: Vec<&Entry> = self.list.iter().collect();
-        slots.sort_by_key(|e| e.slot);
-        slots.into_iter().map(|e| (e.slot, e.id, e.revision, &e.probe))
+        let mut slots = [None; MAX_REFLECTION_PROBES];
+        for entry in &self.list {
+            slots[entry.slot] = Some(entry);
+        }
+        slots.into_iter().flatten().map(|e| (e.slot, e.id, e.revision, &e.probe))
     }
 
     /// Oldest first.
@@ -278,6 +309,21 @@ mod tests {
         let version = p.version();
         assert!(!p.touch(999), "touching a missing probe reports false");
         assert_eq!(p.version(), version, "a missing probe changes nothing");
+    }
+
+    #[test]
+    fn refresh_requests_coalesce_but_field_edits_invalidate_old_images() {
+        let mut p = ReflectionProbes::default();
+        let id = p.add(probe(0.0));
+        assert!(p.touch(id) && p.touch(id));
+        assert!(p.accepts_capture(0, id, 1), "updating every frame must not starve a pending capture");
+        assert_ne!(p.clone().epoch(), p.epoch());
+        p.get_mut(id).unwrap().position = Vec3::X;
+        assert!(!p.accepts_capture(0, id, 1));
+        assert!(p.accepts_capture(0, id, 4));
+        p.remove(id);
+        p.add(probe(0.0));
+        assert!(!p.accepts_capture(0, id, 4));
     }
 
     #[test]

@@ -608,11 +608,14 @@ reflection_probe({ position = vec3(0, 2, 0), size = 12, blend = 0.6, update = "a
 The box is `size` (width, height, depth; one number = a cube), centred on `position`. A probe only applies to surface
 points inside its box; the reflection ray is intersected with the box, so the reflection stays anchored to the room as
 the camera moves (parallax correction). `blend` (0 to 1, default 1) mixes between the sky and the probe where several
-overlap. `update` decides when the scene is captured again: `"once"` (default) on first sight and after a field changes,
-`"always"` every frame for moving objects or lamps inside the box, and `"manual"` only after `p:update()`. `resolution`
+overlap. `update` decides when the scene is captured again. `"once"` (default) captures on first sight and after a field changes.
+`"always"` keeps refreshing as capture capacity permits, including for moving objects or lamps. `"manual"` also
+supports explicit refresh with `p:update()`. Interactive frames use available captures as they complete. `resolution`
 (16 to 128 pixels, default 128) trades detail for capture cost; it is rounded down to a power of two. Probes capture the
 opaque scene without SSR, GI, fog or other probes. At most 8 exist; adding one more drops the oldest, and `alive` turns
-false for a handle pushed out. Probes are not part of the scene file and are cleared on restart. `p.position`, `p.size`,
+false for a handle pushed out. Script-created probes are cleared on restart. A scene can also supply a
+[`[node.reflection_probe]` component](../SCENE_FORMAT.md#reflection-probes): scripts have priority within the same
+eight slots. A component does not create a Luau handle. `p.position`, `p.size`,
 `p.blend`, `p.mode` and `p.resolution` read and write the live probe; `p:remove()` drops it.
 
 ## Object scripts
@@ -1176,7 +1179,7 @@ graphics.bloom = nil                               -- off again
 | `motion_blur` | `strength` 1 (fraction of the frame the shutter is open), `samples` 8 (1-32); camera motion only |
 | `dof` | `focus` 10 (meters), `aperture` 2, `focal_range` 3 (meters in focus around `focus`), `samples` 16 |
 | `color_grading` | `exposure` 1, `contrast` 1, `saturation` 1, `temperature` 0 (-1 warm .. 1 cool), `tint` 0 (-1 green .. 1 magenta), `lift` vec3(0) / `gamma` vec3(1) / `gain` vec3(1) (per channel, vec3 or `{r, g, b}`) |
-| `taa` | `true` / `false` - temporal antialiasing: mixes the last frames, calms thin lines and shader noise; with or without `msaa` |
+| `taa` | `true` / `false` - temporal antialiasing tracks the camera, moving opaque objects and skinned or CPU-deformed meshes. Newly uncovered pixels reject stale history. Transparent layers have no independent motion vectors. Works with or without `msaa` |
 | `fxaa` | `true` / `false` - smooths edges MSAA misses (shader / alpha edges) |
 | `dither` | `true` (default) / `false` - one 8-bit step of noise on the final image so gradients do not band; turn off for exact pixel-art colours |
 | `chromatic_aberration` | `amount` 2 (pixels at the screen edge), `radial` true (false = horizontal split) |
@@ -2295,10 +2298,16 @@ spark report path/to/game [--frames N] [--size WxH] [--json]    # one run: profi
 ```
 
 `spark bench` runs the game headless, draws every frame and reports `update_ms`, `record_ms`, `gpu_ms` and `frame_ms`
-(`p50`, `p95`, `max`), `all_frame_ms`, `frames_over_60hz_budget`, the loaded resources and the render counters of the
+(`p50`, `p95`, `p99`, `max`), `all_frame_ms`, `frames_over_60hz_budget`, the loaded resources and the render counters of the
 last frame. `frame_ms` leaves out the first frames (a tenth, at least five: shaders and textures load then);
 `all_frame_ms` covers every frame, so its `max` is usually the higher of the two and is not the steady-state cost.
 `spark report` returns those same numbers under `bench` and `render`, with the scene of the same frames.
+`gpu_ms` is wall time from submission to completion, not a hardware timestamp. `warmup_frames` gives the excluded count;
+`steady_frames_over_60hz_budget` excludes those frames, while `frames_over_60hz_budget` includes them.
+`bench.probe_refresh` counts submitted, completed, stale, failed and blocking captures and reports whether one is still
+pending. Only successful asynchronous refreshes started after warmup contribute to `latency_ms` and `latency_frames`
+(capture start to publication). The latest 1024 completions are retained. Check `samples` and `truncated`;
+both distributions are null without samples, not a measurement of zero latency.
 `bench.stream` is what `world.stream` did during the run (`cells_loaded`, `loads`, `unloads`, `errors`,
 `max_cells_per_frame`); `active` is false and every count is 0 when the game streamed no world.
 

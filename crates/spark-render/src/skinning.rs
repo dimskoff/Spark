@@ -162,7 +162,7 @@ pub(crate) struct SkinDraw {
     /// Pose the buffer above already holds (`None` = it holds nothing yet).
     pose: Option<u64>,
     /// The source mesh and its version the pose above was computed from.
-    source: (u64, u64),
+    pub(crate) source: (u64, u64),
 }
 
 pub(crate) struct Skinning {
@@ -217,7 +217,7 @@ impl Renderer {
     /// The palettes of all draws are packed into one buffer and uploaded once, then one compute pass
     /// dispatches every draw whose pose changed. A draw whose pose did not change keeps the deformed
     /// vertices from the frame before, so a held pose costs nothing.
-    pub(crate) fn skin_models(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World) {
+    pub(crate) fn skin_models(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World, before_probes: bool) {
         if !world.gpu_skinning || !self.supports_gpu_skinning() {
             if let Some(skinning) = self.skinning.as_mut() {
                 skinning.draws.clear();
@@ -333,6 +333,13 @@ impl Renderer {
                 if draw.pose == Some(pose) && draw.source == source {
                     continue;
                 }
+                if draw.pose.is_some()
+                    && draw.source == source
+                    && let Some(h) = &mut self.taa
+                {
+                    let key = crate::motion::Source::Skin(object, source);
+                    h.motion.before_write(&self.device, key, &mut draw.vertices, world.time.frame);
+                }
                 let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("skin inputs"),
                     layout: &skinning.pipeline.get_bind_group_layout(0),
@@ -356,11 +363,22 @@ impl Renderer {
             }
         }
         if !jobs.is_empty() {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("skin models"), timestamp_writes: None });
+            // Probe faces have their own submissions, before the main command buffer. On those frames the new pose
+            // must reach the queue first, or a one-shot capture sees an empty vertex buffer and never corrects it.
+            let mut early = before_probes
+                .then(|| self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark skin before probes") }));
+            let mut pass = early
+                .as_mut()
+                .unwrap_or(encoder)
+                .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("skin models"), timestamp_writes: None });
             pass.set_pipeline(&skinning.pipeline);
             for (group, groups) in &jobs {
                 pass.set_bind_group(0, group, &[]);
                 pass.dispatch_workgroups(*groups, 1, 1);
+            }
+            drop(pass);
+            if let Some(early) = early {
+                self.queue.submit([early.finish()]);
             }
         }
         skinning.draws.retain(|id, _| alive.contains(id));

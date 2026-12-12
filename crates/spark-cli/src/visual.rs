@@ -1036,13 +1036,27 @@ pub fn bench(mut args: Vec<String>) -> i32 {
         println!("{}", r["gpu"].as_str().unwrap_or_default());
         for (label, key) in [("update", "update_ms"), ("record", "record_ms"), ("gpu", "gpu_ms"), ("frame", "frame_ms")] {
             println!(
-                "  {label:<7} p50 {:>8.3} ms   p95 {:>8.3} ms   max {:>8.3} ms",
+                "  {label:<7} p50 {:>8.3} ms   p95 {:>8.3} ms   p99 {:>8.3} ms   max {:>8.3} ms",
                 r[key]["p50"].as_f64().unwrap_or(0.0),
                 r[key]["p95"].as_f64().unwrap_or(0.0),
+                r[key]["p99"].as_f64().unwrap_or(0.0),
                 r[key]["max"].as_f64().unwrap_or(0.0)
             );
         }
-        println!("update = scripts, physics, animation; record = preparing the frame; gpu = until the GPU is done with it");
+        println!("update = scripts, physics, animation; record = preparing the frame; gpu = submit to completion (wall time)");
+        let probes = &r["probe_refresh"];
+        if probes["submitted"].as_u64().unwrap_or_default() > 0 {
+            println!(
+                "  probes: {} completed, {} stale, {} failed; {} steady samples",
+                probes["completed"], probes["stale"], probes["failed"], probes["samples"]
+            );
+            if let Some(percentiles) = probes["latency_ms"].as_object() {
+                println!(
+                    "  refresh latency: p50 {} ms   p95 {} ms   p99 {} ms",
+                    percentiles["p50"], percentiles["p95"], percentiles["p99"]
+                );
+            }
+        }
         println!(
             "  all {} frames: max {:.3} ms; {} exceeded the 60 Hz frame budget",
             r["total_frames"],

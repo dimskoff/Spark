@@ -32,6 +32,7 @@ const VARIANT_BLOOM_PREFILTER: u8 = 0x82;
 const VARIANT_BLOOM_BLUR: u8 = 0x83;
 const VARIANT_SSAO_AO: u8 = 0x84;
 const VARIANT_TAA_SHARPEN: u8 = 0x85;
+const VARIANT_MOTION: u8 = 0x86;
 
 /// A source or destination image of a post stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,7 +62,7 @@ impl TexRef {
 pub(crate) enum StageEntry {
     /// The effect's own `fn post` (`spark_fs`): one full-screen pass, as every simple effect is.
     Spark,
-    /// `taa.wgsl`: screen-space motion from the depth buffer.
+    /// `taa.wgsl`: camera motion from depth, overlaid with the motion of moving and deformed objects.
     Velocity,
     /// `bloom.wgsl`: threshold and downsample to half resolution.
     BloomPrefilter,
@@ -108,11 +109,11 @@ pub(crate) struct Stage {
     /// prove a link's stages stay contiguous and in order.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) link: usize,
-    /// True for the stage that writes the link's output: only it may copy TAA history / draw the UI.
+    /// True for the stage that writes the link's output: only it may draw the 2D layer.
     pub(crate) link_end: bool,
     pub(crate) size: (u32, u32),
     pub(crate) input: TexRef,
-    /// When set, `texture1` of this stage is this image (the composite of a multi-stage effect).
+    /// A composite reads this extra image as `texture1`. The TAA resolve reads velocity as `texture2` instead.
     pub(crate) aux_view: Option<TexRef>,
     pub(crate) output: TexRef,
     /// `pass_info.input_size.zw` = aux\[0..2\], `pass_info.output_size.z` = aux\[2\]; `output_size.w` is 1 on the final
@@ -289,7 +290,7 @@ impl Plan {
                             link_end: false,
                             size: output,
                             input: prev,
-                            aux_view: None,
+                            aux_view: Some(TexRef::Pool(slot)),
                             output: TexRef::Pool(resolved),
                             aux: [0.0; 4],
                         });
@@ -312,7 +313,7 @@ impl Plan {
                             link_end: true,
                             size,
                             input: prev,
-                            aux_view: None,
+                            aux_view: Some(TexRef::Pool(slot)),
                             output: out,
                             aux: [0.0; 4],
                         });
@@ -395,6 +396,26 @@ pub(crate) fn clamp_history(old: [f32; 3], low: [f32; 3], high: [f32; 3]) -> [f3
 // ── The renderer's post pass ────────────────────────────────────────────────────────────────────
 
 impl Renderer {
+    /// Decide before projecting the scene: jitter and deferring the scene canvas are valid only when the
+    /// whole temporal link can run. A disabled velocity or resolve stage disables its partner as well.
+    pub(crate) fn preflight_taa(&mut self, world: &World, scene_size: (u32, u32)) -> Option<(u32, u32)> {
+        let rs = &world.render;
+        if !rs.postfx.taa
+            || rs.debug_view != spark_core::render::DebugView::Off
+            || !self.pass_enabled("fx:taa:velocity")
+            || !self.pass_enabled("fx:taa:resolve")
+        {
+            return None;
+        }
+        // Without sharpening, keep the complete native resolve; the final copy can stretch it. A failure
+        // to build a requested pipeline, on the other hand, takes out the whole link before the scene.
+        let output = (self.width, self.height);
+        let upscale = self.pass_enabled("fx:taa:sharpen") && rs.height.is_none() && (0.5..1.0).contains(&rs.scale) && scene_size != output;
+        let taa = ShaderRef::Fx(PostFxKind::Taa);
+        let size = if upscale { output } else { scene_size };
+        (self.ensure_shader_pipeline(taa, (self.scene_format, 0, 1)) && self.effect_ready(taa, upscale)).then_some(size)
+    }
+
     /// Post chain: the game's passes in order, ending at the output (a plain upscale is added when
     /// needed), then the 2D "ui" layer. Returns the number of game passes run.
     pub(crate) fn draw_post(
@@ -406,20 +427,10 @@ impl Renderer {
     ) -> u32 {
         let output = (self.width, self.height);
         let Some(scene_size) = self.scene_target.as_ref().map(|t| t.size) else { return 0 };
-        // Temporal upscaling: TAA is on and `graphics.render_scale` (the same knob as `graphics.scale`) renders the
-        // 3D image between half and full output size. `graphics.height` keeps its own pixel-art path; values below
-        // 0.5 are pixel art too and are stretched by the plain final copy.
-        let taa_on = world.render.postfx.taa && self.pass_enabled(fx_prefix(PostFxKind::Taa));
-        // A debug toggle that drops the sharpen stage would leave the link's output unwritten, so it falls back to
-        // plain TAA at the scene size and the final copy stretches the picture.
-        let upscale = taa_on
-            && self.pass_enabled("fx:taa:sharpen")
-            && world.render.height.is_none()
-            && (0.5..1.0).contains(&world.render.scale)
-            && scene_size != output;
         // Every effect after TAA runs on the full-resolution reconstructed image when upscaling; only the TAA link
         // itself reads and writes the low-resolution scene through its own stages.
-        let effect_size = if upscale { output } else { scene_size };
+        let effect_size = self.taa_output_size.unwrap_or(scene_size);
+        let upscale = effect_size != scene_size;
         let mut chain: Vec<(ShaderRef, (u32, u32))> = Vec::new();
 
         // Built-in post effects (run before user passes). The list comes from the settings, so an effect a debug
@@ -428,6 +439,9 @@ impl Renderer {
         // and the screen.
         let debug_view = world.render.debug_view != spark_core::render::DebugView::Off;
         let mut passes = if debug_view { Vec::new() } else { world.render.postfx.passes() };
+        if world.render.postfx.taa && self.taa_output_size.is_none() {
+            passes.retain(|(kind, _)| *kind != PostFxKind::Taa);
+        }
         let dither = world.render.postfx.dither && !debug_view;
         let taa = ShaderRef::Fx(PostFxKind::Taa);
         for (kind, _) in passes.iter() {
@@ -457,13 +471,14 @@ impl Renderer {
         let mut keep = Vec::with_capacity(chain.len());
         for (i, (r, _)) in chain.iter().enumerate() {
             let f = if i + 1 == chain.len() { format } else { self.scene_format };
-            keep.push(self.ensure_shader_pipeline(*r, (f, 0, 1)));
+            // TAA is always intermediate and was preflighted before choosing the projection.
+            keep.push(*r == taa || self.ensure_shader_pipeline(*r, (f, 0, 1)));
         }
         let chain: Vec<_> = chain.into_iter().zip(keep).filter(|(_, ok)| *ok).map(|(c, _)| c).collect();
         // The multi-stage effects use named entry points of their module. They are preflighted here,
         // so a module that cannot build one loses the whole effect instead of half of it reading a
         // stale pool image (the failure is logged by `ensure_named_pipeline`).
-        let mut chain: Vec<_> = chain.into_iter().filter(|e| self.effect_ready(e.0, upscale)).collect();
+        let mut chain: Vec<_> = chain.into_iter().filter(|e| e.0 == taa || self.effect_ready(e.0, upscale)).collect();
         if chain
             .last()
             .is_none_or(|l| l.1 != output || l.0 == taa || !self.shader(l.0).pipelines.get(&(format, 0, 1)).is_some_and(|p| p.is_some()))
@@ -475,14 +490,12 @@ impl Renderer {
         // Pool targets are created in ascending slot order; the velocity image (slot
         // `plan.velocity`) is one of them and must exist before `prepare_taa` binds it.
         for (slot, size) in &plan.targets {
-            self.ensure_post_target(*slot, *size);
+            let target_format = if plan.velocity == Some(*slot) { self.velocity_format() } else { self.scene_format };
+            self.ensure_post_target(*slot, *size, target_format);
         }
+        debug_assert_eq!(plan.velocity.is_some(), self.taa_output_size.is_some());
         if let Some(velocity) = plan.velocity {
-            // The history of an upscaled frame is at the output size: the resolve reconstructs into it.
-            let history_size = if upscale { output } else { scene_size };
-            self.prepare_taa(&mut passes, history_size, world.time.frame, velocity);
-        } else {
-            self.taa = None;
+            self.prepare_taa(&mut passes, effect_size, scene_size, world.time.frame, velocity);
         }
         self.tune_postfx_for_profile(&mut passes);
         self.update_postfx_params(&passes);
@@ -497,15 +510,6 @@ impl Renderer {
             log::error!("pass graph: {e}");
         }
 
-        // With TAA the 2D "scene" layer goes after the temporal pass; if that pass did not make it into the chain (its
-        // pipeline failed), it goes into the scene image as without TAA.
-        let taa_runs = plan.velocity.is_some();
-        if world.render.postfx.taa
-            && !taa_runs
-            && let Some(scene) = self.scene_target.as_ref().map(|t| t.color_view.clone())
-        {
-            self.draw_scene_layer_into(encoder, world, &scene);
-        }
         let game_passes = chain.iter().filter(|c| c.0 != ShaderRef::Copy).count() as u32;
 
         let sampler = match world.render.upscale {
@@ -527,7 +531,7 @@ impl Renderer {
                     TexRef::Scene | TexRef::Output => scene_size,
                     TexRef::Chain(s) | TexRef::Pool(s) => self.post_targets[s].size,
                 };
-                let info = PassUniform {
+                let mut info = PassUniform {
                     input_size: [in_size.0 as f32, in_size.1 as f32, st.aux[0], st.aux[1]],
                     // w = 1 marks the stage that first writes the window / screenshot: the template dithers only there.
                     // A stage that reads the output back (an inserted copy) must not dither the image a second time.
@@ -538,9 +542,20 @@ impl Renderer {
                         if dither && st.output == TexRef::Output && st.input != TexRef::Output { 1.0 } else { st.aux[3] },
                     ],
                 };
+                if st.shader == taa {
+                    // The non-HDR path stores velocity as data, never in the sRGB scene format.
+                    info.input_size[2] = flag(self.velocity_format() == DATA_FORMAT);
+                    info.input_size[3] = flag(self.scene_target.as_ref().is_some_and(|t| t.samples > 1));
+                }
                 self.queue.write_buffer(&self.pass_buffers[i], 0, bytemuck::bytes_of(&info));
                 let input = self.post_image(st.input, &scene_view);
                 let stage_sampler = if st.entry == StageEntry::Spark { &sampler } else { &self.texture_samplers[3] };
+                // The velocity stage reads the current scene depth. Only the resolve reuses this binding to test
+                // the predicted previous depth against what the previous camera actually saw.
+                let depth = match (&self.taa, st.shader, st.entry) {
+                    (Some(h), ShaderRef::Fx(PostFxKind::Taa), StageEntry::Spark) => &h.previous.depth_view,
+                    _ => &depth_view,
+                };
                 let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("spark post"),
                     layout: &self.post_layout,
@@ -548,14 +563,14 @@ impl Renderer {
                         wgpu::BindGroupEntry { binding: 0, resource: self.frame_buffer.as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(input) },
                         wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(stage_sampler) },
-                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&depth_view) },
+                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(depth) },
                         wgpu::BindGroupEntry { binding: 4, resource: self.pass_buffers[i].as_entire_binding() },
                     ],
                 });
                 // A composite stage reads the effect's own image from its input (group 0) and the image
                 // so far from `texture1` (group 1); every other stage uses the effect's own resources.
                 let composite = match (st.aux_view, st.shader) {
-                    (Some(aux), ShaderRef::Fx(kind)) => {
+                    (Some(aux), ShaderRef::Fx(kind)) if kind != PostFxKind::Taa => {
                         let aux = self.post_image(aux, &scene_view);
                         Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                             label: Some("spark post composite"),
@@ -585,7 +600,12 @@ impl Renderer {
                     (None, ShaderRef::Fx(kind)) => &self.built_in_post[kind as usize].resources,
                     (None, r) => &self.shader(r).resources,
                 };
-                let key = (if st.output == TexRef::Output { format } else { self.scene_format }, st.entry.variant(), 1);
+                let target_format = match st.output {
+                    TexRef::Output => format,
+                    _ if st.entry == StageEntry::Velocity => self.velocity_format(),
+                    _ => self.scene_format,
+                };
+                let key = (target_format, st.entry.variant(), 1);
                 let pipeline = match st.shader {
                     ShaderRef::Fx(kind) if st.entry != StageEntry::Spark => {
                         // effect_ready() preflighted every named pipeline; a missing one skips the stage instead of
@@ -629,6 +649,12 @@ impl Renderer {
                 pass.set_bind_group(0, &bind_group, &[]);
                 pass.set_bind_group(1, resources, &[]);
                 pass.draw(0..3, 0..1);
+                if st.entry == StageEntry::Velocity
+                    && let Some(h) = &self.taa
+                    && let Some(motion) = self.try_pipeline(taa, (target_format, VARIANT_MOTION, 1))
+                {
+                    h.motion.draw(self, &mut pass, world.time.frame, motion);
+                }
                 if st.output == TexRef::Output {
                     // 2D "ui" layer: crisp, at full output resolution.
                     self.draw_canvas_batches(&mut pass, format, &world.canvas.layer_data(Layer::Ui).batches, self.canvas_ui_base);
@@ -641,13 +667,12 @@ impl Renderer {
                     && st.entry == StageEntry::Spark
                     && st.output != TexRef::Output
                     && let Some(slot) = st.output.slot()
+                    && let (Some(h), Some(scene)) = (&mut self.taa, &self.scene_target)
                 {
-                    let taa_target = self.post_targets[slot]._texture.clone();
-                    let history = self.taa.as_ref().map(|h| h.texture.clone());
-                    if let (Some(history), Some(h)) = (history, self.taa.as_mut()) {
-                        encoder.copy_texture_to_texture(taa_target.as_image_copy(), history.as_image_copy(), extent(h.size));
-                        h.frame = Some(world.time.frame);
-                    }
+                    let color = &self.post_targets[slot]._texture;
+                    encoder.copy_texture_to_texture(color.as_image_copy(), h.current.color.as_image_copy(), extent(h.size));
+                    encoder.copy_texture_to_texture(scene._depth.as_image_copy(), h.current.depth.as_image_copy(), extent(h.scene_size));
+                    h.frame = Some(world.time.frame);
                 }
                 // The history holds the 3D image only; the 2D layer is drawn over the link's output for the passes
                 // that follow. With upscaling that is the sharpened image, so 2D art is never sharpened.
@@ -681,11 +706,15 @@ impl Renderer {
         }
     }
 
-    /// Makes `post_targets[slot]` hold an image of `size`, reusing it when the size is unchanged.
-    fn ensure_post_target(&mut self, slot: usize, size: (u32, u32)) {
+    fn velocity_format(&self) -> wgpu::TextureFormat {
+        if self.scene_format == HDR_FORMAT { HDR_FORMAT } else { DATA_FORMAT }
+    }
+
+    /// Slots move when effects change, so both size and format must match to reuse a target.
+    fn ensure_post_target(&mut self, slot: usize, size: (u32, u32), format: wgpu::TextureFormat) {
         let max = self.device.limits().max_texture_dimension_2d;
         let size = (size.0.clamp(1, max), size.1.clamp(1, max));
-        if self.post_targets.get(slot).is_some_and(|t| t.size == size) {
+        if self.post_targets.get(slot).is_some_and(|t| t.size == size && t._texture.format() == format) {
             return;
         }
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -694,7 +723,7 @@ impl Renderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: self.scene_format,
+            format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
@@ -719,8 +748,9 @@ impl Renderer {
                 self.ensure_named_pipeline(PostFxKind::Ssao, (face, StageEntry::SsaoAo.variant(), 1), StageEntry::SsaoAo.name())
             }
             ShaderRef::Fx(PostFxKind::Taa) => {
-                let velocity =
-                    self.ensure_named_pipeline(PostFxKind::Taa, (face, StageEntry::Velocity.variant(), 1), StageEntry::Velocity.name());
+                let format = self.velocity_format();
+                let velocity = self.ensure_named_pipeline(PostFxKind::Taa, (format, VARIANT_VELOCITY, 1), StageEntry::Velocity.name())
+                    && self.ensure_named_pipeline(PostFxKind::Taa, (format, VARIANT_MOTION, 1), "motion_fs");
                 // The sharpen entry exists only on the temporal-upscale path: a device that cannot build it loses TAA
                 // (and with it the reconstruction, falling back to a plain stretched copy), never half of the link.
                 velocity
@@ -746,14 +776,16 @@ impl Renderer {
             return false;
         };
         let scope = crate::gpu_util::validation_scope(&self.device);
+        let geometry = key.1 == VARIANT_MOTION;
+        let layouts = crate::motion::layouts();
         let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(entry),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some("spark_vs"),
+                entry_point: Some(if geometry { "motion_vs" } else { "spark_vs" }),
                 compilation_options: Default::default(),
-                buffers: &[],
+                buffers: if geometry { &layouts } else { &[] },
             },
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
@@ -801,13 +833,34 @@ impl Renderer {
     }
 }
 
+impl TaaImage {
+    fn new(renderer: &Renderer, size: (u32, u32), scene_size: (u32, u32)) -> Self {
+        let make = |label, size, format| {
+            renderer.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: extent(size),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let color = make("spark taa history", size, renderer.scene_format);
+        let depth = make("spark taa depth", scene_size, DEPTH_FORMAT);
+        Self { color_view: color.create_view(&Default::default()), depth_view: depth.create_view(&Default::default()), color, depth }
+    }
+}
+
 impl Renderer {
-    /// The history image of temporal antialiasing: made, replaced and dropped as needed. A history that is not of the last
-    /// frame (the first one, a pause of the effect) is not used. Its bind group names the velocity buffer of this frame.
+    /// Rotate all three histories together (color, depth and objects), just once per simulation frame. F12 redraws
+    /// the chain before submission; stills can redraw after submission. Both must sample the same previous image.
     fn prepare_taa(
         &mut self,
         passes: &mut [(PostFxKind, spark_core::render::PostFxParams)],
         size: (u32, u32),
+        scene_size: (u32, u32),
         frame: u64,
         velocity_slot: usize,
     ) {
@@ -816,41 +869,35 @@ impl Renderer {
             self.taa = None;
             return;
         };
-        if self.taa.as_ref().is_none_or(|h| h.size != size) {
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("spark taa history"),
-                size: extent(size),
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.scene_format,
-                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&Default::default());
-            let resources = self.taa_bind_group(&view, velocity_slot);
-            self.taa = Some(TaaHistory { size, texture, resources, frame: None, decided: None });
-        } else if let Some(texture) = self.taa.as_ref().map(|h| h.texture.clone()) {
-            // The velocity slot comes from this frame's plan; rebuilding the bind group keeps it
-            // correct when the pass list changes.
-            let view = texture.create_view(&Default::default());
-            let resources = self.taa_bind_group(&view, velocity_slot);
-            if let Some(h) = &mut self.taa {
-                h.resources = resources;
+        let mut h = match self.taa.take().filter(|h| h.size == size && h.scene_size == scene_size) {
+            Some(mut h) => {
+                if h.frame != Some(frame) {
+                    h.usable = h.frame.and_then(|f| f.checked_add(1)) == Some(frame);
+                    std::mem::swap(&mut h.current, &mut h.previous);
+                }
+                // This frame's post plan may have moved the velocity slot.
+                h.resources = self.taa_bind_group(&h.previous.color_view, velocity_slot);
+                h
             }
-        }
-        let Some(h) = self.taa.as_mut() else { return };
-        let usable = match h.decided {
-            Some((f, usable)) if f == frame => usable,
-            _ => {
-                let usable = h.frame.is_some_and(|l| l == frame || l + 1 == frame);
-                h.decided = Some((frame, usable));
-                usable
+            None => {
+                let previous = TaaImage::new(self, size, scene_size);
+                TaaHistory {
+                    size,
+                    scene_size,
+                    resources: self.taa_bind_group(&previous.color_view, velocity_slot),
+                    previous,
+                    current: TaaImage::new(self, size, scene_size),
+                    motion: Default::default(),
+                    frame: None,
+                    usable: false,
+                }
             }
         };
-        if !usable {
+        h.motion.prepare(self, frame, h.frame != Some(frame), h.usable);
+        if !h.usable {
             *params = vec![("blend", vec![1.0])];
         }
+        self.taa = Some(h);
     }
 
     /// Bind group of the temporal pass: params, history (`texture1`) and the velocity buffer
@@ -876,7 +923,8 @@ impl Renderer {
     pub(crate) fn forget_history(&mut self) {
         if let Some(h) = &mut self.taa {
             h.frame = None;
-            h.decided = None;
+            h.usable = false;
+            h.motion = Default::default();
         }
         self.camera_history = None;
     }

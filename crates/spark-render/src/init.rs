@@ -370,7 +370,8 @@ impl Renderer {
         // Per-object instance records, indexed by `first_instance` in a storage buffer (packed at their own size).
         // The initial buffer starts at 64 KiB, but never larger than one whole-buffer binding can address (the bind
         // group below binds the entire buffer) and never smaller than one record.
-        let binding_records = crate::resources::instance_capacity(granted_limits.max_storage_buffer_binding_size) as usize;
+        let instance_binding_limit = storage_limit(&granted_limits);
+        let binding_records = crate::resources::instance_capacity(instance_binding_limit) as usize;
         let object_capacity = (64 * 1024).min(binding_records * size_of::<ObjectUniform>()).max(size_of::<ObjectUniform>());
         let (object_buffer, object_visible_buffer, object_bind_group) = object_buffer(&device, &object_layout, object_capacity);
         let gpu_cull = crate::gpu_cull::GpuCull::new(&device, gpu_profile);
@@ -685,6 +686,7 @@ impl Renderer {
             object_visible_buffer,
             object_bind_group,
             object_capacity,
+            instance_binding_limit,
             frame_layout,
             adapter_formats,
             shadow_sampler,
@@ -738,6 +740,7 @@ impl Renderer {
             shaders: Vec::new(),
             post_targets: Vec::new(),
             pass_buffers: Vec::new(),
+            taa_output_size: None,
             taa: None,
             canvas_buffer,
             canvas_occluders,
@@ -784,7 +787,7 @@ impl Renderer {
             camera_history: None,
             prev_view_proj: Mat4::IDENTITY,
             history_view_proj: Mat4::IDENTITY,
-            seen_level: u64::MAX,
+            seen_level: (0, 0),
             last_camera: None,
             last_stats: FrameStats::default(),
             graph: crate::pass_graph::FrameGraph::new(),
@@ -927,6 +930,10 @@ pub(crate) fn storage_requirement() -> u64 {
     LIGHTS_BUFFER_SIZE.max(crate::clusters::CLUSTER_BUFFER_SIZE).max(size_of::<ObjectUniform>() as u64)
 }
 
+fn storage_limit(limits: &wgpu::Limits) -> u64 {
+    limits.max_storage_buffer_binding_size.min(limits.max_buffer_size)
+}
+
 /// The storage-buffer requirement of the 3D pass, exactly: three storage buffers per shader stage (the instance
 /// records of every drawn object in group 1, this frame's lights in group 0 binding 6 and the cluster grid in group 0
 /// binding 10) and a binding size of at least the largest of them, the cluster block.
@@ -936,7 +943,7 @@ pub(crate) fn storage_requirement() -> u64 {
 /// constructor or failing pipeline validation on the first frame.
 pub(crate) fn check_storage(limits: &wgpu::Limits) -> Result<(), String> {
     let buffers = limits.max_storage_buffers_per_shader_stage;
-    let binding = limits.max_storage_buffer_binding_size;
+    let binding = storage_limit(limits);
     let required = storage_requirement();
     if buffers < STORAGE_BUFFERS || binding < required {
         return Err(format!(
@@ -1045,6 +1052,9 @@ mod backend_tests {
         assert_eq!(SAMPLED_TEXTURES, 19, "13 frame + 4 material + 2 custom-shader textures");
         let storage_ok =
             wgpu::Limits { max_storage_buffers_per_shader_stage: 3, max_storage_buffer_binding_size: required, ..webgl2.clone() };
+        let too_small =
+            wgpu::Limits { max_sampled_textures_per_shader_stage: SAMPLED_TEXTURES, max_buffer_size: required - 1, ..storage_ok.clone() };
+        assert!(check_storage(&too_small).is_err(), "a binding cannot exceed the largest allocatable buffer");
         for (textures, ok) in [(16, false), (SAMPLED_TEXTURES - 1, false), (SAMPLED_TEXTURES, true)] {
             let limits = wgpu::Limits { max_sampled_textures_per_shader_stage: textures, ..storage_ok.clone() };
             let checked = check_storage(&limits);

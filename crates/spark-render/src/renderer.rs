@@ -42,6 +42,8 @@ pub struct Renderer {
     pub(crate) object_bind_group: wgpu::BindGroup,
     /// Object buffer size in bytes.
     pub(crate) object_capacity: usize,
+    /// One object allocation and its whole-buffer storage binding must both fit the device.
+    pub(crate) instance_binding_limit: u64,
     pub(crate) frame_layout: wgpu::BindGroupLayout,
     pub(crate) adapter_formats: HashMap<wgpu::TextureFormat, wgpu::TextureFormatFeatureFlags>,
     pub(crate) shadow_sampler: wgpu::Sampler,
@@ -116,6 +118,8 @@ pub struct Renderer {
     pub(crate) shaders: Vec<GpuShader>,
     pub(crate) post_targets: Vec<PostTarget>,
     pub(crate) pass_buffers: Vec<wgpu::Buffer>,
+    /// Result of this scene's TAA preflight. Both post encodes (display and F12) use the same decision.
+    pub(crate) taa_output_size: Option<(u32, u32)>,
     pub(crate) taa: Option<TaaHistory>,
     /// Draws the mip chains of uploaded textures (see `mips.rs`).
     pub(crate) mip_gen: crate::mips::MipGen,
@@ -187,8 +191,8 @@ pub struct Renderer {
     pub(crate) prev_view_proj: Mat4,
     /// The view-projection the previous frame's image and depth were rendered with (jitter included).
     pub(crate) history_view_proj: Mat4,
-    /// `World::level().generation` the shadow slots and the temporal history belong to.
-    pub(crate) seen_level: u64,
+    /// Collection epoch and level generation the shadow slots, probes and temporal history belong to.
+    pub(crate) seen_level: (u64, u64),
     /// Position and direction of the camera last drawn (camera cuts).
     pub(crate) last_camera: Option<(spark_core::Vec3, spark_core::Vec3)>,
     /// Numbers about the last frame drawn by [`Renderer::render`] (shown by the debug overlay).
@@ -352,7 +356,7 @@ impl Renderer {
         }
         self.ensure_canvas_pipeline(format);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark view") });
-        let mut stats = self.draw_scene(&mut encoder, world)?;
+        let mut stats = self.draw_scene(&mut encoder, world, false)?;
         stats.post_passes = self.draw_post(&mut encoder, view, format, world);
         self.resolve_pass_timings(&mut encoder);
         self.finish_pass_stats(&mut stats);
@@ -381,6 +385,9 @@ impl Renderer {
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
+        }
+        if self.size() != (width, height) {
+            self.forget_history();
         }
         self.width = width;
         self.height = height;
@@ -520,7 +527,7 @@ impl Renderer {
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(view_format), ..Default::default() });
         self.ensure_canvas_pipeline(view_format);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark frame") });
-        let mut stats = self.draw_scene(&mut encoder, world)?;
+        let mut stats = self.draw_scene(&mut encoder, world, false)?;
         stats.post_passes = self.draw_post(&mut encoder, &view, view_format, world);
         self.resolve_pass_timings(&mut encoder);
         self.finish_pass_stats(&mut stats);

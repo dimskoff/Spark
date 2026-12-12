@@ -24,7 +24,10 @@
 //!              "gpu_visible", "lights_dropped",
 //!              "cluster_overflow", "clusters", "triangles", "canvas_draw_calls", "canvas_quads", "update_ms",
 //!              "record_ms", "gpu_ms", "frame_ms", "all_frame_ms", "all_update_ms", "total_frames",
-//!              "frames_over_60hz_budget", "gpu", "resources": {...}, "stream": {...}},
+//!              "warmup_frames", "frames_over_60hz_budget", "steady_frames_over_60hz_budget", "gpu",
+//!              "probe_refresh": {"submitted", "completed", "stale", "failed", "blocking_completed", "pending",
+//!                                "samples", "sample_limit", "truncated", "latency_ms", "latency_frames"},
+//!              "resources": {...}, "stream": {...}},
 //!   "scene":  {... what `spark inspect --json` prints under "scene" ...},
 //!   "render": {"draw_calls", "culled", "occluded", "instances", "lights_dropped", "cluster_overflow", "clusters",
 //!              "cluster_lights", "cluster_max", "triangles", "canvas_draw_calls", "canvas_quads", "post_passes",
@@ -228,7 +231,7 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
         // Every frame is drawn and timed, like `spark bench`: the counters and the frame times describe the same run.
         let (record, gpu) =
             renderer.draw_timed(&world).map_err(|e| format!("the renderer failed after {} frames: {e}", world.time.frame))?;
-        bench.add(update, record, gpu);
+        bench.add_rendered(update, record, gpu, renderer.last_stats().probe_refresh);
         if game.error().is_some() || world.quit_requested() {
             break;
         }
@@ -849,6 +852,45 @@ mod tests {
         assert!(!text.contains('\n'), "{text}");
         assert!(serde_json::from_str::<Value>(&text).is_ok(), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn report_captures_a_probe_loaded_from_a_scene_without_a_script_handle() {
+        let _gpu = gpu_guard();
+        let dir = game(&[
+            ("game.toml", "title = \"Gallery\"\nspark = \"1.0\"\n"),
+            (
+                "main.luau",
+                r#"function start()
+                scene.load("gallery.scene", { replace = true })
+                spawn(Mesh.cube(1), Material.pbr("white", 1, 0.05))
+            end"#,
+            ),
+            (
+                "gallery.scene",
+                r#"[scene]
+format_version = 2
+[[node]]
+id = "gallery_probe"
+name = "Gallery Probe"
+[node.transform]
+position = [0, 3, 2]
+[node.reflection_probe]
+size = [12, 7, 12]
+blend = 1.0
+update = "Once"
+resolution = 32
+"#,
+            ),
+        ]);
+        let opts = Opts { frames: 1, size: "64x64".into(), ..Opts::default() };
+        let report = collect_or_skip(&dir, &opts);
+        let _ = std::fs::remove_dir_all(&dir);
+        let Some(report) = report else { return };
+        assert!(report.ok(), "{}", report.to_json());
+        let refresh = &report.json["bench"]["probe_refresh"];
+        assert_eq!(refresh["submitted"], 1, "{refresh}");
+        assert_eq!(refresh["failed"], 0, "{refresh}");
     }
 
     /// A game that fails in `start()` is a result: exit code 1 and the coded error `spark check` reports.

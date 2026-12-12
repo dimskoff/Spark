@@ -48,9 +48,18 @@ fn taa_shift(frame: u64, size: (u32, u32)) -> Mat4 {
 impl Renderer {
     /// Draws the scene. `Err` when the frame cannot be drawn safely (see `check_instance_budget`), instead of
     /// recording an invalid draw.
-    pub(crate) fn draw_scene(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World) -> Result<FrameStats, String> {
-        self.sync_assets(&world.assets);
-        self.skin_models(encoder, world);
+    pub(crate) fn draw_scene(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        world: &World,
+        wait_for_probes: bool,
+    ) -> Result<FrameStats, String> {
+        let level = crate::probes::level_key(world);
+        self.probes.begin_frame();
+        if self.seen_level.0 != 0 && self.seen_level.0 != level.0 {
+            self.forget_world_assets();
+        }
+        self.sync_assets(&world.assets, world.time.frame);
         self.sync_shaders(&world.assets);
         let rs = &world.render;
         // Automatic exposure: poll last frame's meter and adapt before this frame's numbers are written. The result
@@ -59,6 +68,11 @@ impl Renderer {
         let samples = self.supported_samples(rs.msaa.max(1));
         self.ensure_scene_target(rs.internal_size(self.width, self.height), samples);
         let Some(internal) = self.scene_target.as_ref().map(|t| t.size) else { return Err("scene target not initialized".into()) };
+        self.taa_output_size = self.preflight_taa(world, internal);
+        let taa = self.taa_output_size.is_some();
+        if !taa {
+            self.taa = None;
+        }
         self.ssr.sync(&self.device, rs.ssr > 0.0 || rs.ssgi > 0.0 || rs.contact_shadows > 0.0, internal, self.scene_format);
         // Culling phase 2: the previous frame's depth, reduced and read back, becomes the pyramid `occluded` tests
         // against below. A failed readback only costs this frame's occlusion, never the frame.
@@ -74,7 +88,6 @@ impl Renderer {
         let (view, plain_proj) = (cam.view(), cam.render_projection(aspect));
         // A new level or a restart: shadow cubes and the temporal history show the old one. A camera cut: the history.
         let forward = view.inverse().transform_vector3(Vec3::NEG_Z).normalize_or_zero();
-        let level = world.level().generation;
         let cut = self.last_camera.is_some_and(|(p, f)| p.distance(cam.position) > CAMERA_CUT_DISTANCE || f.dot(forward) < CAMERA_CUT_COS);
         if level != self.seen_level {
             self.seen_level = level;
@@ -84,6 +97,7 @@ impl Renderer {
             self.forget_occlusion();
             self.ssr.forget();
             self.ssgi.forget();
+            self.probes.level_changed();
         } else if cut {
             self.forget_history();
             self.forget_occlusion();
@@ -91,8 +105,17 @@ impl Renderer {
             self.ssgi.forget();
         }
         self.last_camera = Some((cam.position, forward));
+        // World matrices + visibility of every object in one O(n) pass (interpolated bodies).
+        let mut mats = std::mem::take(&mut self.world_matrices);
+        let mut vis = std::mem::take(&mut self.world_visible);
+        scene.compute_world_transforms(world.time.alpha(), &mut mats, &mut vis);
+        self.probes.prepare(world, &mats, &vis);
+        self.probes.advance(&self.device, &self.queue, world, wait_for_probes);
+        let due_probes = self.probes.due(world);
+        let capturing = !due_probes.is_empty();
+        self.skin_models(encoder, world, capturing);
         // Temporal antialiasing: a sub-pixel shift that changes every frame (Halton points).
-        let shift = if rs.postfx.taa { taa_shift(world.time.frame, internal) } else { Mat4::IDENTITY };
+        let shift = if taa { taa_shift(world.time.frame, internal) } else { Mat4::IDENTITY };
         let proj = shift * plain_proj;
         let view_proj = proj * view;
         let planes = frustum_planes(&view_proj);
@@ -103,10 +126,6 @@ impl Renderer {
             None => ([0.0; 4], [0.0; 4]),
         };
 
-        // World matrices + visibility of every object in one O(n) pass (interpolated bodies).
-        let mut mats = std::mem::take(&mut self.world_matrices);
-        let mut vis = std::mem::take(&mut self.world_visible);
-        scene.compute_world_transforms(world.time.alpha(), &mut mats, &mut vis);
         // Glass needs the opaque image of this frame copied before any blended pixel is drawn: keep the copy (and its
         // mip chain) only while a transmissive object is visible, so a game without glass pays nothing.
         let transmission_on =
@@ -152,7 +171,6 @@ impl Renderer {
             None => self.gi_probes.off(),
         }
         self.decals.sync(&self.queue, world);
-        self.probes.sync(&self.queue, world);
         // Shadow cubes of point / spot lights (light.shadows = true), the closest `light_shadows` of them.
         let light_max = (rs.light_shadows as usize).min(MAX_SHADOWED);
         let light_size = rs.light_shadow_size.clamp(64, self.device.limits().max_texture_dimension_2d.min(2048));
@@ -273,20 +291,21 @@ impl Renderer {
 
         let t = &world.time;
         let (probes, probes_info) = self.gi_probes.frame_params();
-        // Only a new frame moves the history (a screenshot of the same frame keeps it).
+        // Only a new frame moves the read side of history. An editor redraw of the same frame stores its latest
+        // camera for the next one, just as the temporal color, depth and object transforms do.
+        let plain = plain_proj * view;
         if self.camera_history.is_none_or(|(f, _, _)| f != t.frame) {
-            let plain = plain_proj * view;
             self.prev_view_proj = self.camera_history.map_or(plain, |(_, vp, _)| vp);
             // The image and depth copied for SSR / SSGI / contact shadows were drawn with the frame's own jitter.
             self.history_view_proj = self.camera_history.map_or(view_proj, |(_, _, vp)| vp);
-            self.camera_history = Some((t.frame, plain, view_proj));
         }
+        self.camera_history = Some((t.frame, plain, view_proj));
         // The history image and depth were drawn with last frame's jitter, `prev_view_proj` carries this frame's: the
         // two matrices differ by a clip-space translation only, so that translation is all the shaders need to
         // reproject into the history exactly. (Two full history matrices would not fit the frame block's budget.)
         let prev_uniform = shift * self.prev_view_proj;
         let history_shift = (self.history_view_proj * prev_uniform.inverse()).w_axis.truncate();
-        let frame = FrameUniform {
+        let mut frame = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
             view: view.to_cols_array_2d(),
             proj: proj.to_cols_array_2d(),
@@ -300,7 +319,7 @@ impl Renderer {
             ambient: scene.ambient.to_linear(),
             fog_color,
             fog,
-            light_count: [light_count as u32, self.decals.count, self.probes.count, 0],
+            light_count: [light_count as u32, self.decals.count, 0, 0],
             shadow_view_proj: cascades[0].0.to_cols_array_2d(),
             shadow: [flag(shadows), 1.0 / shadow_size as f32, texel_world * 1.5, rs.shadow_distance],
             // With the shift of this frame: the difference to `view_proj` is the motion alone.
@@ -433,7 +452,7 @@ impl Renderer {
             // The CPU drops a rejected object only on the fallback path. With GPU culling every drawable object
             // keeps a record, so the pass can reject it from the same bounds and pyramid the CPU just used.
             let visible = in_view && !hidden;
-            if !gpu && !visible && caster == 0 && !light_caster {
+            if !gpu && !visible && caster == 0 && !light_caster && (!capturing || transparent) {
                 continue;
             }
             let in_view = visible;
@@ -518,7 +537,7 @@ impl Renderer {
 
         // Pipelines for every (shader, variant) in use; broken shaders fall back to the default.
         let mut usable: HashMap<(ShaderRef, u8), bool> = HashMap::new();
-        for c in cands.iter_mut().filter(|c| c.in_view || gpu) {
+        for c in cands.iter_mut().filter(|c| c.in_view || gpu || capturing) {
             let key = (c.shader, c.variant);
             let ok = match usable.get(&key) {
                 Some(&ok) => ok,
@@ -557,6 +576,16 @@ impl Renderer {
                 (ta, tb) => ta.cmp(&tb),
             }
         });
+        // A probe sees all six directions. The GPU path already has every object in the identity list before the
+        // cull dispatch. On the CPU path append only the missing opaque records, kept out of the main camera draws.
+        let color_count = order.len();
+        if capturing && !gpu {
+            order.extend((0..cands.len() as u32).filter(|&i| {
+                let c = &cands[i as usize];
+                !c.in_view && !transparent(c)
+            }));
+            order[color_count..].sort_by_key(|&i| cands[i as usize].batch);
+        }
         let scene_count = order.len();
         // What the color pass drew: visible objects minus the ones phase 2 proved hidden. In GPU mode the color order
         // also holds the rejected records, so the count comes from the candidates, not from the order's length.
@@ -588,10 +617,13 @@ impl Renderer {
         // binding, so the whole frame must fit that binding: refuse it here, before any record is written, instead of
         // binding more bytes than the device allows and drawing nothing reliable.
         let frame_records = order.len();
-        let binding = self.device.limits().max_storage_buffer_binding_size;
+        let binding = self.instance_binding_limit;
         let instance_limit = instance_buffer_limit(binding);
         if let Err(err) = check_instance_budget(frame_records as u32, binding) {
-            // Hand the frame's scratch buffers back: the error ends the frame before any pass was recorded.
+            // The caller discards the encoder, including any skinning writes. Never reuse an unsubmitted
+            // pose or the rejected frame's camera and motion buffers on a retry.
+            self.skinning = None;
+            self.forget_history();
             self.candidates = cands;
             self.order = order;
             return Err(err);
@@ -639,7 +671,9 @@ impl Renderer {
                 &mut batches
             };
             // The first caster of a cascade or of a light starts a batch of its own; the depth pass needs no material.
-            let break_run = (sun_part && cascade_batches[sun_owner].1 == 0) || (light_part && light_owner.last() != Some(&owner));
+            let break_run = slot == color_count
+                || (sun_part && cascade_batches[sun_owner].1 == 0)
+                || (light_part && light_owner.last() != Some(&owner));
             let key = if shadow_part { BatchKey::shadow(c.mesh, c.skin) } else { c.key() };
             let faces = if light_part { cube_face_mask(c.center - light_render[owner].1, c.radius) } else { 0 };
             if push_instance(list, key, slot as u32, capacity, break_run) {
@@ -657,7 +691,9 @@ impl Renderer {
             }
             scratch.extend_from_slice(bytemuck::bytes_of(&c.uniform));
         }
-        stats.draw_calls = batches.len() as u32;
+        let color_batches =
+            if color_count == scene_count { batches.len() } else { batches.partition_point(|b| (b.first as usize) < color_count) };
+        stats.draw_calls = color_batches as u32;
         self.candidates = cands;
         self.order = order;
 
@@ -752,7 +788,11 @@ impl Renderer {
         // The frame's material bind groups and its probe captures are part of preparing the frame, not of drawing it:
         // both read the batches above, and the capture passes need the same bind groups the color pass will bind.
         self.ensure_batch_materials(world, rs.filter == TextureFilter::Nearest);
-        self.capture_due_probes(world, &frame);
+        self.capture_due_probes(world, &frame, due_probes, wait_for_probes);
+        stats.probe_refresh = self.probes.refresh();
+        self.batches.truncate(color_batches);
+        self.probes.sync(&self.queue, world);
+        frame.light_count[2] = self.probes.count;
         // Only now is the frame uniform final: a capture runs with its own copy of it.
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
 
@@ -769,7 +809,7 @@ impl Renderer {
                 || world.render.ssr > 0.0
                 || world.render.ssgi > 0.0
                 || world.render.contact_shadows > 0.0,
-            taa: rs.postfx.taa,
+            taa,
             occlusion: self.occlusion_enabled(),
             transmission: transmission_on,
         });
@@ -986,37 +1026,42 @@ impl Renderer {
         self.batches = batches;
     }
 
-    /// Captures every probe whose cube is stale this frame (see [`crate::probes::Probes::due`]).
-    fn capture_due_probes(&mut self, world: &World, base: &FrameUniform) {
-        let due = self.probes.due(world);
-        for (slot, id, revision, probe) in due {
-            self.capture_probe(world, base, slot, id, revision, &probe);
+    fn capture_due_probes(
+        &mut self,
+        world: &World,
+        base: &FrameUniform,
+        due: Vec<(crate::probes::ProbeKey, spark_core::reflection_probe::ReflectionProbe)>,
+        wait: bool,
+    ) {
+        for (key, probe) in due {
+            let started = spark_core::clock::Instant::now();
+            let Some(readback) = self.capture_probe(world, base, &probe) else { continue };
+            self.probes.set_pending(key, readback, started);
+            if !wait {
+                break;
+            }
+            self.probes.advance(&self.device, &self.queue, world, true);
         }
     }
 
-    /// Renders the six cube faces of one probe, reads them back, prefilters them on the CPU and uploads the result into
-    /// the probe's layers. One face is submitted at a time because each needs a different frame uniform; the readback
-    /// waits for the GPU, which is why a probe is a snapshot and not part of the per-frame path.
+    /// Submit the six faces with a separate frame uniform per submission and begin mapping their staging buffer.
     fn capture_probe(
         &mut self,
         world: &World,
         base: &FrameUniform,
-        slot: usize,
-        id: u64,
-        revision: u64,
         probe: &spark_core::reflection_probe::ReflectionProbe,
-    ) {
+    ) -> Option<crate::probes::ProbeReadback> {
         let size = probe.capture_size();
         let mip = (spark_core::reflection_probe::MAX_PROBE_RESOLUTION / size).trailing_zeros();
         let (colors, depth, texture): ([wgpu::TextureView; 6], wgpu::TextureView, wgpu::Texture) = {
             let capture = self.probes.capture();
             let Some(faces) = capture.color.get(mip as usize) else {
                 log::warn!("reflection probe at {size}px has no capture mip; skipping the capture");
-                return;
+                return None;
             };
             let Some(depth) = capture.depth.get(mip as usize).cloned() else {
                 log::warn!("reflection probe at {size}px has no capture depth; skipping the capture");
-                return;
+                return None;
             };
             (std::array::from_fn(|face| faces[face].clone()), depth, capture.texture.clone())
         };
@@ -1066,6 +1111,8 @@ impl Renderer {
             pf.light_shadow = [0.0; 4];
             pf.ibl = [pf.ibl[0], 0.0, 0.0, 0.0];
             pf.gi = [0.0; 4];
+            pf.probes = [0.0; 4];
+            pf.probes_info = [0.0; 4];
             pf.fog = [0.0; 4];
             pf.fog_height = [0.0; 4];
             self.queue.write_buffer(&self.probe_frame_buffer, 0, bytemuck::bytes_of(&pf));
@@ -1119,32 +1166,7 @@ impl Renderer {
             self.queue.submit([encoder.finish()]);
         }
 
-        let slice = staging.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        if let Err(err) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
-            log::warn!("reflection probe capture readback failed: {err}");
-            return;
-        }
-        let faces = match slice.get_mapped_range() {
-            Ok(data) => {
-                let faces = crate::probes::decode_faces(&data, size, padded, self.scene_format);
-                drop(data);
-                faces
-            }
-            Err(err) => {
-                log::warn!("reflection probe capture readback failed: {err:?}");
-                None
-            }
-        };
-        staging.unmap();
-        let Some(faces) = faces else { return };
-        let Some(source) = crate::ibl::CubeSource::from_linear(size, faces) else {
-            log::warn!("reflection probe capture of {size}x{size} faces does not fit the prefilter");
-            return;
-        };
-        let levels = crate::ibl::specular(&source, crate::probes::PROBE_SIZE, crate::probes::PROBE_MIPS);
-        crate::ibl::write_cube_array_levels(&self.queue, self.probes.cube(), slot as u32 * 6, &levels);
-        self.probes.mark_captured(slot, id, revision);
+        Some(crate::probes::ProbeReadback::new(staging, size, padded, self.scene_format))
     }
 
     /// Draws the opaque batches into a probe capture pass. Same bindings as the color pass, but no split: a probe

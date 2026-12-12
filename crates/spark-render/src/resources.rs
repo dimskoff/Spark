@@ -319,17 +319,25 @@ pub(crate) struct PostTarget {
     pub(crate) view: wgpu::TextureView,
 }
 
-/// Image of the last frames for temporal antialiasing.
+/// Color after the temporal resolve (before the 2D layer), plus the depth at the original 3D resolution.
+pub(crate) struct TaaImage {
+    pub(crate) color: wgpu::Texture,
+    pub(crate) color_view: wgpu::TextureView,
+    pub(crate) depth: wgpu::Texture,
+    pub(crate) depth_view: wgpu::TextureView,
+}
+
+/// Read and write sides stay distinct until a new frame: F12 encodes two resolves before one submission.
 pub(crate) struct TaaHistory {
     pub(crate) size: (u32, u32),
-    pub(crate) texture: wgpu::Texture,
-    /// Resources of the pass: its parameters and the history.
+    pub(crate) scene_size: (u32, u32),
+    pub(crate) previous: TaaImage,
+    pub(crate) current: TaaImage,
+    pub(crate) motion: crate::motion::Motion,
     pub(crate) resources: wgpu::BindGroup,
-    /// Frame the image is from; `None` = nothing in it yet.
+    /// The frame written to `current`. The two draws of one frame must also agree on whether to blend.
     pub(crate) frame: Option<u64>,
-    /// (frame, history usable) decided by the first `draw_post` of a frame: a capture draws the post chain twice before
-    /// one submit, and both draws must use the same parameters (the buffer write of the second wins for both).
-    pub(crate) decided: Option<(u64, bool)>,
+    pub(crate) usable: bool,
 }
 
 pub(crate) struct Capture {

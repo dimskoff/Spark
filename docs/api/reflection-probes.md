@@ -20,11 +20,14 @@ reflection_probe({ position = vec3(0, 2, 0), size = 12, blend = 0.6, update = "a
 The box is `size` (width, height, depth; one number = a cube), centred on `position`. A probe only applies to surface
 points inside its box; the reflection ray is intersected with the box, so the reflection stays anchored to the room as
 the camera moves (parallax correction). `blend` (0 to 1, default 1) mixes between the sky and the probe where several
-overlap. `update` decides when the scene is captured again: `"once"` (default) on first sight and after a field changes,
-`"always"` every frame for moving objects or lamps inside the box, and `"manual"` only after `p:update()`. `resolution`
+overlap. `update` decides when the scene is captured again. `"once"` (default) captures on first sight and after a field changes.
+`"always"` keeps refreshing as capture capacity permits, including for moving objects or lamps. `"manual"` also
+supports explicit refresh with `p:update()`. Interactive frames use available captures as they complete. `resolution`
 (16 to 128 pixels, default 128) trades detail for capture cost; it is rounded down to a power of two. Probes capture the
 opaque scene without SSR, GI, fog or other probes. At most 8 exist; adding one more drops the oldest, and `alive` turns
-false for a handle pushed out. Probes are not part of the scene file and are cleared on restart. `p.position`, `p.size`,
+false for a handle pushed out. Script-created probes are cleared on restart. A scene can also supply a
+[`[node.reflection_probe]` component](../SCENE_FORMAT.md#reflection-probes): scripts have priority within the same
+eight slots. A component does not create a Luau handle. `p.position`, `p.size`,
 `p.blend`, `p.mode` and `p.resolution` read and write the live probe; `p:remove()` drops it.
 
 ## API reference
