@@ -24,8 +24,8 @@
 //!
 //! ## What is not a defect
 //!
-//! A cached row whose file was renamed by hand (its hash lives under another path) is *not* reported: the engine follows
-//! the hash, so the game still loads, and `spark assets --check» is what reports the cache as out of date. A game with no
+//! A hand rename with one missing GUID and one unclaimed file of that hash is valid. The engine can follow
+//! it, and `spark assets --check` reports the out-of-date cache. A game with no
 //! `spark.import_cache» at all is valid while nothing names a `guid:»: every reference is a path.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -199,11 +199,13 @@ fn parse_cache(text: &str, expected: &str, update: &str, findings: &mut Vec<Find
             stale(findings, line, cause, update);
             continue;
         };
-        let path = fields[1].trim().to_string();
-        if path.is_empty() {
-            stale(findings, line, "the cache row has an empty path".to_string(), update);
-            continue;
-        }
+        let path = match spark_core::vfs::game_relative(fields[1].trim()) {
+            Ok(path) => path,
+            Err(message) => {
+                stale(findings, line, message, update);
+                continue;
+            }
+        };
         let sha256 = match fields[2].trim() {
             "" | "-" => None,
             sha if sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()) => Some(sha.to_ascii_lowercase()),
@@ -241,7 +243,22 @@ fn parse_cache(text: &str, expected: &str, update: &str, findings: &mut Vec<Find
 /// Cross-checks every cache row against the files: a row whose SHA-256 is not the file's, and a row whose file is gone.
 fn check_rows(rows: &[Row], assets: &[Entry], dir: &Path, update: &str, findings: &mut Vec<Finding>) {
     let by_path: BTreeMap<&str, &Entry> = assets.iter().map(|entry| (entry.path.as_str(), entry)).collect();
-    let hashes: BTreeSet<&str> = assets.iter().map(|entry| entry.sha256.as_str()).collect();
+    // A rename must be unambiguous in both directions. Count the already scanned
+    // files once; re-reading the whole project for every missing row is quadratic.
+    let path_key = |path: &str| if cfg!(windows) { path.to_lowercase() } else { path.to_owned() };
+    let claimed: BTreeSet<_> = rows.iter().map(|r| path_key(&r.path)).collect();
+    let mut unclaimed = BTreeMap::<&str, usize>::new();
+    for asset in assets.iter().filter(|asset| !claimed.contains(&path_key(&asset.path))) {
+        *unclaimed.entry(&asset.sha256).or_default() += 1;
+    }
+    let mut missing = BTreeMap::<&str, usize>::new();
+    for row in rows.iter().filter(|r| !r.duplicate && !by_path.contains_key(r.path.as_str())) {
+        if let Some(sha) = row.sha256.as_deref()
+            && !dir.join(&row.path).is_file()
+        {
+            *missing.entry(sha).or_default() += 1;
+        }
+    }
     for row in rows.iter().filter(|row| !row.duplicate) {
         match by_path.get(row.path.as_str()) {
             Some(entry) => {
@@ -264,8 +281,25 @@ fn check_rows(rows: &[Row], assets: &[Entry], dir: &Path, update: &str, findings
                 if dir.join(&row.path).is_file() {
                     continue;
                 }
-                // The engine follows a rename by content hash: a row whose hash is under another path still loads.
-                if row.sha256.as_deref().is_some_and(|sha| hashes.contains(sha)) {
+                if let Some(sha) = row.sha256.as_deref()
+                    && let Some(&copies) = unclaimed.get(sha)
+                {
+                    let identities = missing.get(sha).copied().unwrap_or_default();
+                    if copies == 1 && identities == 1 {
+                        continue;
+                    }
+                    findings.push(Finding {
+                        code: CODE_CACHE_STALE,
+                        severity: Severity::Error,
+                        file: IMPORT_CACHE_FILE.to_string(),
+                        line: Some(row.line),
+                        cause: format!(
+                            "ambiguous rename of '{}': {identities} missing identities and {copies} unclaimed files share {sha}",
+                            row.path
+                        ),
+                        repair: format!("restore the intended paths, then run '{update}'"),
+                        repair_is_command: false,
+                    });
                     continue;
                 }
                 findings.push(Finding {
@@ -476,6 +510,9 @@ mod tests {
         std::fs::rename(dir.join("assets/hero.png"), dir.join("assets/player.png")).unwrap();
         let report = validate(&dir).unwrap();
         assert!(report.ok(), "a rename the engine follows is not a defect: {:?}", report.findings);
+        std::fs::copy(dir.join("assets/player.png"), dir.join("assets/twin.png")).unwrap();
+        let report = validate(&dir).unwrap();
+        assert!(report.errors().any(|f| f.code == CODE_CACHE_STALE && f.cause.contains("ambiguous rename")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -9,12 +9,15 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Vec2};
 use eframe::egui_wgpu::{self, wgpu};
+use engine::texture_import::Format;
 use engine::{AnimParams, Color, ObjectId, Quat, Renderer, Vec3, World};
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
 use kira::sound::{PlaybackState, Region};
 use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Tween};
+use spark_project::import_profile::{self, ImportProfile, TextureRole};
 
 use super::Action;
+use super::documents::{Document, Documents};
 use crate::i18n::{t, tf};
 use crate::preview::{Blocked, asset};
 use crate::theme::{self, icon};
@@ -65,6 +68,7 @@ pub struct AssetPreviews {
     audio: Option<AudioManager<DefaultBackend>>,
     audio_error: Option<String>,
     registry: Option<(PathBuf, Option<std::time::SystemTime>, spark_project::assets::Registry)>,
+    imports: Option<ProfileView>,
 }
 
 impl AssetPreviews {
@@ -108,6 +112,9 @@ impl AssetPreviews {
 
     /// Saved / replaced files reload their preview.
     pub fn files_changed(&mut self, changes: &HashSet<PathBuf>) {
+        if self.imports.as_ref().is_some_and(|view| changes.contains(&view.path)) {
+            self.imports = None;
+        }
         for (path, preview) in &mut self.previews {
             if changes.contains(path) && path.is_file() {
                 match preview {
@@ -119,7 +126,7 @@ impl AssetPreviews {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, root: &Path, path: &Path, actions: &mut Vec<Action>) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, root: &Path, path: &Path, docs: &Documents, actions: &mut Vec<Action>) {
         if !self.previews.contains_key(path) {
             self.open(path);
         }
@@ -131,10 +138,27 @@ impl AssetPreviews {
             && let Some((_, _, registry)) = &self.registry
             && let Some(id) = registry.id_of(&relative.to_string_lossy().replace('\\', "/"))
         {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.monospace(id);
-                if ui.small_button("Copy ID").clicked() {
+                if ui.small_button(t("asset.copy_id")).clicked() {
                     ui.ctx().copy_text(id.to_owned());
+                }
+            });
+        }
+        if let Some(relative) = texture_path(root, path) {
+            let file = root.join(import_profile::FILE);
+            let doc = docs.get(&file);
+            let profile = ProfileView::get(&mut self.imports, &file, doc);
+            ui.push_id(("texture-import", path), |ui| {
+                import_bar(ui, path, &file, &relative, doc, profile, actions);
+                if let Ok(profile) = profile
+                    && let Some(codec) = profile.resolve(&relative).codec
+                    && let Some(Preview::Image(preview)) = self.previews.get(path)
+                    && let Some(Ok(info)) = &preview.info
+                    && let asset::AssetState::Image { size: [w, h], .. } = &info.state
+                    && codec.effective(*w, *h) != codec
+                {
+                    ui.label(RichText::new(t("asset.codec_partial")).small().color(theme::WARN));
                 }
             });
         }
@@ -148,6 +172,153 @@ impl AssetPreviews {
             }
         }
     }
+}
+
+/// Match the importer and scanner, not every extension the editor knows how to preview.
+pub(super) fn texture_path(root: &Path, image: &Path) -> Option<String> {
+    let relative = image.strip_prefix(root).ok()?;
+    if !engine::ImageData::is_source(relative) {
+        return None;
+    }
+    let key = relative.to_str()?.replace('\\', "/");
+    if key.split('/').any(|part| part.starts_with('.') || spark_project::assets::SKIP_DIRS.contains(&part)) {
+        return None;
+    }
+    Some(key)
+}
+
+/// One parsed profile shared by all image tabs. Compare the open text directly:
+/// typing, Undo and draft recovery do not necessarily touch the file timestamp.
+struct ProfileView {
+    path: PathBuf,
+    text: Option<String>,
+    modified: Option<std::time::SystemTime>,
+    parsed: Result<ImportProfile, String>,
+}
+
+impl ProfileView {
+    fn get<'a>(cache: &'a mut Option<Self>, file: &Path, doc: Option<&Document>) -> Result<&'a ImportProfile, &'a str> {
+        if let Some(reason) = doc.and_then(Document::profile_blocker) {
+            return Err(reason);
+        }
+        let text = doc.map(|d| d.text.as_str());
+        let modified = if doc.is_none() { engine::vfs::modified(file) } else { None };
+        if cache.as_ref().is_none_or(|v| v.path != file || v.text.as_deref() != text || v.modified != modified) {
+            let parsed = match text {
+                Some(buffer) => ImportProfile::parse(buffer),
+                None => ImportProfile::load(file.parent().expect("project-local profile")),
+            };
+            *cache = Some(Self { path: file.to_path_buf(), text: text.map(str::to_owned), modified, parsed });
+        }
+        cache.as_ref().expect("profile loaded above").parsed.as_ref().map_err(String::as_str)
+    }
+}
+
+fn role_label(role: TextureRole) -> &'static str {
+    match role {
+        TextureRole::Color => t("asset.role_color"),
+        TextureRole::Normal => t("asset.role_normal"),
+    }
+}
+
+fn codec_label(codec: Option<Format>) -> &'static str {
+    match codec {
+        None => t("asset.codec_auto"),
+        Some(Format::None) => t("asset.codec_none"),
+        Some(Format::Bc3) => "BC3",
+        Some(Format::Bc5) => "BC5",
+        Some(Format::Bc7) => "BC7",
+    }
+}
+
+fn role_codecs(role: TextureRole) -> &'static [Option<Format>] {
+    match role {
+        TextureRole::Color => &[None, Some(Format::None), Some(Format::Bc3), Some(Format::Bc7)],
+        TextureRole::Normal => &[None, Some(Format::None), Some(Format::Bc5)],
+    }
+}
+
+fn import_bar(
+    ui: &mut egui::Ui,
+    image: &Path,
+    file: &Path,
+    relative: &str,
+    doc: Option<&Document>,
+    profile: Result<&ImportProfile, &str>,
+    actions: &mut Vec<Action>,
+) {
+    let compact = ui.available_width() < 470.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if !compact {
+            ui.label(RichText::new(t("asset.import")).color(theme::TEXT_DIM));
+        }
+        match profile {
+            Err(error) => {
+                ui.label(RichText::new(t("asset.profile_review")).color(theme::WARN)).on_hover_text(error);
+            }
+            Ok(profile) => {
+                let expected = profile.get(relative);
+                let current = profile.resolve(relative);
+                let mut next = current;
+                let mut pinned = expected.is_some();
+                let (glyph, state, hint) = if pinned {
+                    (icon::LOCK, t("asset.pinned"), t("asset.unpin_hint"))
+                } else {
+                    (icon::LOCK_OPEN, t("asset.inferred"), t("asset.pin_hint"))
+                };
+                if ui.selectable_label(pinned, format!("{glyph} {state}")).on_hover_text(hint).clicked() {
+                    pinned = !pinned;
+                }
+                // ComboBox starts its own horizontal layout at the current cursor;
+                // move to the next row before the minimum button width clips.
+                if ui.available_size_before_wrap().x < 100.0 {
+                    ui.end_row();
+                }
+                egui::ComboBox::from_id_salt("role")
+                    .width(94.0)
+                    .selected_text(role_label(next.role))
+                    .show_ui(ui, |ui| {
+                        for role in [TextureRole::Color, TextureRole::Normal] {
+                            ui.selectable_value(&mut next.role, role, role_label(role));
+                        }
+                    })
+                    .response
+                    .on_hover_text(t("asset.role_hint"));
+                let codecs = role_codecs(next.role);
+                if !codecs.contains(&next.codec) {
+                    next.codec = None;
+                }
+                if ui.available_size_before_wrap().x < 124.0 {
+                    ui.end_row();
+                }
+                egui::ComboBox::from_id_salt("codec")
+                    .width(118.0)
+                    .selected_text(codec_label(next.codec))
+                    .show_ui(ui, |ui| {
+                        for &codec in codecs {
+                            ui.selectable_value(&mut next.codec, codec, codec_label(codec));
+                        }
+                    })
+                    .response
+                    .on_hover_text(t("asset.codec_hint"));
+                let rule = (pinned || next != current).then_some(next);
+                if rule != expected {
+                    actions.push(Action::TextureImport { image: image.to_path_buf(), expected, rule });
+                }
+            }
+        }
+        let dirty = doc.is_some_and(Document::is_dirty);
+        let title = if dirty { t("asset.profile_dirty") } else { t("asset.profile") };
+        if ui
+            .add_enabled(doc.is_some() || file.is_file(), egui::Button::new(title))
+            .on_hover_text(t("asset.profile_hint"))
+            .on_disabled_hover_text(t("asset.pin_hint"))
+            .clicked()
+        {
+            actions.push(Action::OpenText(file.to_path_buf()));
+        }
+    });
 }
 
 // ---------------------------------------------------------------------- shared bits
@@ -345,7 +516,12 @@ impl ImagePreview {
         let ppp = ctx.pixels_per_point();
         let dims = self.image.as_ref().map(|i| i.size);
 
-        ui.horizontal(|ui| {
+        let line = resolved_line(&self.info).unwrap_or_else(|| match dims {
+            Some([w, h]) => format!("{w} × {h} px · {}", fmt_bytes(self.size_on_disk)),
+            None => fmt_bytes(self.size_on_disk),
+        });
+        let compact = ui.available_width() < 570.0;
+        ui.horizontal_wrapped(|ui| {
             if ui.selectable_label(self.zoom.is_none(), t("asset.fit")).on_hover_text(t("asset.fit_hint")).clicked() {
                 self.zoom = None;
                 self.pan = Vec2::ZERO;
@@ -372,12 +548,13 @@ impl ImagePreview {
             if ui.button(t("explorer.open_external")).clicked() {
                 actions.push(Action::OpenExternal(self.path.clone()));
             }
-            let line = resolved_line(&self.info).unwrap_or_else(|| match dims {
-                Some([w, h]) => format!("{w} × {h} px · {}", fmt_bytes(self.size_on_disk)),
-                None => fmt_bytes(self.size_on_disk),
-            });
-            info_right(ui, line);
+            if !compact {
+                info_right(ui, line.clone());
+            }
         });
+        if compact {
+            ui.add(egui::Label::new(RichText::new(line).small().color(theme::TEXT_DIM)).truncate());
+        }
 
         if let Some(e) = &self.error {
             centered(ui, RichText::new(e).color(theme::ERROR));
@@ -388,6 +565,9 @@ impl ImagePreview {
             return;
         };
         let rect = ui.available_rect_before_wrap();
+        if rect.width() < 2.0 || rect.height() < 2.0 {
+            return;
+        }
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         let img = Vec2::new(w as f32, h as f32);
         let fit = (rect.width() / img.x).min(rect.height() / img.y).max(1e-4);

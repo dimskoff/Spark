@@ -9,6 +9,7 @@ use std::time::SystemTime;
 
 use eframe::egui::{self, Color32, FontId, RichText, TextBuffer, text::LayoutJob};
 use engine::file_tx::{self, Revision};
+use spark_project::import_profile::{self, ImportProfile, TextureRule};
 
 use super::tilemap::{TileEditor, is_map};
 use crate::drafts::{Drafts, SceneDraft, SceneDraftKind};
@@ -19,6 +20,11 @@ use crate::theme;
 
 /// Files bigger than this are not opened as text.
 const MAX_TEXT_FILE: u64 = 8 * 1024 * 1024;
+const MAX_PROFILE: u64 = import_profile::MAX_PROFILE_BYTES;
+
+fn is_profile(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == import_profile::FILE)
+}
 
 pub struct Document {
     pub path: PathBuf,
@@ -88,21 +94,39 @@ enum Draft {
 
 impl Document {
     pub fn load(path: &Path) -> Result<Self, String> {
-        let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+        let meta = if is_profile(path) {
+            match std::fs::symlink_metadata(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    // A clean in-memory starting point, not permission to replace a file
+                    // another program may create before the user's first Save.
+                    let header = format!("format_version = {}\n", import_profile::FORMAT_VERSION);
+                    return Ok(Self::loaded(path, header, None, None));
+                }
+                Err(e) => return Err(e.to_string()),
+                Ok(meta) if !meta.is_file() || meta.len() > MAX_PROFILE => return Err(t("asset.profile_invalid_file").into()),
+                Ok(meta) => meta,
+            }
+        } else {
+            std::fs::metadata(path).map_err(|e| e.to_string())?
+        };
         if meta.len() > MAX_TEXT_FILE {
             return Err(tf("editor.too_big", &[("size", &(meta.len() / 1024 / 1024))]));
         }
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         let disk_revision = Some(Revision::of(&bytes));
         let raw = String::from_utf8(bytes).map_err(|_| t("editor.not_text").to_string())?;
+        Ok(Self::loaded(path, raw, disk_revision, meta.modified().ok()))
+    }
+
+    fn loaded(path: &Path, raw: String, disk_revision: Option<Revision>, disk_mtime: Option<SystemTime>) -> Self {
         let (text, crlf) = editable_text(raw);
-        Ok(Self {
+        Self {
             path: path.to_path_buf(),
             saved: Some((text.clone(), crlf)),
             text,
             lang: Lang::from_path(path),
             crlf,
-            disk_mtime: meta.modified().ok(),
+            disk_mtime,
             disk_revision,
             conflict: false,
             draft: None,
@@ -111,7 +135,7 @@ impl Document {
             highlight: None,
             tiles: is_map(path).then(Box::default),
             json_history: JsonHistory::Fresh,
-        })
+        }
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -123,7 +147,54 @@ impl Document {
     }
 
     fn revision_tracked(&self) -> bool {
-        is_scene_file(&self.path) || is_map(&self.path)
+        is_scene_file(&self.path) || is_map(&self.path) || is_profile(&self.path)
+    }
+
+    pub(super) fn profile_blocker(&self) -> Option<&'static str> {
+        if self.conflict {
+            Some(t("editor.conflict"))
+        } else if self.draft.is_some() {
+            Some(t("asset.profile_recovery"))
+        } else if self.text.len() > MAX_PROFILE as usize {
+            Some(t("asset.profile_invalid_file"))
+        } else {
+            None
+        }
+    }
+
+    /// Merge just one rule into the current buffer, never a cached/disk copy.
+    /// Even a same-frame change in another dock must not silently replace a new rule.
+    pub(super) fn edit_texture_rule(
+        &mut self,
+        image: &str,
+        expected: Option<TextureRule>,
+        next: Option<TextureRule>,
+    ) -> Result<(), String> {
+        debug_assert!(is_profile(&self.path));
+        if let Some(reason) = self.profile_blocker() {
+            return Err(reason.to_owned());
+        }
+        if !file_tx::read_revision(&self.path).is_ok_and(|current| current == self.disk_revision) {
+            if self.is_dirty() || !self.reload() {
+                self.conflict = true;
+            }
+            return Err(t("asset.profile_stale").into());
+        }
+        if ImportProfile::parse(&self.text)?.get(image) != expected {
+            return Err(t("asset.profile_stale").into());
+        }
+        let updated = match next {
+            Some(rule) => import_profile::with_texture_rule(&self.text, image, rule)?,
+            None => import_profile::without_texture_rule(&self.text, image)?,
+        };
+        let updated = editable_text(updated).0;
+        let extra_cr = if self.crlf { updated.matches('\n').count() } else { 0 };
+        if updated.len() + extra_cr > MAX_PROFILE as usize {
+            return Err(t("asset.profile_invalid_file").into());
+        }
+        self.text = updated;
+        self.json_history = JsonHistory::Fresh;
+        Ok(())
     }
 
     pub(super) fn set_text_view(&mut self, as_text: bool) {
@@ -262,7 +333,7 @@ impl Document {
     /// Called when the file changed on disk: reloads clean documents, flags a conflict for dirty ones.
     /// Returns false when the file is gone.
     pub fn on_disk_change(&mut self) -> bool {
-        if is_map(&self.path)
+        if (is_map(&self.path) || is_profile(&self.path))
             && let Ok(bytes) = file_tx::read_optional(&self.path)
             && bytes.as_deref().map(Revision::of) == self.disk_revision
         {
@@ -279,8 +350,10 @@ impl Document {
                 self.conflict = file_tx::read_revision(&self.path).map_or(true, |now| now != self.disk_revision);
                 return true;
             }
-            if self.path.exists() {
-                self.reload();
+            if self.path.exists() || is_profile(&self.path) {
+                if !self.reload() && is_profile(&self.path) {
+                    self.conflict = true;
+                }
                 return true;
             }
             return false;
@@ -301,6 +374,9 @@ impl Document {
 
     pub fn reload(&mut self) -> bool {
         if let Ok(mut fresh) = Self::load(&self.path) {
+            if is_profile(&self.path) {
+                fresh.draft = self.draft.take();
+            }
             fresh.set_text_view(self.tiles.as_deref().is_some_and(|tiles| tiles.as_text));
             let (goto, cursor) = (self.goto, self.cursor);
             *self = fresh;
@@ -392,7 +468,7 @@ pub enum EditorEvent {
 pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Drafts, font_size: f32) -> EditorEvent {
     if doc.conflict {
         egui::Frame::new().fill(Color32::from_rgb(0x4a, 0x3a, 0x16)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(format!("{} {}", theme::icon::WARN, t("editor.conflict"))).color(theme::WARN));
                 if ui.button(t("editor.reload_disk")).clicked() && doc.reload() {
                     doc.remove_draft(drafts);
@@ -408,7 +484,7 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
 
     if doc.draft.is_some() {
         egui::Frame::new().fill(Color32::from_rgb(0x1e, 0x33, 0x4a)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(t("draft.found")).color(theme::TEXT));
                 if ui
                     .add_enabled(!doc.requires_review(), egui::Button::new(t("draft.restore")))
@@ -427,11 +503,13 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
     }
 
     let id = egui::Id::new(("code-editor", &doc.path));
-    if let Some(tiles) = &mut doc.tiles {
-        if ui.push_id(&doc.path, |ui| tiles.ui(ui, root, &doc.path, &mut doc.text)).inner {
-            doc.json_history.leave_text(&doc.text);
-            return EditorEvent::None;
-        }
+    if let Some(tiles) = &mut doc.tiles
+        && ui.push_id(&doc.path, |ui| tiles.ui(ui, root, &doc.path, &mut doc.text)).inner
+    {
+        doc.json_history.leave_text(&doc.text);
+        return EditorEvent::None;
+    }
+    if doc.tiles.is_some() || is_profile(&doc.path) {
         doc.json_history.enter_text(ui.ctx(), id, &doc.text);
     }
 

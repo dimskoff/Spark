@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use spark_project::import_profile::{self, TextureRule};
+
 use crate::app::AppAction;
 use crate::drafts::SceneDraftKind;
 use crate::i18n::{t, tf};
@@ -31,6 +33,7 @@ impl Workspace {
                     doc.set_text_view(true);
                 }
             }
+            Action::TextureImport { image, expected, rule } => self.edit_texture_import(&image, expected, rule, toasts),
             Action::OpenAt(path, line) => {
                 let path = self.resolve(&path);
                 self.explorer.reveal(&path);
@@ -57,6 +60,23 @@ impl Workspace {
                 return Some(AppAction::CloseProject);
             }
             Action::SaveActive => {
+                // While editing an image's import controls the asterisk and Ctrl+S
+                // belong to its profile, not to an unrelated hidden script or scene.
+                if !self.scene_focus
+                    && let Some((_, Tab::Asset(image))) = self.dock.find_active_focused()
+                    && assets::texture_path(&self.project.root, image).is_some()
+                {
+                    let profile = self.project.root.join(import_profile::FILE);
+                    if let Some(doc) = self.docs.get(&profile).filter(|doc| doc.is_dirty()) {
+                        if doc.profile_blocker().is_some() || import_profile::ImportProfile::parse(&doc.text).is_err() {
+                            self.open_doc(&profile, None, toasts);
+                            toasts.warning(t("asset.profile_review"));
+                        } else if !self.save(&profile, settings, toasts) {
+                            self.open_doc(&profile, None, toasts);
+                        }
+                    }
+                    return None;
+                }
                 // Ctrl+S saves what the user works on: the scene after a click in a scene panel, or when the open code
                 // file has nothing to save; the code file otherwise.
                 let doc_dirty = self.active_doc.as_deref().and_then(|p| self.docs.get(p)).is_some_and(|d| d.is_dirty());
@@ -389,6 +409,43 @@ impl Workspace {
         }
         self.add_code_tab(Tab::Doc(path.to_path_buf()));
         self.active_doc = Some(path.to_path_buf());
+        self.scene_focus = false;
+    }
+
+    fn edit_texture_import(&mut self, image: &Path, expected: Option<TextureRule>, rule: Option<TextureRule>, toasts: &mut Toasts) {
+        if expected == rule {
+            return;
+        }
+        let root = &self.project.root;
+        let Some(relative) = assets::texture_path(root, image) else {
+            return toasts.error(t("asset.profile_missing"));
+        };
+        // The scanner skips links. An image or its folder may have moved since the preview was painted.
+        if !image.is_file() || image.ancestors().take_while(|p| *p != root).any(|p| p.symlink_metadata().map_or(true, |m| m.is_symlink())) {
+            return toasts.error(t("asset.profile_missing"));
+        }
+        let path = root.join(import_profile::FILE);
+        let doc = match self.docs.open(&path) {
+            Ok(doc) => doc,
+            Err(error) => return toasts.error(error),
+        };
+        doc.offer_draft(&self.drafts);
+        if let Err(error) = doc.edit_texture_rule(&relative, expected, rule) {
+            self.open_doc(&path, None, toasts);
+            return toasts.error(error);
+        }
+
+        // Make the unsaved TOML a normal recoverable tab without taking the user
+        // away from the image between choosing the role and choosing the codec.
+        let tab = Tab::Doc(path.clone());
+        if self.dock.find_tab(&tab).is_none() {
+            self.add_code_tab(tab);
+            if let Some(at) = self.dock.find_tab(&Tab::Asset(image.to_path_buf())) {
+                let _ = self.dock.set_active_tab(at);
+                self.dock.set_focused_node_and_surface(at.node_path());
+            }
+        }
+        self.active_doc = Some(path);
         self.scene_focus = false;
     }
 

@@ -373,7 +373,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 
 ## Assets, scenes and localization
 
-[Assets, scenes and localization](api/assets.md) - Asset ids, scenes and prefabs, localization and loading.
+[Assets, scenes and localization](api/assets.md) - Asset ids, texture import profiles, scenes and prefabs, localization and loading.
 
 - `asset(id: string) -> string` - global function - The path of an asset by its stable id in spark.assets.toml (written by `spark assets --update`), e.g. `Texture.load(asset("a0001"))`.
 - `tr(key: string, params: { [string]: any }?) -> string` - global function - The text of a key in the current language; `{name}` is replaced by `params.name`, `params.count` picks the plural form.

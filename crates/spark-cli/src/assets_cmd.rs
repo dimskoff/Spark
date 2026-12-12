@@ -95,7 +95,9 @@ impl Report {
 
     /// Assets nothing refers to (a scene may be loaded by a name built at run time: informational).
     pub fn unused(&self) -> Vec<&str> {
-        let used: std::collections::BTreeSet<&str> = self.refs.iter().filter_map(|r| r.resolved.as_deref()).collect();
+        // An import setting follows the file during rename but does not put it in a scene.
+        let used: std::collections::BTreeSet<&str> =
+            self.refs.iter().filter(|r| r.from != spark_project::import_profile::FILE).filter_map(|r| r.resolved.as_deref()).collect();
         self.registry.assets.iter().map(|a| a.entry.path.as_str()).filter(|p| !used.contains(p)).collect()
     }
 

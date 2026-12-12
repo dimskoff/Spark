@@ -220,6 +220,7 @@ fn build(args: &[String]) -> Result<Report, String> {
     }
 
     let manifest = Manifest::load(&dir)?;
+    let profile = spark_project::import_profile::ImportProfile::load(&dir)?;
     let title =
         manifest.title.clone().unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("game".into()));
     let name = format!("{}-web", file_name(&title));
@@ -258,6 +259,7 @@ fn build(args: &[String]) -> Result<Report, String> {
     let mut files = Vec::new();
     let mut links = Vec::new();
     collect(&dir, &dir, &manifest, &out_root, &mut files, &mut links)?;
+    crate::dist::prepare_game_files(&mut files)?;
     let mut names = Vec::with_capacity(files.len());
     for rel in &files {
         let name = rel.to_string_lossy().replace('\\', "/");
@@ -279,6 +281,7 @@ fn build(args: &[String]) -> Result<Report, String> {
         .map_err(|e| format!("cannot write index.html: {e}"))?;
     std::fs::write(folder.join("bootstrap.js"), BOOTSTRAP_JS).map_err(|e| format!("cannot write bootstrap.js: {e}"))?;
 
+    crate::dist::verify_pinned_textures(&profile, &folder.join("game"), &files)?;
     mark_output(&folder, WEB_OWNER)?;
     // Compilation may take several minutes. Do not rely on the preflight alone.
     check_web_target(&dir, &out_root, &name)?;

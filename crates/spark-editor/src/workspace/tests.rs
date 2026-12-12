@@ -357,6 +357,143 @@ fn a_rejected_text_scene_save_recovers_without_replacing_the_winner() {
 }
 
 #[test]
+fn narrow_image_preview_pins_an_inferred_role_and_ctrl_s_only_saves_the_profile() {
+    use engine::texture_import::Format;
+    use spark_project::import_profile::{self, ImportProfile, TextureRole, TextureRule};
+
+    let (root, mut ws, mut settings, mut toasts) = workspace("image-import");
+    let profile = root.join(import_profile::FILE);
+    let image = root.join("Wall_N.PNG");
+    image::RgbaImage::new(8, 8).save(&image).unwrap();
+    ws.handle(Action::OpenFile(image.clone()), &mut settings, &mut toasts);
+    let ctx = egui::Context::default();
+    crate::theme::apply(&ctx, 1.5);
+    let frame = |ws: &mut Workspace, events| {
+        let mut actions = Vec::new();
+        let dock = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260.0, 360.0));
+        let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(dock));
+            child.set_clip_rect(dock);
+            ws.assets.ui(&mut child, &root, &image, &ws.docs, &mut actions);
+        });
+        out.textures_delta.clear();
+        let locate = |key| {
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(text)
+                    if text.galley.text().contains(t(key)) && s.clip_rect.intersect(dock).contains_rect(text.visual_bounding_rect()) =>
+                {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+        };
+        for key in ["asset.role_normal", "asset.codec_auto", "asset.profile"] {
+            assert!(locate(key).is_some(), "missing or clipped {key}");
+        }
+        (actions, locate("asset.inferred").expect("the inherited role can be pinned"))
+    };
+    let (actions, pos) = frame(&mut ws, vec![]);
+    assert!(actions.is_empty() && !profile.exists() && ws.docs.get(&profile).is_none());
+    let click = |pressed| egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default() };
+    assert!(frame(&mut ws, vec![egui::Event::PointerMoved(pos), click(true)]).0.is_empty());
+    let (mut actions, _) = frame(&mut ws, vec![click(false)]);
+    assert_eq!(actions.len(), 1);
+    ws.handle(actions.pop().unwrap(), &mut settings, &mut toasts);
+    let auto = TextureRule { role: TextureRole::Normal, codec: None };
+    let doc = ws.docs.get(&profile).unwrap();
+    assert!(doc.is_dirty() && !profile.exists());
+    assert_eq!(ImportProfile::parse(&doc.text).unwrap().get("Wall_N.PNG"), Some(auto));
+    assert!(matches!(ws.dock.find_active_focused(), Some((_, Tab::Asset(path))) if *path == image));
+    let bc5 = TextureRule { codec: Some(Format::Bc5), ..auto };
+    ws.handle(Action::TextureImport { image: image.clone(), expected: Some(auto), rule: Some(bc5) }, &mut settings, &mut toasts);
+    assert!(!profile.exists());
+    ws.docs.get_mut(&root.join("main.luau")).unwrap().text = "-- still typing".into();
+    ws.handle(Action::SaveActive, &mut settings, &mut toasts);
+    assert_eq!(ImportProfile::load(&root).unwrap().get("Wall_N.PNG"), Some(bc5));
+    assert_eq!(std::fs::read_to_string(root.join("main.luau")).unwrap(), "-- one\n");
+    ws.handle(Action::TextureImport { image, expected: Some(bc5), rule: None }, &mut settings, &mut toasts);
+    let doc = ws.docs.get(&profile).unwrap();
+    assert!(ImportProfile::parse(&doc.text).unwrap().get("Wall_N.PNG").is_none());
+    assert_eq!(ImportProfile::load(&root).unwrap().get("Wall_N.PNG"), Some(bc5));
+    drop(ws);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn texture_import_merges_manual_toml_and_never_replaces_invalid_or_stale_edits() {
+    use engine::texture_import::Format;
+    use spark_project::import_profile::{self, ImportProfile, TextureRole, TextureRule};
+
+    let (root, mut ws, mut settings, mut toasts) = workspace("image-import-manual");
+    let path = root.join(import_profile::FILE);
+    let image = root.join("door.png");
+    image::RgbaImage::new(8, 8).save(&image).unwrap();
+    let initial = "# original\r\nformat_version = 1\r\n";
+    std::fs::write(&path, initial).unwrap();
+    ws.handle(Action::OpenText(path.clone()), &mut settings, &mut toasts);
+    let rule = TextureRule { role: TextureRole::Color, codec: Some(Format::Bc7) };
+    let change = Action::TextureImport { image: image.clone(), expected: None, rule: Some(rule) };
+    let invalid = "format_version = 1\n[textures\n";
+    ws.docs.get_mut(&path).unwrap().text = invalid.into();
+    ws.handle(change.clone(), &mut settings, &mut toasts);
+    assert_eq!(ws.docs.get(&path).unwrap().text, invalid);
+
+    let manual = "# manual edit\nformat_version = 1\nrequire_on_export = true\n";
+    ws.docs.get_mut(&path).unwrap().text = manual.into();
+    ws.handle(change.clone(), &mut settings, &mut toasts);
+    let text = ws.docs.get(&path).unwrap().text.clone();
+    assert!(text.contains("# manual edit") && ImportProfile::parse(&text).unwrap().require_on_export());
+    assert_eq!(ImportProfile::parse(&text).unwrap().get("door.png"), Some(rule));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
+    ws.handle(
+        Action::TextureImport { image: image.clone(), expected: None, rule: Some(TextureRule { codec: None, ..rule }) },
+        &mut settings,
+        &mut toasts,
+    );
+    assert_eq!(ws.docs.get(&path).unwrap().text, text, "a queued event cannot replace a different rule");
+    assert!(ws.save_all(&mut toasts));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text.replace('\n', "\r\n"));
+
+    ws.docs.get_mut(&path).unwrap().text.push_str("# unfinished\n");
+    let before = ws.docs.get(&path).unwrap().text.clone();
+    std::fs::write(&path, "# outside edit\nformat_version = 1\n").unwrap();
+    ws.handle(Action::TextureImport { image, expected: Some(rule), rule: None }, &mut settings, &mut toasts);
+    let doc = ws.docs.get(&path).unwrap();
+    assert!(doc.conflict && doc.text == before);
+    assert!(!ws.save_all(&mut toasts));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "# outside edit\nformat_version = 1\n");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_missing_import_profile_respects_unresolved_recovery_and_a_concurrent_first_save() {
+    use spark_project::import_profile::{self, TextureRole, TextureRule};
+
+    let (root, mut ws, mut settings, mut toasts) = workspace("image-import-recovery");
+    let path = root.join(import_profile::FILE);
+    let image = root.join("wall.png");
+    image::RgbaImage::new(8, 8).save(&image).unwrap();
+    ws.handle(Action::TextureImport { image: image.clone(), expected: None, rule: None }, &mut settings, &mut toasts);
+    assert!(ws.docs.get(&path).is_none() && !path.exists());
+    let recovery = "format_version = 1\n# crash recovery\n";
+    let other = Drafts::at(Some(root.join("drafts-of-the-test")));
+    other.write_scene(&path, SceneDraftKind::Text, recovery, None, true).unwrap();
+    let rule = TextureRule { role: TextureRole::Normal, codec: None };
+    ws.handle(Action::TextureImport { image, expected: None, rule: Some(rule) }, &mut settings, &mut toasts);
+    let doc = ws.docs.get_mut(&path).unwrap();
+    assert!(!path.exists() && !doc.is_dirty() && doc.profile_blocker().is_some());
+    doc.restore_draft(&ws.drafts);
+    assert_eq!(doc.text, recovery);
+    assert!(doc.is_dirty() && !doc.conflict);
+    let winner = "# saved elsewhere\nformat_version = 1\n";
+    std::fs::write(&path, winner).unwrap();
+    assert!(!ws.save_all(&mut toasts));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), winner);
+    assert_eq!(ws.drafts.read_scene(&path, SceneDraftKind::Text, None).unwrap().text, recovery);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn map_json_undo_uses_the_reloaded_file_and_keep_mine_rebases_save_all() {
     let (root, mut ws, mut settings, mut toasts) = workspace("map-json-history");
     let path = root.join("level.tmj");

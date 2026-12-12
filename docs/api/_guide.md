@@ -2694,8 +2694,8 @@ Set `asset_memory_limit_kib` in `game.toml` to enforce a per-asset decoded CPU b
 
 Run `spark import . --bc3 --lod` to bake PNG, JPEG, BMP and WebP mip chains and glTF/GLB geometry, tangent frames and animation data into
 `spark-import/`. `--bc3` adds compressed color mips for compatible images and GPUs; normal maps (a file whose name ends in one of the words
-`normal`, `nrm`, `norm` or `n` after `_`, `-` or `.`, like `rock_normal.png` or `rock.normal.png`) are stored as BC5 then, which keeps only x and y and lets the shader rebuild z,
-so they cost half the bytes of a four-channel codec. `--bc7` stores color as BC7 instead of BC3 (slower to bake, far closer
+`normal`, `nrm`, `norm` or `n` after `_`, `-` or `.`, like `rock_normal.png` or `rock.normal.png`) are then stored as BC5.
+BC5 stores x and y and the shader rebuilds z. BC3, BC5 and BC7 each use 16 bytes per 4×4 block. `--bc7` stores color as BC7 instead of BC3 (slower to bake, far closer
 to the source). `--no-bc5` leaves normal maps uncompressed, `--bc5` compresses them on their own. The cache records the
 codec it holds: `spark import` prints the choice per file (`imported (bc5)`), a second run reports `current`, and a re-run
 with other flags rebuilds the entry. A GPU without BC texture support, and an image whose size is not a multiple of 4,
@@ -2704,6 +2704,28 @@ static meshes.
 `--check` checks the same options and source/dependency hashes without writing. `--force` rebuilds the artifacts.
 The loader uses matching artifacts in both directory projects and packed builds. It falls back to original sources when a
 cache entry is missing or stale. `spark build` emits stable archive order, timestamps and permissions.
+
+Projects may put `spark.import.toml` next to `game.toml` to override filename inference for individual 2D textures.
+Use the exact case and slash-separated paths from `spark assets .`:
+
+```toml
+format_version = 1
+require_on_export = true
+
+[textures]
+"art/hull.png" = { role = "normal", codec = "bc5" }
+"ui/banner_n.png" = { role = "color", codec = "none" }
+"art/rock.png" = { role = "normal" }
+```
+
+A role without a codec follows the import flags. Pin `none` for uncompressed pixels, `bc3` or `bc7` for color,
+or `bc5` for normals. A BC5 pin conflicts with `--no-bc5`. The importer checks spelling, roles and all paths before
+writing. `spark import . --json` reports `role`, `role_source`, `requested_format` and `codec_source` for overrides.
+Run `spark import .` after saving the profile. `require_on_export` defaults to false. When true, a build checks the
+source and current cache of every **pinned codec** in the staged player, even with `--skip-check`. This includes the
+uncompressed fallback for images not divisible by four. Missing, stale or excluded pinned files stop publication;
+the profile itself stays in the project. This controls import settings, not the material slots that use the texture.
+Embedded model images and cubemap strips do not use the 2D import cache.
 
 ## Saving
 

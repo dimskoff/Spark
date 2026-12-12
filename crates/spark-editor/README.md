@@ -5,6 +5,18 @@ A game can be all code, or keep its levels in `.scene` / `.prefab` files that yo
 
 ![Scene editor](../../docs/assets/scene-editor.png)
 
+## Choose texture roles in the project browser
+
+Open a project PNG, JPEG, BMP or WebP. The image preview shows whether the role comes from its name.
+Select **Color** or **Normal** to override it, and select **Auto** to follow the import flags or a compatible
+codec to pin the format. **Uncompressed** is an explicit choice, not Auto. Click the lock to remove the override.
+
+Edits go into an unsaved `spark.import.toml` tab. `Profile *` opens that buffer for review; existing settings
+and comments are retained. Ctrl+S on the image saves just the profile. Resolve a recovery draft or an external
+edit before applying more changes. Then run `spark import .` in the game folder, and `spark import . --check`
+to verify the cache without writing it. Set `require_on_export = true` at the top of the profile if missing or
+stale pinned caches should stop a build. See [the import rules](../../docs/api/assets.md).
+
 ## Paint a playable 2D level
 
 Run `spark new Cliffside --template platformer`, then `spark editor Cliffside`. Open
@@ -116,7 +128,8 @@ The editor runs games with the `spark` that started it (`SPARK_EXE`).
 For visual regression review set `SPARK_EDITOR_SCREENSHOT` to an output PNG and launch the editor with a project path.
 `SPARK_EDITOR_SHOT_SIZE=1366x768`, `SPARK_EDITOR_SHOT_LANG=ru` and `SPARK_EDITOR_SHOT_SCALE=1.5` exercise a compact Russian
 layout. This sets the editor UI scale, not the operating system DPI. Use `SPARK_EDITOR_SHOT_STATE=select`
-for a selected scene node, `tilemap:assets/terrain/valley.tmj` in the platformer, `play` for the embedded session,
+for a selected scene node, `tilemap:assets/terrain/valley.tmj` in the platformer, `asset:path/to/image.png` for a project preview,
+`play` for the embedded session,
 `play,profiler` for its live measurements or `external` to start the separate player and show its debugger.
 These runs use isolated editor settings. Use a disposable project for Play: it runs the game's real scripts.
 

@@ -203,7 +203,8 @@ pub(crate) fn packed_upload(format: texture_import::Format, bc_supported: bool) 
 }
 
 impl Renderer {
-    /// Uploads one imported chain: its blocks when the device can sample them, the uncompressed chain otherwise.
+    /// The shared colour slot feeds albedo, emissive, sprites and custom textures. Linear maps get
+    /// separate views via `ensure_data_texture`, even when the material uses the same id twice.
     fn upload_image(&mut self, image: &ImageData, imported: Option<&TextureMips>, path: Option<&str>) -> GpuTexture {
         self.uploads += 1;
         let max = self.device.limits().max_texture_dimension_2d;
@@ -235,6 +236,13 @@ impl Renderer {
                     mips.format.label()
                 );
             }
+            // Neither the XY blocks nor the normalized vector tail are colour. Keep the original
+            // blue and alpha and build sRGB mips as for a source image without an import cache.
+            if mips.format.two_channel() {
+                let mut color = self.upload_color(image);
+                color.fallback = plan.fallback;
+                return color;
+            }
             let compressed = packed && plan.fallback.is_none();
             let rgba;
             let format = plan.format;
@@ -263,17 +271,21 @@ impl Renderer {
             gpu.fallback = plan.fallback;
             gpu
         } else {
-            upload_texture(
-                &self.device,
-                &self.queue,
-                &self.texture_layout,
-                &self.texture_samplers,
-                &self.flat_normal,
-                image,
-                COLOR_FORMAT,
-                Some(&self.mip_gen),
-            )
+            self.upload_color(image)
         }
+    }
+
+    fn upload_color(&self, image: &ImageData) -> GpuTexture {
+        upload_texture(
+            &self.device,
+            &self.queue,
+            &self.texture_layout,
+            &self.texture_samplers,
+            &self.flat_normal,
+            image,
+            COLOR_FORMAT,
+            Some(&self.mip_gen),
+        )
     }
 
     /// Textures that were freed: their GPU copy goes, with everything that holds on to it.
@@ -402,17 +414,22 @@ impl Renderer {
     }
 
     /// Textures that went up as uncompressed pixels because the device cannot sample their imported block chain:
-    /// (texture id index, reason). Tests and the import report read it.
+    /// (texture id index, reason). Report each source once, not once per material role. The
+    /// separate colour copy of a normal map is not a device fallback.
     pub fn uncompressed_fallbacks(&self) -> Vec<(u32, &'static str)> {
         self.textures.iter().enumerate().filter_map(|(index, texture)| texture.fallback.map(|reason| (index as u32, reason))).collect()
     }
 
-    /// Whether the surface shader must rebuild z for this material's normal map: its imported chain is BC5 (two
-    /// channels) and the device can sample it - the same predicate that decides the upload.
+    /// Rebuild z only for an actual two-channel normal. On a cold cache the batch is built
+    /// before the texture is uploaded, so use the same decision as `ensure_data_texture`.
     pub(crate) fn normal_map_is_two_channel(&self, assets: &Assets, texture: Option<usize>) -> bool {
         let Some(t) = texture else { return false };
+        let id = TextureId(t as u32);
+        if let Some(view) = self.data_textures.get(&(assets.texture_uid(id), MapRole::Normal)) {
+            return view.texture().format() == wgpu::TextureFormat::Bc5RgUnorm;
+        }
         let bc = self.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
-        matches!(data_mip_upload(assets, TextureId(t as u32), MapRole::Normal, bc), DataMipUpload::Bc5(_))
+        matches!(data_mip_upload(assets, id, MapRole::Normal, bc), DataMipUpload::Bc5(_))
     }
 }
 
@@ -940,6 +957,7 @@ mod texture_upload_tests {
         );
         r.data_textures.insert((world.assets.texture_uid(bc5), MapRole::Normal), texture.create_view(&Default::default()));
         let fallback = face_shade(&mut r, &mut world, object, Some(bc5));
+        assert!(!r.normal_map_is_two_channel(&world.assets, Some(bc5.0 as usize)), "the RGBA fallback supplies its own z");
         let reference = face_shade(&mut r, &mut world, object, Some(flat));
         let error = (i32::from(fallback) - i32::from(reference)).abs();
         assert!(
@@ -947,6 +965,39 @@ mod texture_upload_tests {
             "the uncompressed chain shaded {fallback}, an RGBA normal map of the same tilt {reference} ({error}/255 apart)"
         );
         eprintln!("uncompressed fallback: centre {fallback} (RGBA reference {reference})");
+
+        // One id in both slots. Minify alternating tilts: the normal mip points straight out
+        // (blue 255), whereas averaging the source as colour keeps blue 204. Only vary albedo.
+        let (uploads, bytes) = (r.uploads(), r.asset_memory_bytes().1);
+        let pixels = [normal_texel(-0.8, 0.0), normal_texel(0.8, 0.0)].concat().repeat(128 * 64);
+        let image = ImageData::new(128, 128, pixels);
+        let source = image.encode_png().unwrap();
+        let cache = texture_import::compile(&source, image.clone(), Format::Bc5, Some(constant_bc5));
+        let (base, mips) = texture_import::decode(&cache, &source).unwrap();
+        assert_eq!(mips.rgba_tail[2], 255);
+        let shared = world.assets.insert_prepared_texture("detail.png", base, Some(mips)).unwrap();
+        let raw = world.assets.add_texture(image);
+        let mut draw = |albedo| {
+            let mut material = Material::pbr(Color::WHITE, 0.0, 0.9).with_normal_map(Some(shared));
+            material.texture = Some(albedo);
+            world.scene.get_mut(object).unwrap().material = material;
+            r.screenshot(&world).unwrap()
+        };
+        let dual = draw(shared);
+        let separate = draw(raw);
+        assert!(separate.pixel(32, 32)[2] > 0, "the control must show the blue channel");
+        assert_eq!(dual.pixel(32, 32), separate.pixel(32, 32));
+        assert_eq!(r.textures[shared.0 as usize].texture.format(), COLOR_FORMAT);
+        let normal = r.data_textures[&(world.assets.texture_uid(shared), MapRole::Normal)].texture();
+        let bc = r.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+        assert_eq!(normal.format(), if bc { wgpu::TextureFormat::Bc5RgUnorm } else { DATA_FORMAT });
+        assert_eq!(r.normal_map_is_two_channel(&world.assets, Some(shared.0 as usize)), bc);
+        assert_eq!(r.uploads() - uploads, 3, "two colour textures and a single reusable normal");
+        let (tail, blocks) = Format::Bc5.chain_bytes(128, 128);
+        let rgba = 128 * 128 * 4 + tail;
+        assert_eq!(r.asset_memory_bytes().1 - bytes, (2 * rgba + if bc { blocks } else { rgba }) as u64);
+        let expected = if bc { Vec::new() } else { vec![(bc5.0, NO_BC_SUPPORT), (shared.0, NO_BC_SUPPORT)] };
+        assert_eq!(r.uncompressed_fallbacks(), expected);
     }
 
     /// The BC7 block codec against the device: a colour ramp imported as BC7, uploaded as Bc7RgbaUnormSrgb and drawn

@@ -591,6 +591,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
         }
     }
     let m = Manifest::load(&dir)?;
+    let profile = spark_project::import_profile::ImportProfile::load(&dir)?;
     let title = m.title.clone().unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("game".into()));
     let name = file_name(m.build_name.as_deref().unwrap_or(&title));
     let out_root = out.unwrap_or_else(|| dir.join("dist"));
@@ -651,17 +652,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     let mut links = Vec::new();
     // The output folder may lie inside the game (`--out builds`): an earlier build is never packed into the next one.
     collect(&dir, &dir, &m, &out_real, &mut files, &mut links)?;
-    if !files.iter().any(|path| path == Path::new("main.luau")) {
-        return Err("main.luau would not be shipped. Use a regular entry file and remove it from exclude in game.toml".into());
-    }
-    let shipped: std::collections::BTreeSet<_> = files.iter().filter(|path| !path.starts_with("spark-import")).cloned().collect();
-    files.retain(|path| {
-        let Ok(cache) = path.strip_prefix("spark-import") else { return true };
-        match cache.extension().and_then(|ext| ext.to_str()) {
-            Some("sptex" | "spmdl") => shipped.contains(&cache.with_extension("")),
-            _ => true,
-        }
-    });
+    prepare_game_files(&mut files)?;
     if !installed.required_files.is_empty() {
         let selected: std::collections::BTreeSet<_> = files.iter().collect();
         if let Some(required) = installed.required_files.iter().find(|path| !selected.contains(path)) {
@@ -723,6 +714,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
         ));
         exe_name.clone()
     };
+    verify_pinned_textures(&profile, &stage.dir.join(&first), &files)?;
     if app {
         make_app_bundle(&stage.dir, &name, Path::new(&first), &title, loose, icon.as_ref())?;
     }
@@ -862,7 +854,62 @@ pub(crate) fn file_name(title: &str) -> String {
     if s.is_empty() { "game".into() } else { s }
 }
 
+pub(crate) fn prepare_game_files(files: &mut Vec<PathBuf>) -> Result<(), String> {
+    if !files.iter().any(|path| path == Path::new("main.luau")) {
+        return Err("main.luau would not be shipped. Use a regular entry file and remove it from exclude in game.toml".into());
+    }
+    let shipped: std::collections::BTreeSet<_> = files.iter().filter(|path| !path.starts_with("spark-import")).cloned().collect();
+    files.retain(|path| {
+        let Ok(cache) = path.strip_prefix("spark-import") else { return true };
+        match cache.extension().and_then(|ext| ext.to_str()) {
+            Some("sptex" | "spmdl") => shipped.contains(&cache.with_extension("")),
+            _ => true,
+        }
+    });
+    Ok(())
+}
+
+/// Verify the files that will actually ship, not the originals on disk. A stale
+/// cache or excluded source must not replace the previous player, even with
+/// --skip-check. Only authors opting into export enforcement pay for this pass.
+pub(crate) fn verify_pinned_textures(
+    profile: &spark_project::import_profile::ImportProfile,
+    output: &Path,
+    files: &[PathBuf],
+) -> Result<(), String> {
+    use engine::texture_import::{cache_path, decode};
+    use spark_project::import_profile::FILE;
+
+    if !profile.require_on_export() || !profile.textures().any(|(_, rule)| rule.codec.is_some()) {
+        return Ok(());
+    }
+    let shipped: std::collections::BTreeSet<_> = files.iter().map(|path| path.to_string_lossy().replace('\\', "/")).collect();
+    let pack = if output.is_dir() { None } else { Some(engine::vfs::Pack::open(output)?.ok_or("cannot open the staged player pack")?) };
+    let read = |name: &str| -> Result<Vec<u8>, String> {
+        if !shipped.contains(name) {
+            return Err(format!("{FILE}: '{name}' would not ship. Run 'spark import .' and check paths, case and 'exclude' in game.toml"));
+        }
+        match &pack {
+            Some(pack) => pack.read(name).ok_or_else(|| format!("{FILE}: missing '{name}' in the staged player"))?,
+            None => engine::vfs::read(&output.join(name)),
+        }
+    };
+    for (name, rule) in profile.textures() {
+        let Some(codec) = rule.codec else { continue };
+        let cache = cache_path(Path::new(""), Path::new(name)).ok_or_else(|| format!("{FILE}: invalid asset path '{name}'"))?;
+        let source = read(name)?;
+        let bytes = read(&cache.to_string_lossy().replace('\\', "/"))?;
+        if !decode(&bytes, &source).is_some_and(|(image, mips)| rule.accepts(mips.format, image.width, image.height)) {
+            return Err(format!("{FILE}: stale or invalid {} cache for '{name}'. Run 'spark import .' before building", codec.label()));
+        }
+    }
+    Ok(())
+}
+
 fn skipped(rel: &Path, is_dir: bool, m: &Manifest) -> bool {
+    if rel == Path::new(spark_project::import_profile::FILE) {
+        return true;
+    }
     let name = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if name.starts_with('.') {
         return true;

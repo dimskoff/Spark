@@ -8,6 +8,9 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### CLI
 
+- Use `spark.import.toml` to set a color or normal role and optionally pin a codec for a texture. With
+  `require_on_export = true`, packed, loose and web players check the pinned caches before replacing a build.
+- `spark assets --validate` distinguishes a hand rename from several unclaimed copies with the same hash.
 - A stale process can no longer overwrite progress another Spark process has saved in the same slot.
   `save.flush()` reports a conflict and leaves the losing edits in memory.
 - In the multiplayer starter, press L to leave and H/J to start again. `net.id` is nil until the welcome and
@@ -33,6 +36,8 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Rendering
 
+- Sharing a BC5 texture between a normal map and a color slot no longer drops the source blue or alpha channel
+  or reuses normal-map mips for color.
 - Reflection probes refresh across frames in interactive runs. The renderer keeps one capture in flight and
   prefilters it on a worker on desktop. Removed, edited or replaced probes cannot publish a stale result.
   Screenshots wait for their probes to settle. Captured face rows now match the reflections' world directions.

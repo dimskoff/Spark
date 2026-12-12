@@ -232,7 +232,7 @@ impl TabViewer for Viewer<'_> {
                     ui.label(RichText::new(t("editor.closed")).color(theme::TEXT_DIM));
                 }
             },
-            Tab::Asset(path) => self.assets.ui(ui, self.root, path, self.actions),
+            Tab::Asset(path) => self.assets.ui(ui, self.root, path, self.docs, self.actions),
             Tab::Console => self.console.ui(ui, self.actions),
             Tab::Problems => self.problems.ui(ui, self.actions),
             Tab::Debug => {

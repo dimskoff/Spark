@@ -527,7 +527,7 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "assets",
         title: "Assets, scenes and localization",
-        summary: "Asset ids, scenes and prefabs, localization and loading.",
+        summary: "Asset ids, texture import profiles, scenes and prefabs, localization and loading.",
         sections: &[
             section("Scenes and prefabs", "`.scene` and `.prefab` files: loading, saving, instantiating and spawning a node."),
             section("Assets and their ids", "`spark.assets.toml`, stable ids, renaming, missing-asset errors and `asset()`."),

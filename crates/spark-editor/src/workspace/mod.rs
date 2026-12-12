@@ -62,6 +62,12 @@ pub enum Action {
     OpenFile(PathBuf),
     /// Open in the code editor even if the file has a preview (`.gltf`).
     OpenText(PathBuf),
+    /// One preview control changed. None removes the override; it never creates an empty profile.
+    TextureImport {
+        image: PathBuf,
+        expected: Option<spark_project::import_profile::TextureRule>,
+        rule: Option<spark_project::import_profile::TextureRule>,
+    },
     /// Open and go to a line; relative paths are relative to the project.
     OpenAt(PathBuf, u32),
     Save(PathBuf),
@@ -393,6 +399,11 @@ impl Workspace {
             }
             None => {}
         }
+        // A crash before the first profile Save leaves no file for the explorer to open.
+        let profile = root.join(spark_project::import_profile::FILE);
+        if !profile.exists() && ws.drafts.read_scene(&profile, SceneDraftKind::Text, None).is_some() {
+            ws.open_file(&profile, None, toasts);
+        }
         if let Some(scene) = first_scene(&root) {
             ws.open_scene(&scene, toasts);
         }
@@ -407,13 +418,18 @@ impl Workspace {
             "insert" => self.palette.open(palette::Mode::Insert),
             "game" => self.show_tab(Tab::Viewport),
             "profiler" => self.show_tab(Tab::Profiler),
-            step if step.starts_with("tilemap:") => {
-                let path = self.project.root.join(step.trim_start_matches("tilemap:"));
+            step if step.starts_with("tilemap:") || step.starts_with("asset:") => {
+                let Some((kind, relative)) = step.split_once(':') else { return };
+                let path = self.project.root.join(relative);
                 if let Ok(file) = path.canonicalize()
                     && self.project.root.canonicalize().is_ok_and(|root| file.starts_with(root))
-                    && tilemap::is_map(&file)
+                    && match kind {
+                        "tilemap" => tilemap::is_map(&file),
+                        "asset" => assets::kind(&file).is_some(),
+                        _ => false,
+                    }
                 {
-                    self.open_file(&path, None, &mut Toasts::default());
+                    self.open_file(&path, None, toasts);
                 }
             }
             "play" | "external" => {

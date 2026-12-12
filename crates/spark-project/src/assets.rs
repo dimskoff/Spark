@@ -31,7 +31,8 @@ pub mod validate;
 pub const REGISTRY_FILE: &str = "spark.assets.toml";
 
 /// Folders that never hold assets of the game.
-const SKIP_DIRS: &[&str] = &["dist", "target", "node_modules", "screenshots", "docs", "tests"];
+/// Directory names ignored by the scanner and by the editor's import toolbar.
+pub const SKIP_DIRS: &[&str] = &["dist", "target", "node_modules", "screenshots", "docs", "tests"];
 
 /// `(extension, kind)` of every file the registry tracks.
 const KINDS: &[(&str, &str)] = &[
