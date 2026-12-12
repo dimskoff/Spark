@@ -115,6 +115,13 @@ impl Pack {
         self.entries.contains_key(&name.to_lowercase())
     }
 
+    /// A packed folder exists if at least one entry descends from it. Check once when opening a
+    /// streamed world, never once per cell. Compare an entire component (not `world2` for `world`).
+    pub fn contains_dir(&self, name: &str) -> bool {
+        let prefix = format!("{}/", name.trim_end_matches('/').to_lowercase());
+        self.entries.keys().any(|key| key.starts_with(&prefix))
+    }
+
     /// Contents of one packed file (`name` is case-insensitive, '/' separated).
     pub fn read(&self, name: &str) -> Option<Result<Vec<u8>, String>> {
         let e = self.entries.get(&name.to_lowercase())?;
@@ -542,6 +549,9 @@ mod tests {
         assert_eq!(pack.read("SRC/player.luau").unwrap().unwrap(), b"return {}");
         assert_eq!(pack.read("assets/a.png").unwrap().unwrap(), vec![1, 2, 3]);
         assert!(pack.read("nope").is_none());
+        assert!(pack.contains_dir("ASSETS"));
+        assert!(!pack.contains_dir("asset"));
+        assert!(!pack.contains_dir("assets/a.png"));
         assert_eq!(pack.names().len(), 3);
         std::fs::write(dir.join("plain.exe"), &exe).unwrap();
         assert!(Pack::open(&dir.join("plain.exe")).unwrap().is_none());

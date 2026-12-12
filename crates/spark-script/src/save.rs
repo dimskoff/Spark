@@ -687,6 +687,25 @@ mod tests {
     }
 
     #[test]
+    fn isolated_save_failure_survives_a_restart_into_a_clean_vm() {
+        use spark_core::{Game, World, run_frame_fixed};
+
+        let dir = temp("bad-slot-restart");
+        let main = dir.join("main.luau");
+        std::fs::write(&main, "function start() save.set('clicks', 1); restart() end").unwrap();
+        let mut game = crate::ScriptGame::new(&main).hot_reload(false).isolated_save_path(dir.clone());
+        let mut world = World::new();
+        game.start(&mut world);
+        assert!(game.error().is_none(), "{:?}", game.error());
+        std::fs::write(&main, "function start() group({ name = 'Restarted' }) end").unwrap();
+        run_frame_fixed(&mut game, &mut world, 1.0 / 60.0, 1.0 / 60.0);
+        assert!(world.scene.find("Restarted").is_some());
+        assert!(game.flush_outputs().unwrap_err().contains("cannot read"));
+        drop(game);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn restart_keeps_a_checkpoint_per_game_and_retries_from_the_last_good_load() {
         use spark_core::{Game, World, run_frame_fixed};
 

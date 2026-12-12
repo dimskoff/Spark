@@ -219,6 +219,9 @@ pub fn free_model(world: &mut World, id: ModelId) -> Result<(), String> {
         own.extend(world.assets.model_recipes(&path).map(|(mesh, _)| mesh));
         images.extend(world.assets.model_images(&path));
     }
+    if !images.is_empty() && world.particles.tail_textures(&world.scene).any(|(_, texture)| images.contains(&texture)) {
+        return Err("particle effects still use an image from this model".into());
+    }
     let copies: Vec<MeshId> = {
         let a = &world.animator;
         let made = a.instances.values().filter(|i| i.model == id).flat_map(|i| i.parts.iter().map(|p| p.mesh));

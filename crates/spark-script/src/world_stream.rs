@@ -20,6 +20,7 @@ use mlua::{Function, Lua, Table, Value};
 use spark_core::assets::LevelAssets;
 use spark_core::doc::{Environment, FileKind, FileNode, SceneFile, asset_path, instantiate, textures_in_use};
 use spark_core::texture_import::{self, TextureMips};
+use spark_core::vfs;
 use spark_core::{CubemapId, ImageData, ModelId, ObjectId, StreamStats, TextureId, World};
 use spark_scene::{CellGrid, FsLoader, WorldManifest, expand, load_scene};
 
@@ -76,10 +77,13 @@ impl Owned {
         self.cubemaps.extend(created.cubemaps);
     }
 
-    fn clear(&mut self) {
-        self.textures.clear();
-        self.models.clear();
-        self.cubemaps.clear();
+    fn return_to_level(&mut self, world: &mut World) {
+        let surviving = std::mem::take(self);
+        world.assets.keep_for_level(LevelAssets {
+            textures: surviving.textures.into_iter().filter_map(|(id, uid)| (world.assets.texture_uid(id) == uid).then_some(id)).collect(),
+            models: surviving.models.into_iter().collect(),
+            cubemaps: surviving.cubemaps.into_iter().collect(),
+        });
     }
 }
 
@@ -137,6 +141,17 @@ struct WorldStream {
     seen: BTreeSet<(i32, i32)>,
     worker: Option<Worker>,
     owned: Owned,
+    // Inspect only the detached owners tracked during an unload, not the entire scene each frame.
+    fading: Vec<ObjectId>,
+}
+
+// The stream is discovered by directory and coordinate, not by an authored reference to each cell.
+// Missing packed cells must stay empty, even when a loose world from another game sits beside the executable.
+fn has_stream_file(root: &Path, path: &str) -> bool {
+    if let Some(pack) = vfs::mounted_pack(root) {
+        return pack.contains(path);
+    }
+    vfs::jail(root, path).is_ok_and(|full| vfs::is_file(&full))
 }
 
 impl WorldStream {
@@ -157,11 +172,20 @@ impl WorldStream {
             return Err(format!("world.stream: folder must stay inside the game folder, got '{folder}'"));
         }
         let folder = folder.to_string();
-        let dir = spark_core::vfs::jail(&world.assets.root, &folder).map_err(|e| format!("world.stream: {e}"))?;
-        if !dir.is_dir() {
+        let root = &world.assets.root;
+        let dir = vfs::jail(root, &folder).map_err(|e| format!("world.stream: {e}"))?;
+        if cfg!(target_arch = "wasm32") {
+            return Err("world.stream: background cell loading requires a desktop player".into());
+        }
+        let packed = vfs::mounted_pack(root);
+        if !packed.map_or_else(|| dir.is_dir(), |pack| pack.contains_dir(&folder)) {
             return Err(format!("world.stream: '{folder}' is not a folder in the game"));
         }
-        let manifest = WorldManifest::load(&dir).map_err(|e| format!("world.stream: {e}"))?;
+        let manifest = if packed.is_some_and(|pack| !pack.contains(&format!("{folder}/{}", spark_scene::WORLD_MANIFEST_FILE))) {
+            WorldManifest::default()
+        } else {
+            WorldManifest::load(&dir).map_err(|e| format!("world.stream: {e}"))?
+        };
         let grid = manifest.grid();
         if let Some(current) = &self.config
             && current.folder == folder
@@ -171,12 +195,15 @@ impl WorldStream {
             self.update_stats(world);
             return Ok(());
         }
+        let worker = spawn_worker()?;
         self.unload_all(world);
-        self.owned.clear();
+        if self.fading.is_empty() {
+            self.owned.return_to_level(world);
+        }
         self.seen.clear();
         self.ready.clear();
         self.requested.clear();
-        self.worker = Some(spawn_worker());
+        self.worker = Some(worker);
         self.config = Some(Config { folder: folder.clone(), grid, radius, budget, target });
         if let Err(error) = self.load_persistent(world, &folder) {
             self.config = None;
@@ -191,8 +218,7 @@ impl WorldStream {
 
     fn load_persistent(&mut self, world: &mut World, folder: &str) -> Result<(), String> {
         let path = format!("{folder}/{}", spark_scene::PERSISTENT_SCENE);
-        let full = spark_core::vfs::jail(&world.assets.root, &path).map_err(|e| format!("world.stream: {e}"))?;
-        if !spark_core::vfs::is_file(&full) {
+        if !has_stream_file(&world.assets.root, &path) {
             return Ok(());
         }
         let mut files = FsLoader::new(world.assets.root.clone(), true);
@@ -214,7 +240,9 @@ impl WorldStream {
         self.requested.clear();
         self.ready.clear();
         self.seen.clear();
-        self.owned.clear();
+        if self.fading.is_empty() {
+            self.owned.return_to_level(world);
+        }
         world.stream = StreamStats::default();
     }
 
@@ -257,6 +285,14 @@ impl WorldStream {
     }
 
     fn pump(&mut self, world: &mut World, events: &mut Vec<(String, (i32, i32))>) {
+        // This runs even after world.stop(). A final sweep releases the old image once
+        // its last tail is gone; still shared assets pass to the level on shutdown.
+        if self.fading.iter().any(|id| world.particles().get(*id).is_none_or(|e| e.count() == 0)) {
+            self.free_assets(world);
+            if self.config.is_none() && self.fading.is_empty() {
+                self.owned.return_to_level(world);
+            }
+        }
         let Some(config) = self.config.clone() else { return };
         if let Some(worker) = &self.worker {
             while let Ok(msg) = worker.results.try_recv() {
@@ -345,11 +381,7 @@ impl WorldStream {
                 continue;
             }
             let path = format!("{}/{}", config.folder, config.grid.file_name(cell));
-            let Ok(full) = spark_core::vfs::jail(&world.assets.root, &path) else {
-                self.seen.insert(cell);
-                continue;
-            };
-            if !spark_core::vfs::is_file(&full) {
+            if !has_stream_file(&world.assets.root, &path) {
                 // An empty cell is legal: a world need not be a full rectangle.
                 self.seen.insert(cell);
                 continue;
@@ -401,7 +433,14 @@ impl WorldStream {
 
     /// Drops owned assets that no remaining object, sky or pinned handle uses.
     fn free_assets(&mut self, world: &mut World) {
-        let used = textures_in_use(&world.scene);
+        let mut used = textures_in_use(&world.scene);
+        self.fading.clear();
+        for (owner, texture) in world.particles().tail_textures(&world.scene) {
+            if self.owned.textures.contains_key(&texture) || (!self.owned.models.is_empty() && world.assets.texture_is_embedded(texture)) {
+                used.insert(texture);
+                self.fading.push(owner);
+            }
+        }
         let sky = world.scene.sky.and_then(|s| s.cubemap);
         self.owned.models.retain(|&id| {
             world.assets.model(id).is_some()
@@ -429,7 +468,7 @@ impl WorldStream {
     }
 }
 
-fn spawn_worker() -> Worker {
+fn spawn_worker() -> Result<Worker, String> {
     let (jobs, job_rx) = mpsc::channel::<JobMsg>();
     let (result_tx, results) = mpsc::channel::<Msg>();
     let spawned = std::thread::Builder::new().name("spark-world-stream".into()).spawn(move || {
@@ -444,15 +483,13 @@ fn spawn_worker() -> Worker {
             }
         }
     });
-    if let Err(error) = spawned {
-        log::warn!("world.stream: could not start the loading thread: {error}");
-    }
-    Worker { jobs, results }
+    spawned.map_err(|error| format!("world.stream: could not start the loading thread: {error}"))?;
+    Ok(Worker { jobs, results })
 }
 
 fn load_cell(job: &Job) -> Result<CellPayload, String> {
-    let full = spark_core::vfs::jail(&job.root, &job.path)?;
-    let text = spark_core::vfs::read_string(&full)?;
+    let full = vfs::jail(&job.root, &job.path)?;
+    let text = vfs::read_string(&full)?;
     let file = spark_scene::parse(&text).map_err(|e| e.to_string())?.file;
     let mut files = FsLoader::new(job.root.clone(), true);
     let doc = expand(&file, &mut files, &|_| false).map_err(|e| e.to_string())?;
@@ -499,17 +536,17 @@ fn decode_assets(root: &Path, doc: &SceneFile) -> (PreparedTextures, PreparedMod
     }
     let mut textures = Vec::new();
     for path in texture_paths {
-        let Ok(full) = spark_core::vfs::jail(root, &path) else { continue };
-        let Ok(bytes) = spark_core::vfs::read(&full) else { continue };
+        let Ok(full) = vfs::jail(root, &path) else { continue };
+        let Ok(bytes) = vfs::read(&full) else { continue };
         if let Ok((image, mips)) = texture_import::load(root, &full, &bytes) {
             textures.push((path, image, mips));
         }
     }
     let mut models = Vec::new();
     for path in model_paths {
-        let Ok(full) = spark_core::vfs::jail(root, &path) else { continue };
-        let Ok(bytes) = spark_core::vfs::read(&full) else { continue };
-        let stamp = spark_core::vfs::modified(&full);
+        let Ok(full) = vfs::jail(root, &path) else { continue };
+        let Ok(bytes) = vfs::read(&full) else { continue };
+        let stamp = vfs::modified(&full);
         if let Ok(prepared) = spark_core::assets::PreparedModel::from_bytes(full, stamp, &bytes) {
             models.push((path, prepared));
         }
@@ -701,4 +738,35 @@ pub(crate) fn pump(lua: &Lua) -> LuaResult<()> {
         crate::runtime::emit(lua, &event, mlua::MultiValue::from_vec(vec![value]))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spark_core::particles::{self, ParticleSpec};
+
+    #[test]
+    fn stopping_with_a_fresh_burst_keeps_its_image_until_the_tail_expires() {
+        let mut world = World::new();
+        let texture = world.assets.add_texture(ImageData::solid(spark_core::Color::RED));
+        let uid = world.assets.texture_uid(texture);
+        let root = world.spawn_empty();
+        let emitter = world.spawn_empty();
+        world.scene.set_parent(emitter, Some(root)).unwrap();
+        particles::attach(&mut world, emitter, ParticleSpec { texture: Some(texture), life: [0.2; 2], ..Default::default() });
+        let mut stream = WorldStream::default();
+        stream.loaded.insert((0, 0), LoadedCell { root });
+        stream.owned.textures.insert(texture, uid);
+        // The script bursts and stops in cell_loaded before a draw object exists.
+        assert!(particles::burst(&mut world, emitter, 1));
+        stream.stop(&mut world);
+        assert_eq!(world.assets.texture_uid(texture), uid);
+        particles::update(&mut world, 0.1);
+        stream.pump(&mut world, &mut Vec::new());
+        assert_eq!(world.assets.texture_uid(texture), uid);
+        particles::update(&mut world, 0.2);
+        stream.pump(&mut world, &mut Vec::new());
+        assert_ne!(world.assets.texture_uid(texture), uid);
+        assert!(stream.fading.is_empty());
+    }
 }

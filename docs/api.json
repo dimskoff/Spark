@@ -5199,7 +5199,7 @@
         {
           "name": "count",
           "ty": "number",
-          "doc": "Particles alive right now."
+          "doc": "Particles alive right now, including the ones fading after their owner was destroyed."
         }
       ],
       "methods": [
@@ -5214,7 +5214,7 @@
             }
           ],
           "ret": "()",
-          "doc": ""
+          "doc": "Requires a live emitter. Bursts and writes to emitting or rate fail after its owner is gone."
         },
         {
           "name": "remove",
@@ -8140,6 +8140,13 @@
             "ty": "Color",
             "doc": ""
           }
+        },
+        {
+          "Field": {
+            "name": "CYAN",
+            "ty": "Color",
+            "doc": ""
+          }
         }
       ],
       "doc": ""
@@ -8877,7 +8884,7 @@
               }
             ],
             "ret": "()",
-            "doc": "Loads cells within `radius` of the camera (or `target`) and unloads them beyond radius + 1. Loading happens on a\nbackground thread; a frame instantiates at most `budget` cells. Calling it again with the same folder and cell\nsize only changes the options."
+            "doc": "Loads cells within `radius` of the camera (or `target`) and unloads them beyond radius + 1. Loading happens on a\nbackground thread; a frame instantiates at most `budget` cells. Calling it again with the same folder and cell\nsize only changes the options. Desktop players read cells directly from the packed game; Web has no cell worker."
           }
         },
         {

@@ -1,6 +1,7 @@
 # 0014 World update phases
 
-Status: accepted; the first slice (frame phases) and slice 2 (the 3D physics field) are done. Date: 2026-12-08.
+Status: accepted. Frame phases, the 3D physics accessors and the particle ownership boundary are in place.
+Adopted 2026-12-08; particles updated 2026-12-12.
 Roadmap: W3-WORLD (`docs/dev/ROADMAP.md:75`).
 
 ## Context
@@ -185,10 +186,12 @@ the acceptance of W3-WORLD (no behavior change) applies to every one of them. Ea
    stay the public path. Table: `Animator::instances` and `gpu_jobs` stay private. Cleanup: the frame hands
    `animation::update` the ids destroyed since the last frame (`Scene::take_destroyed`, added by
    slice 7) and the scan at `animation.rs:596` goes away.
-2. **Particles.** Field `World.particles` (`world.rs:91`). API: `World::particles()`. Table:
-   `Particles::emitters` stays private. Cleanup: `particles::sync` and `update` receive the
-   destroyed ids instead of reading `emitter` components off the scene (`particles.rs:456-476`) and the
-   emitter's draw object goes with them (`:540-542`).
+2. **Particles (ownership implemented).** Read `World::particles()`. Start or pause births with
+   `World::set_particle_emitting`; use `particles::attach`, `burst` and `remove` for the other controls.
+   `World::destroy_object` passes the final transform down the removed subtree once. The existing update
+   loop drains detached effects without a separate stop pass, preserving their last transform and retaining
+   any streamed sprite until the effect expires. Explicit `sync` after commands and restores still reconciles
+   components through the sparse runtime index. A frame-wide destruction list for other systems remains open.
 3. **Nav.** Field `World.nav` (`world.rs:93`). API: `World::nav()`; `nav::go`,
    `nav::stop`, `nav::update` stay. Table: `Nav::agents` stays private. Cleanup: the destroyed
    ids replace the scene check in `nav::update` (`nav.rs:484`).

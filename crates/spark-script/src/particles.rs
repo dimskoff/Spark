@@ -87,13 +87,10 @@ struct LuaParticles(ObjectId);
 
 impl UserData for LuaParticles {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
-        f.add_field_method_get("count", |lua, this| with(lua, |w| Ok(w.particles.get(this.0).map_or(0, |e| e.count()))));
-        f.add_field_method_get("emitting", |lua, this| with(lua, |w| Ok(w.particles.get(this.0).is_some_and(|e| e.emitting))));
+        f.add_field_method_get("count", |lua, this| with(lua, |w| Ok(w.particles().get(this.0).map_or(0, |e| e.count()))));
+        f.add_field_method_get("emitting", |lua, this| with(lua, |w| Ok(w.particles().get(this.0).is_some_and(|e| e.emitting))));
         f.add_field_method_set("emitting", |lua, this, on: bool| {
-            with(lua, |w| {
-                w.particles.get_mut(this.0).ok_or_else(|| rt("particles: the emitter is gone"))?.emitting = on;
-                Ok(())
-            })
+            with(lua, |w| if w.set_particle_emitting(this.0, on) { Ok(()) } else { Err(rt("particles: the emitter is gone")) })
         });
         // The rate is a field of the `particles` component (what the scene file and the inspector edit); the
         // running emitter picks it up on the next frame.

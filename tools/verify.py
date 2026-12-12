@@ -148,7 +148,7 @@ class Gate:
             try:
                 reason = action()
                 status = "passed"
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
+            except (OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile, tarfile.TarError) as error:
                 status, reason = "failed", str(error)
         row = dict(name=name, status=status, required=required, seconds=round(time.monotonic() - started, 2))
         if reason is not None:
@@ -593,17 +593,72 @@ def pack_and_launch(spark, scene, work, env):
     return "the packed render matches its committed golden, from a directory with only the executable"
 
 
+def standalone_player(spark, project, work, env):
+    output = work / (project.name + " build")
+    report = json.loads(run(spark, "build", project, "--out", output, "--json",
+                            cwd=work, env=env, timeout=180, capture=True))
+    executable, = (Path(artifact["path"]) for artifact in report["artifacts"] if artifact["kind"] == "executable")
+    archive, = (Path(artifact["path"]) for artifact in report["artifacts"] if artifact["kind"] == "archive")
+    installed = work / (project.name + " installed")
+    installed.mkdir()
+    packed = installed / executable.name
+    # Test what the player receives, not the adjacent build output. Extract only the expected regular file.
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as bundle:
+            entry, = (item for item in bundle.infolist() if item.filename == packed.name)
+            mode = entry.external_attr >> 16
+            if not stat.S_ISREG(mode):
+                raise ValueError(f"{packed.name} is not a regular file in {archive.name}")
+            with bundle.open(entry) as src, packed.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+    else:
+        with tarfile.open(archive, "r:gz") as bundle:
+            entry, = (item for item in bundle if item.name == packed.name)
+            if not entry.isfile():
+                raise ValueError(f"{packed.name} is not a regular file in {archive.name}")
+            mode = entry.mode
+            with bundle.extractfile(entry) as src, packed.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+    if checksum(packed) != checksum(file(executable)):
+        raise ValueError(f"{packed.name} differs from the player in {archive.name}")
+    if not WINDOWS:
+        if mode & 0o111 != 0o111:
+            raise ValueError(f"{packed.name} is missing execute permissions in {archive.name}")
+        packed.chmod(mode & 0o755)
+    return packed
+
+
+def pack_and_stream_world(spark, work, env):
+    """The ordinary example check runs loose. The shipped player has no physical world/ directory."""
+    project = work / "streamed world"
+    copy_example(ROOT / "examples/open-world", project)
+    packed = standalone_player(spark, project, work, env)
+    # Cross the unload hysteresis band, then let the background loader catch up. Read the engine's
+    # streaming counters directly, without modifying the sample or parsing its on-screen text.
+    replay = work / "fly forward.txt"
+    replay.write_text("60 key down w\n190 key up w\n", encoding="ascii")
+    metrics = json.loads(run(packed, "--headless", "--bench", "--frames", "256", "--size", "320x180",
+                             "--input", replay, "--save-file", work / "streamed world.json",
+                             cwd=packed.parent, env=env, timeout=120, capture=True))
+    stats = metrics.get("stream")
+    required = {"active", "cell_size", "errors", "cells_loading", "cells_pending", "cells_loaded", "unloads",
+                "loads", "max_cells_per_frame", "budget"}
+    if not isinstance(stats, dict) or not required.issubset(stats) or not metrics.get("gpu"):
+        raise ValueError("the standalone player did not report its stream statistics and GPU")
+    expected = tomllib.loads(file(project / "world/world.toml").read_text(encoding="utf-8"))["world"]["cell_size"]
+    if (not stats["active"] or stats["cell_size"] != expected or stats["errors"] or stats["cells_loading"]
+            or stats["cells_pending"] or stats["cells_loaded"] <= 0 or stats["unloads"] <= 0
+            or stats["loads"] - stats["unloads"] != stats["cells_loaded"]
+            or not 0 < stats["max_cells_per_frame"] <= stats["budget"]):
+        raise ValueError(f"the standalone player did not traverse the {expected} m grid cleanly: {stats}")
+    return {"player_sha256": checksum(packed), "gpu": metrics["gpu"], "stream": stats}
+
+
 def pack_and_restart_save_demo(spark, work, env):
     project = work / "save demo project"
     copy_example(ROOT / "examples/06-save", project)
-    output = work / "save demo build"
-    report = json.loads(run(spark, "build", project, "--out", output, "--no-zip", "--json",
-                            cwd=work, env=env, timeout=180, capture=True))
-    executable, = (Path(artifact["path"]) for artifact in report["artifacts"] if artifact["kind"] == "executable")
-    installed = work / "save demo installed"
-    installed.mkdir()
-    packed = installed / executable.name
-    shutil.copy2(file(executable), packed)
+    packed = standalone_player(spark, project, work, env)
+    installed = packed.parent
     replay = work / "click input.txt"
     replay.write_text("1 key down space\n2 key up space\n", encoding="ascii")
     slots = [work / "isolated save.json", work / "isolated save.dat"]
@@ -616,7 +671,8 @@ def pack_and_restart_save_demo(spark, work, env):
                 raise ValueError(f"packed save demo {save_file.name}: expected {expected} clicks, got {actual}")
     # A directory is not a valid output. A logged write error must not masquerade as success.
     failed = subprocess.run([*command, installed], cwd=installed, env=env, timeout=120, capture_output=True)
-    if failed.returncode != 1 or b"cannot read" not in failed.stdout + failed.stderr:
+    diagnostics = failed.stdout + failed.stderr
+    if failed.returncode != 1 or b"cannot read" not in diagnostics or b"run ended (exit 0)" in diagnostics:
         raise ValueError(f"bad save destination did not report an I/O failure (exit {failed.returncode})")
     return "two independent slots survived restarts; an unreadable path failed the packed player"
 
@@ -634,6 +690,13 @@ def make_install_kit(archive, gate):
     inputs = [TOOLS / "verify.py", TOOLS / "release-matrix.toml", ROOT / "Cargo.toml", ROOT / "rust-toolchain.toml",
               ROOT / ("install.ps1" if WINDOWS else "install.sh"), PACK_GOLDEN,
               ROOT / "examples/06-save/game.toml", ROOT / "examples/06-save/main.luau"]
+    # Include the published example, never a project folder wholesale (tests, saves or editor state).
+    sample = ROOT / "examples/open-world"
+    world = sample / "world"
+    cells = sorted(p for p in world.iterdir() if re.fullmatch(r"cell_-?[0-9]+_-?[0-9]+\.scene", p.name))
+    if not cells:
+        raise ValueError("the install kit needs a streamed cell to check the packed player")
+    inputs.extend([sample / "game.toml", sample / "main.luau", world / "world.toml", world / "persistent.scene", *cells])
     path = archive.parent / f"spark-{host}-{manifest['sha'][:12]}-install-check.zip"
     with zipfile.ZipFile(path, "w") as kit:
         for src in inputs:
@@ -699,6 +762,7 @@ def install_smoke(archive):
                    lambda: run(editor, "--smoke", scene, cwd=work, env=env, timeout=120), needs=ready and gpu)
         gate.check("render exported game in isolation", lambda: pack_and_launch(spark, scene, work, env), needs=ready and gpu)
         gate.check("packed game saves across processes", lambda: pack_and_restart_save_demo(spark, work, env), needs=gpu)
+        gate.check("packed game streams world cells", lambda: pack_and_stream_world(spark, work, env), needs=gpu)
     return gate.finish()
 
 
@@ -1167,6 +1231,9 @@ def verify_candidate(args, gate, fixtures):
                    needs=installed and game_ready and gpu)
         gate.check("packed game saves across processes", lambda: pack_and_restart_save_demo(spark, work, isolated),
                    needs=installed and gpu)
+        gate.check("packed game streams world cells", lambda: pack_and_stream_world(spark, work, isolated),
+                   needs=installed and gpu)
+
         def cli_end_to_end():
             shell = find_shell()
             # Use this gate's Python, not a WindowsApps alias. Keep Git's POSIX utilities

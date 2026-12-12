@@ -92,7 +92,7 @@ pub struct World {
     pub gpu_skinning_max_bytes: u64,
     pub gpu_skinning_max_workgroups: u32,
     /// Particle emitters (see [`crate::particles`]).
-    pub particles: crate::particles::Particles,
+    pub(crate) particles: crate::particles::Particles,
     /// Ribbons behind objects, camera-facing or flat on the ground (see [`crate::trail`]).
     pub trails: crate::trail::Trails,
     /// World-space polyline ribbons made by scripts (see [`crate::trail`]).
@@ -166,6 +166,18 @@ impl World {
         &mut self.physics
     }
 
+    /// Running emitters, including fading effects whose scene object has gone.
+    pub fn particles(&self) -> &crate::particles::Particles {
+        &self.particles
+    }
+
+    /// Start or pause births on a live emitter. Detached effects may finish but cannot restart.
+    pub fn set_particle_emitting(&mut self, owner: ObjectId, emitting: bool) -> bool {
+        let Some(emitter) = self.particles.attached_mut(&self.scene, owner) else { return false };
+        emitter.emitting = emitting;
+        true
+    }
+
     /// Adds an object with a mesh and material. Returns its handle.
     pub fn spawn(&mut self, mesh: MeshId, material: Material) -> ObjectId {
         let mut object = Object::empty();
@@ -179,7 +191,19 @@ impl World {
     /// `ObjectId`-keyed subsystem side-tables (animation, destruction, nav, particles, ragdolls,
     /// 2D skeletons, trails). Returns `false` if the object did not exist.
     pub fn destroy_object(&mut self, id: ObjectId) -> bool {
-        let removed = self.scene.destroy_collect(id);
+        let removed = if self.particles.is_empty() {
+            self.scene.destroy_collect(id)
+        } else {
+            // Keep the final pose even if a script moved and destroyed a parent in a single frame.
+            // No scans of unrelated emitters, no world_matrix lookup after an ancestor has gone.
+            let parent = self.scene.get(id).and_then(Object::parent);
+            let base = parent.map_or(glam::Mat4::IDENTITY, |p| self.scene.world_matrix(p));
+            self.scene.destroy_collect_with(id, base, |oid, object, inherited| {
+                let pose = inherited * object.local_matrix();
+                self.particles.remove_object(oid, pose);
+                pose
+            })
+        };
         if removed.is_empty() {
             return false;
         }
@@ -188,7 +212,6 @@ impl World {
             self.animator.remove_object(oid);
             self.destruction.remove_object(oid);
             self.nav.remove_object(oid);
-            self.particles.remove_object(oid);
             self.path_followers.remove_object(oid);
             self.physics.remove_object(oid);
             self.physics2d.remove_object(oid);

@@ -9,9 +9,9 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   reload and restart, timers, object events and separate 2D and 3D physics. The frame's phases are data
   (`crates/spark-core/src/phases.rs`): `frame_schedule` declares the order, `World::phases()` reports what ran, and a
   test holds the executed list equal to the declaration for a windowed, a headless, a `check` and a `test` frame
-  ([ADR 0014](adr/0014-world-phases.md)). `World` is still mostly a public-field bag: the 3D physics state now sits
-  behind `World::physics()` / `physics_mut()` (`crates/spark-core/src/world.rs:79`), and every other subsystem moves
-  the same way, one slice at a time.
+  ([ADR 0014](adr/0014-world-phases.md)). `World` still exposes most subsystem state directly. The 3D physics state is behind
+  `World::physics()` / `physics_mut()`, and particle effects are read via `World::particles()`. Starting or
+  pausing births goes through `World::set_particle_emitting` so a detached emitter cannot be restarted.
 - **Authoring.** Text scenes and prefabs, stable document IDs, the desktop editor, undo/redo,
   recovery drafts, asset references and previews: material, animation and particles now preview in
   the editor without running the game. File-based MCP can read and apply commands to scenes with a
@@ -138,6 +138,35 @@ runtime-component indexes (one run of each optimized test binary). This is not a
 A standalone desktop gate requires both the catalog of gameplay scenarios and the evaluator inputs. This
 source snapshot lacks those private fixtures. The [extended check](RELEASING.md#private-fixture-run-not-a-self-contained-release)
 pins their bytes and reports `self_contained: false` separately. It is not a release pass.
+
+On 2026-12-12, Windows x64 `desktop-external` passed on an immutable export of `bbea311`: 195 checks
+and one optional skip (symlink privilege), including 1,199 tests in each of debug and release, 14 required
+GPU tests, 46 examples, 14 gameplay scenarios and 29 golden comparisons. The 14 scenarios and 86 evaluator
+files were external inputs. The desktop ZIP (SHA-256
+`549e607ade048e36849baf754510e7528711a6b45d62939258b6464d00d3b6d4`) also passed the 31-step install kit on
+**the same PC**. This did not cover a second machine or any subsequent changes. Additional trials exposed
+packed world streaming, local particle lifetime, off-camera lighting and save-on-restart bugs on this build.
+
+Separate headless release runs on that revision (GTX 1660 SUPER, Vulkan, NVIDIA 617.42) measured p95/p99
+after a 10% warm-up. The outdoor rig route at 1920×1080 took 8.350/8.823 ms over 1,383 frames. At 960×540
+the harbour took 5.731/6.276 ms over 2,916 frames and the gallery 2.127/2.419 ms over 1,944 frames.
+Gallery probe refresh took 8.355/8.662 ms across 375 warm asynchronous publications, with no failures or
+blocking completions. These are local scene measurements, not GPU timestamps or windowed frame rates.
+Use separate capture and measurement runs: `--screenshot-every` draws again and can finish probes outside
+the timed frame. The raw `--bench` JSON flags such runs with `measurement_warning` and `capture_draws`.
+
+A subsequent Windows development pair (no embedded revision, CLI SHA-256
+`24e4a698ebdd7b6a99be82dd0ac67486c60922beee3a3227588f701fe7340e92`, editor SHA-256
+`0f50ebf656254c5f393781f5f177809b6d30090f336ae726b486049d42792149`) exercised those fixes and new workflows:
+
+- Extracting **only** the open-world player into an empty folder loaded the same 20 cells and 78 objects as
+  the loose project after 60 frames. A stale folder next to the executable did not override the packaged maps.
+- A mirror showed the red point light and blue spot light behind the camera. A moving parent left its final
+  particle burst at the destruction point, not at the origin. A failed explicit save before restart exited 1.
+- A platformer map with both an embedded atlas and a shared `.tsj` opened directly in the editor and Play.
+  The packed game restarted on the new platform with high contrast and a best score of one coin intact.
+- A separate packed client used the address field to join `spark serve` over loopback UDP, left, rejoined as
+  peer 3 instead of 2 and moved its new cube. This did not test a route between machines.
 
 The historical [desktop gate](RELEASING.md) passed on Windows 11 x64 at `dbee85f` (2026-12-08): 94 of 95 checks and
 one documented skip (symlink creation unavailable). That report does not verify subsequent commits. This preview

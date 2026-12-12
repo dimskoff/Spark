@@ -182,7 +182,7 @@ same text is the error the game prints, the error the editor shows in place of t
   `math.rad(30)`; a spot `angle` outside 1 .. 179 degrees is an error too.
 - Rotation as a vector is Euler `vec3(pitch, yaw, roll)` = rotation around X, Y, Z (applied Y, then X, then Z).
 - Colors are sRGB 0..1. Anywhere a color is expected you can pass: `"red"`, `"#ff8800"`, `"#f80"`, `0xff8800`,
-  `Color.rgb(1, 0.5, 0)`, `vec3(1, 0.5, 0)` or `{1, 0.5, 0}`. Names: white black gray grey red green blue yellow orange purple pink brown sky.
+  `Color.rgb(1, 0.5, 0)`, `vec3(1, 0.5, 0)` or `{1, 0.5, 0}`. Names: white black gray grey red green blue yellow orange purple pink brown sky cyan.
 - Vectors are native Luau vectors: `+ - * /` work (`v * 2`, `a + b`), components `v.x v.y v.z` are read-only
   (create a new one instead: `obj.position = vec3(obj.x, 5, obj.z)` or `obj.y = 5`).
 - The rules behind the first API areas (units, coordinate spaces, lifetime, defaults and errors) are in
@@ -768,6 +768,9 @@ local stats = world.stats()   -- same numbers as the `stream` member of spark be
 - `world.cells()` lists the loaded cells in X then Z order; `world.stats()` returns the counters
   (`cells_loaded`, `cells_loading`, `cells_pending`, `loads`, `unloads`, `errors`, `max_cells_per_frame`).
 - `world.stop()` unloads every cell (objects of `persistent.scene` stay) and clears the stream.
+- Desktop players can stream directly from a packed executable. Include the world folder in the build. Missing
+  cells, the optional manifest and the persistent scene are not borrowed from loose files beside the executable.
+  Web players cannot run the background cell loader.
 - A cell that is missing is empty; a cell that fails to parse or instantiate is logged, counted in `errors` and not
   retried while the stream lives. Assets only a cell added are freed when it unloads (pinned and still-used ones stay).
 
@@ -992,7 +995,8 @@ seed = 7                                         # the same document makes the s
   `"particles"`. Each edit is undoable, like any other command.
 - `seed` seeds the random numbers of that emitter: the same document makes the same particles in every run.
 - `p.emitting`, `p.rate` (writes the component field, so the scene keeps the rate), `p.count`, `p:burst(n)`, `p:remove()` (removes
-  the component). When the object is destroyed its particles finish.
+  the component). When the object is destroyed its particles finish. Local particles keep the last world transform,
+  including their parents. You can read `p.count` as the effect fades, but not start new bursts or change its rate.
 - Simulated on the CPU, the same in every run. A GPU simulation is not implemented.
 
 `draw.sprites(entries)` draws sprites in ascending `depth`, keeping input order for equal depths. Each entry supplies

@@ -1032,8 +1032,9 @@ declare extern type Particles with
     emitting: boolean
     -- Writes the `particles.rate` field of the component, so the scene keeps the new rate.
     rate: number
-    -- Particles alive right now.
+    -- Particles alive right now, including the ones fading after their owner was destroyed.
     count: number
+    -- Requires a live emitter. Bursts and writes to emitting or rate fail after its owner is gone.
     function burst(self, count: number): ()
     -- Removes the component (and its particles); false when the object has none.
     function remove(self): boolean
@@ -1830,7 +1831,7 @@ declare Color: {
     hex: (hex: string) -> Color,
     lerp: (a: ColorLike, b: ColorLike, t: number) -> Color,
     WHITE: Color, BLACK: Color, GRAY: Color, GREY: Color, RED: Color, GREEN: Color, BLUE: Color,
-    YELLOW: Color, ORANGE: Color, PURPLE: Color, PINK: Color, BROWN: Color, SKY: Color,
+    YELLOW: Color, ORANGE: Color, PURPLE: Color, PINK: Color, BROWN: Color, SKY: Color, CYAN: Color,
 }
 
 declare Model: {
@@ -2086,7 +2087,7 @@ export type WorldStreamStats = {
 declare world: {
     -- Loads cells within `radius` of the camera (or `target`) and unloads them beyond radius + 1. Loading happens on a
     -- background thread; a frame instantiates at most `budget` cells. Calling it again with the same folder and cell
-    -- size only changes the options.
+    -- size only changes the options. Desktop players read cells directly from the packed game; Web has no cell worker.
     stream: (options: WorldStreamOptions?) -> (),
     -- Stops the stream, unloads every cell and clears the stats. Objects of `persistent.scene` stay.
     stop: () -> (),

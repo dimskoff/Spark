@@ -87,9 +87,11 @@ python tools/verify.py --check-archive /path/to/spark-windows-x64.zip
 
 On Unix use `python3` and the matching `.tar.gz`. No Git, Cargo, SDK or source checkout is required. The kit
 compares the archive, installed executables and embedded build identities to that exact candidate, checks a hardware
-GPU, creates and runs the templates, briefly opens the editor, compares a standalone player's render against the
-committed golden and verifies two independent save slots across launches. It runs the shipped installer in a temporary
-profile without changing PATH. A changed archive fails **before** its installer runs.
+GPU, creates and runs the templates, briefly opens the editor and compares a standalone player's render against the
+committed golden. It extracts just the player from each game archive and verifies two independent save slots across
+launches. In `open-world`, a recorded flight must load and unload cells within budget with no streaming errors.
+The receipt includes the player hash, adapter and streaming counters. The shipped installer runs in a temporary profile without
+changing PATH. A changed archive fails **before** its installer runs.
 
 Collect the new `spark-install-receipt-*/report.json` and separately record the host, whether it is a second clean
 machine without Rust, and real keyboard, controller and audio checks. `host_tools_on_path` is an observation, not

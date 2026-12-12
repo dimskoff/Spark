@@ -145,7 +145,8 @@ seed = 7                                         # the same document makes the s
   `"particles"`. Each edit is undoable, like any other command.
 - `seed` seeds the random numbers of that emitter: the same document makes the same particles in every run.
 - `p.emitting`, `p.rate` (writes the component field, so the scene keeps the rate), `p.count`, `p:burst(n)`, `p:remove()` (removes
-  the component). When the object is destroyed its particles finish.
+  the component). When the object is destroyed its particles finish. Local particles keep the last world transform,
+  including their parents. You can read `p.count` as the effect fades, but not start new bursts or change its rate.
 - Simulated on the CPU, the same in every run. A GPU simulation is not implemented.
 
 `draw.sprites(entries)` draws sprites in ascending `depth`, keeping input order for equal depths. Each entry supplies
@@ -227,7 +228,8 @@ particles:remove() -> boolean
 
 - `emitting`: Paused or running; the saved emitter starts running.
 - `rate`: Writes the `particles.rate` field of the component, so the scene keeps the new rate.
-- `count`: Particles alive right now.
+- `count`: Particles alive right now, including the ones fading after their owner was destroyed.
+- `burst`: Requires a live emitter. Bursts and writes to emitting or rate fail after its owner is gone.
 - `remove`: Removes the component (and its particles); false when the object has none.
 
 ### `Tween` (class)

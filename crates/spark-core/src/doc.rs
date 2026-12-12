@@ -1010,7 +1010,8 @@ pub(crate) fn object_textures(object: &Object) -> impl Iterator<Item = crate::as
 /// After a level was replaced: the textures, models and cubemaps its file loaded that nothing uses any more (and game
 /// code did not load itself) are unloaded; the ones the new level or an object still uses stay with the new level.
 fn unload_old_level(world: &mut World, old: crate::assets::LevelAssets) {
-    let used = textures_in_use(&world.scene);
+    let mut used = textures_in_use(&world.scene);
+    used.extend(world.particles.tail_textures(&world.scene).map(|(_, texture)| texture));
     let sky = world.scene.sky.as_ref().and_then(|s| s.cubemap);
     let mut kept = crate::assets::LevelAssets::default();
     // Models first: they take their own textures with them. Recheck pins acquired in on_destroy

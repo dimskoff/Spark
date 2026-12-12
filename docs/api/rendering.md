@@ -152,6 +152,7 @@ Color.PURPLE: Color
 Color.PINK: Color
 Color.BROWN: Color
 Color.SKY: Color
+Color.CYAN: Color
 ```
 
 ### `Shader` (table)

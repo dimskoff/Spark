@@ -11,7 +11,7 @@ use crate::assets::{ImageData, MeshId, TextureId};
 use crate::color::Color;
 use crate::material::{BlendMode, Material};
 use crate::mesh::{MeshData, Vertex};
-use crate::scene::{Object, ObjectId};
+use crate::scene::{Object, ObjectId, Scene};
 use crate::shader::ShaderId;
 use crate::world::World;
 
@@ -340,8 +340,9 @@ pub struct Emitter {
     /// Part of a particle that is due.
     due: f32,
     age: f32,
-    /// Last place of the object (particles born in a frame are spread along its way).
-    last: Option<Vec3>,
+    /// Last sampled pose: its translation spreads births along the path; the whole transform
+    /// keeps local particles in place after their owner and its parents are gone.
+    last: Option<glam::Affine3A>,
     rng: u64,
     drawn: Option<(ObjectId, MeshId)>,
 }
@@ -419,12 +420,15 @@ pub struct Particles {
 }
 
 impl Particles {
-    pub(crate) fn remove_object(&mut self, id: ObjectId) {
+    pub(crate) fn remove_object(&mut self, id: ObjectId, pose: glam::Mat4) {
         if let Some(e) = self.emitters.get_mut(&id) {
             if e.alive.is_empty() && e.drawn.is_none() {
                 self.emitters.remove(&id);
             } else {
                 e.emitting = false;
+                if e.spec.local {
+                    e.last = Some(glam::Affine3A::from_mat4(pose));
+                }
             }
         }
     }
@@ -434,6 +438,21 @@ impl Particles {
 
     pub fn get_mut(&mut self, owner: ObjectId) -> Option<&mut Emitter> {
         self.emitters.get_mut(&owner)
+    }
+
+    /// A fading tail still has a count, but only a live component can emit new particles.
+    pub(crate) fn attached_mut(&mut self, scene: &Scene, owner: ObjectId) -> Option<&mut Emitter> {
+        scene.get(owner)?.emitter.as_ref()?;
+        self.get_mut(owner)
+    }
+
+    /// Destruction can happen between burst and first draw. Until the last particle
+    /// dies, the runtime still references its image, even without a scene object.
+    pub fn tail_textures<'a>(&'a self, scene: &'a Scene) -> impl Iterator<Item = (ObjectId, TextureId)> + 'a {
+        self.emitters.iter().filter_map(|(&owner, emitter)| {
+            let texture = emitter.spec.texture?;
+            (!emitter.alive.is_empty() && scene.get(owner).is_none_or(|o| o.emitter.is_none())).then_some((owner, texture))
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -493,14 +512,7 @@ fn drop_runtime(world: &mut World, owner: ObjectId) -> bool {
 /// emitter (a saved emitter therefore starts with its scene, before any script runs), a changed component reaches the
 /// running emitter, and one whose component is gone stops and goes with its last particles.
 pub fn sync(world: &mut World) {
-    let wanted: Vec<(ObjectId, ParticleSpec)> = world.scene.runtime_objects().filter_map(|(id, o)| o.emitter.map(|s| (id, s))).collect();
-    for (id, spec) in wanted {
-        match world.particles.emitters.get_mut(&id) {
-            Some(e) if e.spec == spec => {}
-            Some(e) => e.spec = spec,
-            None => start(world, id, spec),
-        }
-    }
+    sync_attached(world);
     let stopped: Vec<(ObjectId, bool)> = world
         .particles
         .emitters
@@ -520,6 +532,19 @@ pub fn sync(world: &mut World) {
     }
 }
 
+// Only component changes and restores need a standalone sync. During simulation
+// the owner check belongs in the existing update loop, not a second map traversal.
+fn sync_attached(world: &mut World) {
+    let wanted: Vec<(ObjectId, ParticleSpec)> = world.scene.runtime_objects().filter_map(|(id, o)| o.emitter.map(|s| (id, s))).collect();
+    for (id, spec) in wanted {
+        match world.particles.emitters.get_mut(&id) {
+            Some(e) if e.spec == spec => {}
+            Some(e) => e.spec = spec,
+            None => start(world, id, spec),
+        }
+    }
+}
+
 fn keep_spare(world: &mut World, mesh: MeshId) {
     let quads = world.assets.mesh(mesh).map_or(0, |m| m.vertices.len() / 4);
     world.particles.spare.push((mesh, quads));
@@ -527,8 +552,12 @@ fn keep_spare(world: &mut World, mesh: MeshId) {
 
 /// `count` particles at once.
 pub fn burst(world: &mut World, owner: ObjectId, count: usize) -> bool {
+    let Some(e) = world.particles.attached_mut(&world.scene, owner) else { return false };
     let place = glam::Affine3A::from_mat4(world.scene.world_matrix(owner));
-    let Some(e) = world.particles.emitters.get_mut(&owner) else { return false };
+    // A burst can lose its owner before the first update. Do not reset world-space interpolation.
+    if e.spec.local {
+        e.last = Some(place);
+    }
     for _ in 0..count.min(MAX_PARTICLES) {
         e.birth(&place, place.translation.into());
     }
@@ -542,18 +571,21 @@ pub fn clear(world: &mut World) {
 
 /// Moves, adds and removes particles and rebuilds their meshes. Runs every frame after the camera has moved.
 pub fn update(world: &mut World, dt: f32) {
-    sync(world);
+    sync_attached(world);
     if world.particles.emitters.is_empty() {
         return;
     }
     let owners: Vec<ObjectId> = world.particles.emitters.keys().copied().collect();
     for owner in owners {
-        let exists = world.scene.contains(owner);
+        let object = world.scene.get(owner);
+        let attached = object.is_some_and(|o| o.emitter.is_some());
+        let exists = object.is_some();
         let shown = exists && world.scene.is_visible(owner);
-        let place = glam::Affine3A::from_mat4(world.scene.world_matrix(owner));
         let Some(e) = world.particles.emitters.get_mut(&owner) else { continue };
+        let place =
+            if exists { glam::Affine3A::from_mat4(world.scene.world_matrix(owner)) } else { e.last.unwrap_or(glam::Affine3A::IDENTITY) };
         e.age += dt;
-        if !exists || e.spec.duration.is_some_and(|d| e.age > d) {
+        if !attached || e.spec.duration.is_some_and(|d| e.age > d) {
             e.emitting = false;
         }
         let (gravity, keep) = (e.spec.gravity, (-e.spec.drag * dt).exp());
@@ -566,7 +598,7 @@ pub fn update(world: &mut World, dt: f32) {
         e.alive.retain(|p| p.age < p.life);
         let here: Vec3 = place.translation.into();
         if e.emitting && shown {
-            let from = e.last.unwrap_or(here);
+            let from = e.last.map_or(here, |pose| pose.translation.into());
             e.due += e.spec.rate.max(0.0) * dt;
             let n = (e.due.floor() as usize).min(MAX_PARTICLES);
             e.due = (e.due - n as f32).clamp(0.0, 1.0);
@@ -575,10 +607,10 @@ pub fn update(world: &mut World, dt: f32) {
             }
         }
         if exists {
-            e.last = Some(here);
+            e.last = Some(place);
         }
-        if !exists && e.alive.is_empty() {
-            remove(world, owner);
+        if !attached && e.alive.is_empty() {
+            drop_runtime(world, owner);
             continue;
         }
         draw(world, owner, &place, shown || !exists);
@@ -735,6 +767,42 @@ mod tests {
         assert_eq!(w.particles.get(id).unwrap().count(), 10);
         update(&mut w, 1.0);
         assert!(w.particles.is_empty() && !w.scene.contains(obj));
+    }
+
+    #[test]
+    fn a_local_burst_outlives_its_owner_but_cannot_be_restarted() {
+        for already_drawn in [false, true] {
+            let spec = ParticleSpec { local: true, rate: 0.0, spread: 0.0, ..Default::default() };
+            let (mut w, id) = world(spec);
+            let anchor = w.spawn_empty();
+            w.scene[anchor].transform.position = Vec3::Z * 9.0;
+            let parent = w.spawn_empty();
+            w.scene.set_parent(parent, Some(anchor)).unwrap();
+            w.scene[parent].transform.scale = Vec3::new(1.0, 2.0, 1.0);
+            w.scene.set_parent(id, Some(parent)).unwrap();
+            assert!(burst(&mut w, id, 1));
+            if already_drawn {
+                w.scene[parent].transform.position = Vec3::X * 10.0;
+                update(&mut w, 0.0);
+            }
+            // The final pose can differ from both the burst and the previous render, including a
+            // parent outside the subtree that is about to disappear.
+            w.scene[parent].transform.position.y = 5.0;
+            let expected = w.scene.world_matrix(id).transform_point3(Vec3::Y * 0.25);
+            assert!(w.destroy_object(parent));
+            let next = w.spawn_empty();
+            assert_eq!(next.index(), id.index());
+            assert_ne!(next, id);
+            attach(&mut w, next, spec);
+            assert!(!burst(&mut w, id, 1));
+            assert!(burst(&mut w, next, 1));
+            update(&mut w, 0.25);
+            let (drawn, _) = w.particles.get(id).unwrap().drawn.unwrap();
+            assert!(w.scene[drawn].local_bounds.center().distance(expected) < 1e-5);
+            update(&mut w, 1.0);
+            assert!(w.particles.get(id).is_none() && !w.scene.contains(drawn));
+            assert!(w.particles.get(next).is_some());
+        }
     }
 
     #[test]

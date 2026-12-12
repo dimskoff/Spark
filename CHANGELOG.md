@@ -28,8 +28,12 @@ read the entries below for your old version and the new one, fix the code, then 
 - Use `spark.import.toml` to set a color or normal role and optionally pin a codec for a texture. With
   `require_on_export = true`, packed, loose and web players check the pinned caches before replacing a build.
 - `spark assets --validate` distinguishes a hand rename from several unclaimed copies with the same hash.
+- Streamed worlds now run from the packed executable without a loose world folder next to it.
+  Missing cells stay empty even when another game's files are nearby.
 - A stale process can no longer overwrite progress another Spark process has saved in the same slot.
   `save.flush()` reports a conflict and leaves the losing edits in memory.
+- Rust callers: read `world.particles()` instead of accessing the field and call
+  `world.set_particle_emitting(owner, on)` to start or pause births. The Luau property is unchanged.
 - The multiplayer starter now accepts a host address, supports opt-in LAN hosting and starts a dedicated
   match on `spark serve` without editing the project. `net.dedicated` distinguishes this launch mode from
   windowed and headless players. `spark test Duel duel` works even next to a directory named `duel`.
@@ -39,8 +43,9 @@ read the entries below for your old version and the new one, fix the code, then 
   version and the source revision embedded in release builds. `spark schema` reports its schema version and the
   same source revision.
 - Luau games and packed players accept `--save-file PATH` for isolated persistence, including when run headless.
-  The slot has its own `.storage` directory and reports write failures on exit. Save migrations reject direct
-  writes inside a step to keep rollback atomic. `save.delete` now documents its existing boolean result.
+  The slot has its own `.storage` directory and reports write failures on exit even across `restart()`.
+  Save migrations reject direct writes inside a step to keep rollback atomic. `save.delete` now documents its
+  existing boolean result.
 - An in-memory save survives `restart()` within the same game, not a new process. Restoring a scene during a
   collision stops delivery of obsolete contacts without using up one-shot handlers for the next scene.
 - Scenario tests can drive a virtual gamepad with `test.pad_button`, `test.pad_axis` and `test.tap_pad`.
@@ -60,6 +65,9 @@ read the entries below for your old version and the new one, fix the code, then 
 
 - Starting a new level clears diffuse bounce and automatic exposure, even with identical camera and grid settings.
 - `--bench` warns when periodic screenshots make the timing and reflection-refresh counts incomplete.
+- Destroying an emitter or one of its parents lets the existing local particles fade at their last world pose
+  instead of teleporting to the origin. A stale handle can no longer emit another burst.
+- The animation and trail examples now accept the named color `cyan` (`Color.CYAN`, `#00ffff`).
 - A packaged texture or model uses only the import cache shipped with it. Missing or stale derivatives fall back
   to the packed source instead of picking up unrelated data from the launch directory. Loose assets still reload.
 

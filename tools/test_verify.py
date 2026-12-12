@@ -31,6 +31,9 @@ class VerifyTests(unittest.TestCase):
             kit = verify.make_install_kit(archive, source)
             with verify.zipfile.ZipFile(root / kit["file"]) as bundle:
                 self.assertIn("tools/verify.py", bundle.namelist())
+                self.assertIn("examples/open-world/world/world.toml", bundle.namelist())
+                self.assertTrue(any(name.startswith("examples/open-world/world/cell_") for name in bundle.namelist()))
+                self.assertFalse(any("/tests/" in name or "/.spark/" in name for name in bundle.namelist()))
                 self.assertNotIn("tools/bench/bench.py", bundle.namelist())
                 (root / "candidate.json").write_bytes(bundle.read("candidate.json"))
             archive.write_bytes(b"different build")

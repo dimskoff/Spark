@@ -51,7 +51,7 @@ pub fn simulate(spec: ParticleSpec, seconds: f32) -> Simulation {
     for _ in 0..steps {
         particles::update(&mut world, 1.0 / STEPS_PER_SECOND);
     }
-    let alive = world.particles.get(owner).map_or(0, |emitter| emitter.count());
+    let alive = world.particles().get(owner).map_or(0, |emitter| emitter.count());
     Simulation { alive, positions: quads(&world, alive), elapsed: steps as f32 / STEPS_PER_SECOND }
 }
 
@@ -163,7 +163,7 @@ impl ParticlePreview {
     /// Live particles of the running emitter.
     fn alive(&self) -> usize {
         match (self.owner, &self.world) {
-            (Some(owner), Some(world)) => world.particles.get(owner).map_or(0, |emitter| emitter.count()),
+            (Some(owner), Some(world)) => world.particles().get(owner).map_or(0, |emitter| emitter.count()),
             _ => 0,
         }
     }

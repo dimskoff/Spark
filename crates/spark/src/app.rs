@@ -846,12 +846,19 @@ fn shutdown<G: Game>(
         errors.push(error);
     }
     drop(game);
-    log::info!("run ended (exit {}): {}", reason.exit_code(), reason.message());
     // A failed run always reports why it ended, even when writing an output failed too.
     if reason.exit_code() != 0 {
         errors.push(reason.message());
     }
-    if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+    // A clean frame limit does not mean success if a requested output failed on shutdown.
+    if errors.is_empty() {
+        log::info!("run ended (exit 0): {}", reason.message());
+        Ok(())
+    } else {
+        let message = errors.join("; ");
+        log::info!("run ended (exit 1): {message}");
+        Err(message)
+    }
 }
 
 /// `shot.png` + 42 -> `shot-00042.png`.

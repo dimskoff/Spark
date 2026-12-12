@@ -168,6 +168,8 @@ pub struct ScriptGame {
     // The last accepted in-memory save while replacing the VM, including retries after a failed load.
     memory_checkpoint: Option<save::MemorySave>,
     isolated_save: bool,
+    /// Replacing the VM loses its store. Retain the first failed explicit-slot write until shutdown.
+    replaced_save_error: Option<String>,
     application: application::Settings,
     asset_memory_limit: Option<u64>,
     /// Last seen modification time of every `.wgsl` file loaded by the script (hot reload).
@@ -236,6 +238,7 @@ impl ScriptGame {
             save_path: None,
             memory_checkpoint: None,
             isolated_save: false,
+            replaced_save_error: None,
             application: application::Settings::default(),
             asset_memory_limit: None,
             shader_mtimes: HashMap::new(),
@@ -453,6 +456,9 @@ impl ScriptGame {
         if let Some(old) = self.lua.take() {
             if let Err(e) = save::flush(&old) {
                 log::error!("{e}");
+                if self.isolated_save {
+                    self.replaced_save_error.get_or_insert_with(|| e.to_string());
+                }
             }
             // Release every function / coroutine reference before the state goes away.
             if let Some(rt) = old.remove_app_data::<SharedRuntime>()
@@ -885,10 +891,14 @@ fn call_global(lua: &Lua, name: &str, dt: f32) -> mlua::Result<()> {
 
 impl Game for ScriptGame {
     fn flush_outputs(&mut self) -> Result<(), String> {
-        if self.isolated_save
-            && let Some(lua) = &self.lua
-        {
-            save::flush(lua).map_err(|error| error.to_string())?;
+        if self.isolated_save {
+            // Always finish the live VM's write, even if a previous one failed before restart().
+            if let Some(lua) = &self.lua {
+                save::flush(lua).map_err(|error| error.to_string())?;
+            }
+            if let Some(error) = &self.replaced_save_error {
+                return Err(error.clone());
+            }
         }
         Ok(())
     }

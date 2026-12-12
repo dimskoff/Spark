@@ -954,6 +954,17 @@ impl Scene {
 
     /// Removes an object and all its children, returning every destroyed [`ObjectId`] in the subtree.
     pub fn destroy_collect(&mut self, id: ObjectId) -> Vec<ObjectId> {
+        self.destroy_collect_with(id, (), |_, _, ()| ())
+    }
+
+    /// The callback sees each removed object once and passes its result to that object's children.
+    /// This keeps ancestor state available after slots have been released, without a second tree walk.
+    pub(crate) fn destroy_collect_with<T: Copy>(
+        &mut self,
+        id: ObjectId,
+        seed: T,
+        mut visit: impl FnMut(ObjectId, &Object, T) -> T,
+    ) -> Vec<ObjectId> {
         self.revision = next_revision();
         let Some(parent) = self.get(id).map(|o| o.parent) else { return Vec::new() };
         if let Some(p) = parent.and_then(|p| self.get_mut(p)) {
@@ -961,8 +972,8 @@ impl Scene {
         }
         // Iterative: deep hierarchies cannot overflow the stack. O(size of the subtree).
         let mut removed = Vec::new();
-        let mut stack = vec![id];
-        while let Some(cur) = stack.pop() {
+        let mut stack = vec![(id, seed)];
+        while let Some((cur, parent_state)) = stack.pop() {
             let slot = &mut self.slots[cur.index() as usize];
             if slot.generation != cur.generation() {
                 continue;
@@ -972,7 +983,8 @@ impl Scene {
             if o.camera.is_some() {
                 self.camera_nodes.retain(|c| *c != cur);
             }
-            stack.extend(o.children);
+            let state = visit(cur, &o, parent_state);
+            stack.extend(o.children.into_iter().map(|child| (child, state)));
             self.free.push(cur.index());
             self.count -= 1;
             if scripted {

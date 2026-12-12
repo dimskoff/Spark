@@ -52,6 +52,9 @@ local stats = world.stats()   -- same numbers as the `stream` member of spark be
 - `world.cells()` lists the loaded cells in X then Z order; `world.stats()` returns the counters
   (`cells_loaded`, `cells_loading`, `cells_pending`, `loads`, `unloads`, `errors`, `max_cells_per_frame`).
 - `world.stop()` unloads every cell (objects of `persistent.scene` stay) and clears the stream.
+- Desktop players can stream directly from a packed executable. Include the world folder in the build. Missing
+  cells, the optional manifest and the persistent scene are not borrowed from loose files beside the executable.
+  Web players cannot run the background cell loader.
 - A cell that is missing is empty; a cell that fails to parse or instantiate is logged, counted in `errors` and not
   retried while the stream lives. Assets only a cell added are freed when it unloads (pinned and still-used ones stay).
 
@@ -73,7 +76,7 @@ world.stats() -> WorldStreamStats
 world.on(event: string, fn: (cell: WorldCell) -> (), opts: ListenerOptions?) -> Listener
 ```
 
-- `stream`: Loads cells within `radius` of the camera (or `target`) and unloads them beyond radius + 1. Loading happens on a background thread; a frame instantiates at most `budget` cells. Calling it again with the same folder and cell size only changes the options.
+- `stream`: Loads cells within `radius` of the camera (or `target`) and unloads them beyond radius + 1. Loading happens on a background thread; a frame instantiates at most `budget` cells. Calling it again with the same folder and cell size only changes the options. Desktop players read cells directly from the packed game; Web has no cell worker.
 - `stop`: Stops the stream, unloads every cell and clears the stats. Objects of `persistent.scene` stay.
 - `cells`: The loaded cells, in X then Z order.
 - `stats`: The counters of the stream now.
