@@ -649,13 +649,17 @@ fn options(v: Option<Table>) -> LuaResult<Options> {
 fn stream_call(lua: &Lua, opts: Option<Table>) -> LuaResult<()> {
     let options = options(opts)?;
     let state = shared(lua)?;
-    with(lua, |world| state.borrow_mut().start(world, options.folder, options.radius, options.budget, options.target).map_err(rt))
+    with(lua, |world| {
+        crate::convert::try_mut(&state, "world_stream")?
+            .start(world, options.folder, options.radius, options.budget, options.target)
+            .map_err(rt)
+    })
 }
 
 fn stop_call(lua: &Lua) -> LuaResult<()> {
     let state = shared(lua)?;
     with(lua, |world| {
-        state.borrow_mut().stop(world);
+        crate::convert::try_mut(&state, "world_stream")?.stop(world);
         Ok(())
     })
 }
@@ -715,7 +719,7 @@ pub(crate) fn pump(lua: &Lua) -> LuaResult<()> {
     let Some(state) = lua.app_data_ref::<SharedStream>().map(|s| s.clone()) else { return Ok(()) };
     let mut events: Vec<(String, (i32, i32))> = Vec::new();
     with(lua, |world| {
-        state.borrow_mut().pump(world, &mut events);
+        crate::convert::try_mut(&state, "world_stream")?.pump(world, &mut events);
         Ok(())
     })?;
     if events.is_empty() {

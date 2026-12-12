@@ -201,18 +201,18 @@ impl UserData for LuaSpline {
             if points.len() < MIN_POINTS {
                 return Err(rt(format!("Spline.points: a spline needs at least {MIN_POINTS} points, got {}", points.len())));
             }
-            this.inner.borrow_mut().points = points;
+            crate::convert::try_mut(&this.inner, "spline")?.points = points;
             Ok(())
         });
         f.add_field_method_get("closed", |_, this| Ok(this.inner.borrow().closed));
         f.add_field_method_set("closed", |_, this, on: bool| {
-            this.inner.borrow_mut().closed = on;
+            crate::convert::try_mut(&this.inner, "spline")?.closed = on;
             Ok(())
         });
         f.add_field_method_get("kind", |_, this| Ok(this.inner.borrow().kind.name()));
         f.add_field_method_set("kind", |_, this, v: Value| {
             let kind = kind(&v, "Spline.kind")?;
-            this.inner.borrow_mut().kind = kind;
+            crate::convert::try_mut(&this.inner, "spline")?.kind = kind;
             Ok(())
         });
     }
@@ -236,7 +236,7 @@ impl UserData for LuaSpline {
             if points.len() < MIN_POINTS {
                 return Err(rt(format!("Spline:set_points: a spline needs at least {MIN_POINTS} points, got {}", points.len())));
             }
-            this.inner.borrow_mut().points = points;
+            crate::convert::try_mut(&this.inner, "spline")?.points = points;
             Ok(())
         });
         m.add_meta_method(MetaMethod::ToString, |_, this, ()| {

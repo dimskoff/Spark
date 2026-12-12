@@ -186,7 +186,7 @@ fn require(lua: &Lua, spec: String) -> LuaResult<Value> {
     // Once per file: a module that fails is required again and again (in a `pcall` every frame) without piling up.
     let mtime = spark_core::vfs::modified(&path);
     {
-        let mut m = modules.borrow_mut();
+        let mut m = crate::convert::try_mut(&modules, "modules")?;
         match m.files.iter_mut().find(|f| f.0 == path) {
             Some(f) => f.1 = mtime,
             None => m.files.push((path, mtime)),
@@ -199,9 +199,9 @@ fn require(lua: &Lua, spec: String) -> LuaResult<Value> {
 
 /// Runs the module's file once and returns what it returned (`true` for a module that returns nothing).
 fn run_module(lua: &Lua, modules: &SharedModules, rel: &str, source: &str) -> LuaResult<Value> {
-    modules.borrow_mut().loading.push(rel.to_string());
+    crate::convert::try_mut(modules, "modules")?.loading.push(rel.to_string());
     let result = crate::chunk(lua, source).set_name(format!("@{rel}")).into_function().and_then(|f| f.call::<Value>(()));
-    modules.borrow_mut().loading.pop();
+    crate::convert::try_mut(modules, "modules")?.loading.pop();
     Ok(match result? {
         Value::Nil => Value::Boolean(true),
         v => v,
@@ -238,7 +238,9 @@ pub(crate) fn reload(lua: &Lua, path: &std::path::Path, call_hook: bool) -> LuaR
     let cache: Table = lua.named_registry_value(CACHE)?;
     let old: Value = cache.raw_get(rel.as_str())?;
     let mtime = spark_core::vfs::modified(path);
-    if let Some(e) = modules.borrow_mut().files.iter_mut().find(|(p, _)| p == path) {
+    if let Ok(mut m) = modules.try_borrow_mut()
+        && let Some(e) = m.files.iter_mut().find(|(p, _)| p == path)
+    {
         e.1 = mtime;
     }
     if old.is_nil() {

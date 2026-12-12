@@ -126,12 +126,12 @@ impl Runtime {
 /// Removes the listeners and timers of destroyed objects (once per frame), and forgets the ones already gone.
 pub(crate) fn drop_dead_owners(lua: &Lua) -> LuaResult<()> {
     let rtc = runtime(lua)?;
-    let owned = std::mem::take(&mut rtc.borrow_mut().owned);
+    let owned = std::mem::take(&mut crate::convert::try_mut(&rtc, "runtime")?.owned);
     if owned.is_empty() {
         return Ok(());
     }
     let (keep, dead): (Vec<_>, Vec<_>) = with(lua, |w| Ok(owned.into_iter().partition(|(o, _)| w.scene.contains(*o))))?;
-    let mut r = rtc.borrow_mut();
+    let mut r = crate::convert::try_mut(&rtc, "runtime")?;
     for (_, what) in dead {
         match what {
             Owned::Listener(l) => {
@@ -173,7 +173,7 @@ pub(crate) fn spawn_task(lua: &Lua, f: Function, args: MultiValue) -> LuaResult<
     let status = Rc::new(Cell::new(TaskStatus::Running));
     let id = {
         let rtc = runtime(lua)?;
-        let mut r = rtc.borrow_mut();
+        let mut r = crate::convert::try_mut(&rtc, "runtime")?;
         r.next_task += 1;
         let id = r.next_task;
         r.tasks
@@ -187,7 +187,7 @@ pub(crate) fn spawn_task(lua: &Lua, f: Function, args: MultiValue) -> LuaResult<
 /// Stops a task: its pending wait is dropped, it never resumes.
 pub(crate) fn cancel_task(lua: &Lua, id: u64) -> LuaResult<bool> {
     let rtc = runtime(lua)?;
-    let mut guard = rtc.borrow_mut();
+    let mut guard = crate::convert::try_mut(&rtc, "runtime")?;
     let r = &mut *guard;
     let Some(t) = r.tasks.remove(&id) else { return Ok(false) };
     for tm in t.timers {
@@ -204,7 +204,7 @@ pub(crate) fn cancel_task(lua: &Lua, id: u64) -> LuaResult<bool> {
 }
 
 fn finish_task(lua: &Lua, id: u64, status: TaskStatus) -> LuaResult<()> {
-    if let Some(t) = runtime(lua)?.borrow_mut().tasks.remove(&id) {
+    if let Some(t) = crate::convert::try_mut(&*runtime(lua)?, "runtime")?.tasks.remove(&id) {
         t.status.set(status);
     }
     Ok(())
@@ -217,7 +217,7 @@ fn token_ok(lua: &Lua, task: u64, token: u64) -> LuaResult<bool> {
 fn resume_task(lua: &Lua, id: u64, args: MultiValue) -> LuaResult<()> {
     let thread = {
         let rtc = runtime(lua)?;
-        let mut guard = rtc.borrow_mut();
+        let mut guard = crate::convert::try_mut(&rtc, "runtime")?;
         let r = &mut *guard;
         let Some(t) = r.tasks.get_mut(&id) else { return Ok(()) };
         t.status.set(TaskStatus::Running);
@@ -262,7 +262,7 @@ fn schedule_wait(lua: &Lua, id: u64, values: MultiValue) -> LuaResult<()> {
     let timeout = if b.is_nil() { None } else { Some(to_num(&b, &format!("{kind} timeout"))? as f64) };
 
     let rtc = runtime(lua)?;
-    let mut guard = rtc.borrow_mut();
+    let mut guard = crate::convert::try_mut(&rtc, "runtime")?;
     let Runtime { sched, unscaled_sched, bus, tasks, .. } = &mut *guard;
     // Cancelled while running (task:cancel() from inside itself): just stop.
     let Some(t) = tasks.get_mut(&id) else { return Ok(()) };
@@ -314,7 +314,7 @@ pub(crate) fn begin_frame(lua: &Lua, dt: f64, unscaled_dt: f64) -> LuaResult<()>
     drop_dead_owners(lua)?;
     {
         let rtc = runtime(lua)?;
-        let mut r = rtc.borrow_mut();
+        let mut r = crate::convert::try_mut(&rtc, "runtime")?;
         r.sched.advance(dt);
         r.unscaled_sched.advance(unscaled_dt);
     }
@@ -357,7 +357,7 @@ pub(crate) fn run_timers(lua: &Lua) -> LuaResult<()> {
     let rtc = runtime(lua)?;
     loop {
         let (fired, now) = {
-            let mut r = rtc.borrow_mut();
+            let mut r = crate::convert::try_mut(&rtc, "runtime")?;
             // Apply this frame's game timers before resuming the scenario.
             if let Some(fired) = r.sched.pop_due() {
                 (fired, r.sched.now())
@@ -370,7 +370,7 @@ pub(crate) fn run_timers(lua: &Lua) -> LuaResult<()> {
         match fired.callback {
             Job::Call { f, owner } => {
                 if !alive(lua, owner)? {
-                    rtc.borrow_mut().sched.cancel(fired.id);
+                    crate::convert::try_mut(&rtc, "runtime")?.sched.cancel(fired.id);
                     continue;
                 }
                 f.call::<()>(fired.count).map_err(|e| e.context("in timer callback (after/every)"))?;
@@ -394,7 +394,7 @@ pub(crate) fn run_timers(lua: &Lua) -> LuaResult<()> {
                 if !matches!(done, Value::Nil | Value::Boolean(false)) {
                     resume_task(lua, task, MultiValue::from_vec(vec![Value::Boolean(true)]))?;
                 } else {
-                    let mut guard = rtc.borrow_mut();
+                    let mut guard = crate::convert::try_mut(&rtc, "runtime")?;
                     let Runtime { sched, tasks, .. } = &mut *guard;
                     if let Some(t) = tasks.get_mut(&task) {
                         t.timers.push(sched.after_frames(1, Job::Until { task, token, pred }));
@@ -408,7 +408,7 @@ pub(crate) fn run_timers(lua: &Lua) -> LuaResult<()> {
 
 /// Delivers events queued with `emit_later` (events queued meanwhile wait for the next frame).
 pub(crate) fn flush_deferred(lua: &Lua) -> LuaResult<()> {
-    let queue = runtime(lua)?.borrow_mut().bus.take_queue();
+    let queue = crate::convert::try_mut(&*runtime(lua)?, "runtime")?.bus.take_queue();
     for (name, args) in queue {
         emit(lua, &name, MultiValue::from_vec(args))?;
     }
@@ -418,16 +418,16 @@ pub(crate) fn flush_deferred(lua: &Lua) -> LuaResult<()> {
 /// Immediate emit. Returns true if a handler consumed the event (returned `true`).
 pub(crate) fn emit(lua: &Lua, name: &str, args: MultiValue) -> LuaResult<bool> {
     let rtc = runtime(lua)?;
-    let dispatch = rtc.borrow_mut().bus.begin_emit(name).map_err(rt)?;
+    let dispatch = crate::convert::try_mut(&rtc, "runtime")?.bus.begin_emit(name).map_err(rt)?;
     let result = (|| -> LuaResult<bool> {
         for (id, handler) in dispatch.listeners {
-            if !rtc.borrow_mut().bus.claim(id) {
+            if !crate::convert::try_mut(&rtc, "runtime")?.bus.claim(id) {
                 continue;
             }
             match handler {
                 Handler::Call { f, owner } => {
                     if !alive(lua, owner)? {
-                        rtc.borrow_mut().bus.off(id);
+                        crate::convert::try_mut(&rtc, "runtime")?.bus.off(id);
                         continue;
                     }
                     let v =
@@ -446,7 +446,7 @@ pub(crate) fn emit(lua: &Lua, name: &str, args: MultiValue) -> LuaResult<bool> {
         }
         Ok(false)
     })();
-    rtc.borrow_mut().bus.end_emit();
+    crate::convert::try_mut(&rtc, "runtime")?.bus.end_emit();
     result
 }
 

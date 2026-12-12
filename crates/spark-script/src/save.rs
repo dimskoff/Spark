@@ -465,7 +465,7 @@ fn migrate(lua: &Lua, target: u64, steps: &Table) -> LuaResult<u64> {
             "save: the save file is data version {from}, newer than this game's {target}; it is kept as it is and nothing \
              is saved in this run (update the game)"
         );
-        *store(lua)?.unreadable.borrow_mut() = Some(e.clone());
+        *crate::convert::try_mut(&store(lua)?.unreadable, "save")? = Some(e.clone());
         return Err(rt(format!("save.migrate: {e}")));
     }
     if from == target {
@@ -495,7 +495,7 @@ fn migrate(lua: &Lua, target: u64, steps: &Table) -> LuaResult<u64> {
     }
     data.insert(VERSION_KEY.to_string(), Json::from(target));
     let s = store(lua)?;
-    *s.data.borrow_mut() = data;
+    *crate::convert::try_mut(&s.data, "save")? = data;
     persist(&s)?;
     Ok(target)
 }
@@ -543,9 +543,9 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             let j = to_json(&value, &format!("save.set(\"{key}\")"))?;
             let s = store(lua)?;
             if j.is_null() {
-                s.data.borrow_mut().remove(&key);
+                crate::convert::try_mut(&s.data, "save")?.remove(&key);
             } else {
-                s.data.borrow_mut().insert(key, j);
+                crate::convert::try_mut(&s.data, "save")?.insert(key, j);
             }
             persist(&s)
         })?,
@@ -565,7 +565,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, key: String| {
             check_key(&key, "save.delete")?;
             let s = store(lua)?;
-            let had = s.data.borrow_mut().remove(&key).is_some();
+            let had = crate::convert::try_mut(&s.data, "save")?.remove(&key).is_some();
             persist(&s)?;
             Ok(had)
         })?,
@@ -574,7 +574,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         "clear",
         lua.create_function(|lua, ()| {
             let s = store(lua)?;
-            let mut d = s.data.borrow_mut();
+            let mut d = crate::convert::try_mut(&s.data, "save")?;
             let version = d.remove(VERSION_KEY);
             d.clear();
             if let Some(v) = version {
@@ -653,7 +653,7 @@ mod tests {
     }
 
     fn set(s: &Store, k: &str, v: i64) {
-        s.data.borrow_mut().insert(k.into(), Json::from(v));
+        s.data.try_borrow_mut().expect("test save store").insert(k.into(), Json::from(v));
         s.dirty.set(true);
     }
 

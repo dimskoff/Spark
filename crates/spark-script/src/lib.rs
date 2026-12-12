@@ -271,8 +271,9 @@ impl ScriptGame {
     /// The test runs on several instances at once: this one is `player` of `players` (`test.player`, `test.players`),
     /// and `test.sync` meets the others at the points in `sync`. Call after [`Self::test`].
     pub fn test_player(self, player: u32, players: u32, sync: testing::SyncPoints) -> Self {
-        if let Some(t) = &self.test {
-            let mut s = t.shared.borrow_mut();
+        if let Some(t) = &self.test
+            && let Ok(mut s) = t.shared.try_borrow_mut()
+        {
             s.player = player;
             s.players = players;
             s.sync = sync;
@@ -287,7 +288,7 @@ impl ScriptGame {
 
     /// Input the test queued since the last call (apply it before the next frame).
     pub fn take_test_input(&mut self) -> Vec<testing::TestInput> {
-        self.test.as_ref().map(|t| std::mem::take(&mut t.shared.borrow_mut().input)).unwrap_or_default()
+        self.test.as_ref().and_then(|t| t.shared.try_borrow_mut().ok().map(|mut s| std::mem::take(&mut s.input))).unwrap_or_default()
     }
 
     /// Object script failures the test announced (`test.expect_script_error`).
@@ -432,14 +433,18 @@ impl ScriptGame {
 
     fn drop_lua(&mut self) {
         // Instances hold Lua tables and functions: release them before the state goes away.
-        self.objects.borrow_mut().clear();
+        if let Ok(mut objs) = self.objects.try_borrow_mut() {
+            objs.clear();
+        }
         if let Some(old) = self.lua.take() {
             if let Err(e) = save::flush(&old) {
                 log::error!("{e}");
             }
             // Release every function / coroutine reference before the state goes away.
-            if let Some(rt) = old.remove_app_data::<SharedRuntime>() {
-                rt.borrow_mut().clear();
+            if let Some(rt) = old.remove_app_data::<SharedRuntime>()
+                && let Ok(mut r) = rt.try_borrow_mut()
+            {
+                r.clear();
             }
         }
     }
@@ -1026,6 +1031,28 @@ impl Drop for WorldSwapGuard<'_> {
 #[cfg(test)]
 mod guard_tests {
     use super::*;
+
+    #[test]
+    fn reentrant_callback_returns_lua_error_without_panicking_or_losing_world() {
+        let lua = mlua::Lua::new();
+        let mut world = World::new();
+        let kept = world.scene.add(spark_core::Object::empty());
+        let slot: Rc<RefCell<World>> = Rc::new(RefCell::new(World::new()));
+        let deadline = Rc::new(Cell::new(None));
+        lua.set_app_data(crate::convert::Shared(Rc::clone(&slot)));
+
+        {
+            let _swap =
+                WorldSwapGuard::enter(&mut world, Rc::clone(&slot), Rc::clone(&deadline), Duration::from_secs(5)).expect("guard entered");
+            let _outer_borrow = slot.try_borrow_mut().expect("outer borrow succeeds");
+            let err = crate::convert::with(&lua, |_w| Ok(())).expect_err("re-entrant borrow must return Lua error, not panic");
+            let msg = err.to_string();
+            assert!(msg.contains("re-entrant") || msg.contains("borrowed") || msg.contains("busy"), "unexpected error message: {msg}");
+            drop(_outer_borrow);
+        }
+
+        assert!(world.scene.get(kept).is_some(), "world state must remain intact after re-entrancy error");
+    }
 
     #[test]
     fn world_swap_guard_restores_world_even_on_panic() {

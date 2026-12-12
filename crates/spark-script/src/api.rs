@@ -56,16 +56,20 @@ fn cached_texture(lua: &Lua, key: String, make: impl FnOnce() -> ImageData) -> L
         return Ok(id);
     }
     let id = with(lua, |w| Ok(w.assets.add_texture(make())))?;
-    if let Some(c) = lua.app_data_ref::<TextureCache>() {
-        c.0.borrow_mut().insert(key, id);
+    if let Some(c) = lua.app_data_ref::<TextureCache>()
+        && let Ok(mut map) = c.0.try_borrow_mut()
+    {
+        map.insert(key, id);
     }
     Ok(id)
 }
 
 /// A freed texture is made again by the next call with its colors.
 pub(crate) fn forget_texture(lua: &Lua, id: spark_core::TextureId) {
-    if let Some(c) = lua.app_data_ref::<TextureCache>() {
-        c.0.borrow_mut().retain(|_, t| *t != id);
+    if let Some(c) = lua.app_data_ref::<TextureCache>()
+        && let Ok(mut map) = c.0.try_borrow_mut()
+    {
+        map.retain(|_, t| *t != id);
     }
 }
 
@@ -77,8 +81,10 @@ fn cached_mesh(lua: &Lua, key: String, source: MeshSource) -> LuaResult<LuaMesh>
         return Ok(LuaMesh(id));
     }
     let id = with(lua, |w| w.assets.add_mesh_from(&source).map_err(rt))?;
-    if let Some(c) = lua.app_data_ref::<MeshCache>() {
-        c.0.borrow_mut().insert(key, id);
+    if let Some(c) = lua.app_data_ref::<MeshCache>()
+        && let Ok(mut map) = c.0.try_borrow_mut()
+    {
+        map.insert(key, id);
     }
     Ok(LuaMesh(id))
 }

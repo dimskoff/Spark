@@ -166,7 +166,7 @@ fn state(lua: &Lua) -> LuaResult<SharedTest> {
 }
 
 fn push(lua: &Lua, i: TestInput) -> LuaResult<()> {
-    state(lua)?.borrow_mut().input.push(i);
+    crate::convert::try_mut(&*state(lua)?, "test harness")?.input.push(i);
     Ok(())
 }
 
@@ -212,7 +212,7 @@ pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
         "step",
         lua.create_function(|lua, name: String| {
             log::info!("test step: {name}");
-            state(lua)?.borrow_mut().step = Some(name);
+            crate::convert::try_mut(&*state(lua)?, "test harness")?.step = Some(name);
             Ok(())
         })?,
     )?;
@@ -222,7 +222,7 @@ pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
             if text.trim().is_empty() {
                 return Err(rt("test.expect_script_error: give a part of the error message, e.g. \"boom\""));
             }
-            state(lua)?.borrow_mut().expected_failures.push(text);
+            crate::convert::try_mut(&*state(lua)?, "test harness")?.expected_failures.push(text);
             Ok(())
         })?,
     )?;
@@ -234,7 +234,7 @@ pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
                 flatten(&mut text, "state", &extra, 0)?;
             }
             let st = state(lua)?;
-            let mut st = st.borrow_mut();
+            let mut st = crate::convert::try_mut(&st, "test harness")?;
             if st.snapshots.iter().any(|(n, _)| *n == name) {
                 return Err(rt(format!("test.snapshot: name '{name}' is used twice in this test")));
             }
@@ -255,7 +255,7 @@ pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
     let arrive = lua.create_function(|lua, name: String| {
         let st = state(lua)?;
         let st = st.borrow();
-        st.sync.borrow_mut().entry(name).or_default().insert(st.player.max(1));
+        crate::convert::try_mut(&st.sync, "test sync")?.entry(name).or_default().insert(st.player.max(1));
         Ok(())
     })?;
     let arrived = lua.create_function(|lua, name: String| {

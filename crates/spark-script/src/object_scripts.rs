@@ -588,7 +588,9 @@ fn fail_instance(lua: &Lua, st: &SharedObjects, n: usize, what: &str, raw: &str)
     let msg = names::clean_error(raw);
     let code = names::classify(&msg);
     let (path, id, strict) = {
-        let mut s = st.borrow_mut();
+        let Ok(mut s) = st.try_borrow_mut() else {
+            return;
+        };
         let i = &mut s.instances[n];
         let (path, id) = (i.path.clone(), i.id);
         if i.state == State::Running {
@@ -669,7 +671,7 @@ pub(crate) fn sync(lua: &Lua) -> LuaResult<()> {
             return Ok(());
         }
         let entries = with(lua, |w| Ok(w.scene.scripted().to_vec()))?;
-        st.borrow_mut().last_epoch = epoch;
+        crate::convert::try_mut(&st, "object scripts")?.last_epoch = epoch;
         let gone: Vec<usize> = {
             let s = st.borrow();
             s.instances
@@ -685,10 +687,10 @@ pub(crate) fn sync(lua: &Lua) -> LuaResult<()> {
         }
         let max = st.borrow().max_seq;
         for (seq, id) in entries.into_iter().filter(|e| e.0 > max) {
-            st.borrow_mut().max_seq = seq;
+            crate::convert::try_mut(&st, "object scripts")?.max_seq = seq;
             attach(lua, &st, seq, id)?;
         }
-        st.borrow_mut().compact();
+        crate::convert::try_mut(&st, "object scripts")?.compact();
     }
     Ok(())
 }
@@ -715,7 +717,7 @@ fn apply_prop_changes(lua: &Lua, st: &SharedObjects) -> LuaResult<()> {
                 this.raw_set(k.as_str(), deep_copy(lua, def, 0)?)?;
             }
         }
-        st.borrow_mut().instances[n].overrides = script.props.iter().map(|(k, _)| k.clone()).collect();
+        crate::convert::try_mut(st, "object scripts")?.instances[n].overrides = script.props.iter().map(|(k, _)| k.clone()).collect();
         for (k, v) in &script.props {
             let Some((_, def)) = class.props.iter().find(|(n, _)| n == k) else {
                 log::warn!("script {}: prop '{k}' is not declared by the script; ignored", script.path);
@@ -845,11 +847,11 @@ pub(crate) fn refresh(lua: &Lua, changed: &[String], olds: &[(String, Table)], e
     for path in &paths {
         match load_class(lua, &members, path) {
             Ok(c) => {
-                st.borrow_mut().classes.insert(path.clone(), Ok(c));
+                crate::convert::try_mut(&st, "object scripts")?.classes.insert(path.clone(), Ok(c));
             }
             Err(e) => {
                 errors.push(e.clone());
-                let mut s = st.borrow_mut();
+                let mut s = crate::convert::try_mut(&st, "object scripts")?;
                 if s.classes.get(path).is_some_and(|c| c.is_err()) {
                     s.classes.insert(path.clone(), Err(e));
                 }
@@ -882,7 +884,7 @@ pub(crate) fn refresh(lua: &Lua, changed: &[String], olds: &[(String, Table)], e
                     let old = olds.iter().find(|(f, _)| Some(f) == file.as_ref()).map_or(Value::Nil, |(_, t)| Value::Table(t.clone()));
                     reloaded.push((n, hook.clone(), this.clone(), old));
                 }
-                st.borrow_mut().instances[n].class = Some(class);
+                crate::convert::try_mut(&st, "object scripts")?.instances[n].class = Some(class);
             }
             (State::Failed, _) => again.push(n),
             _ => {}
@@ -895,7 +897,7 @@ pub(crate) fn refresh(lua: &Lua, changed: &[String], olds: &[(String, Table)], e
     }
     let mut redo = Vec::new();
     {
-        let mut s = st.borrow_mut();
+        let mut s = crate::convert::try_mut(&st, "object scripts")?;
         for n in again {
             let (seq, id) = (s.instances[n].seq, s.instances[n].id);
             s.instances[n].state = State::Gone;
@@ -907,7 +909,7 @@ pub(crate) fn refresh(lua: &Lua, changed: &[String], olds: &[(String, Table)], e
     for (seq, id) in redo {
         attach(lua, &st, seq, id)?;
     }
-    let mut s = st.borrow_mut();
+    let mut s = crate::convert::try_mut(&st, "object scripts")?;
     s.instances.sort_by_key(|i| i.seq);
     s.compact();
     Ok(())
@@ -924,26 +926,26 @@ fn attach(lua: &Lua, st: &SharedObjects, seq: u64, id: ObjectId) -> LuaResult<()
             Some(c) => c,
             None => {
                 let c = load_class(lua, &members, &path);
-                st.borrow_mut().classes.insert(path.clone(), c.clone());
+                crate::convert::try_mut(st, "object scripts")?.classes.insert(path.clone(), c.clone());
                 c
             }
         }
     };
     let built = class.and_then(|class| make_this(lua, &members, &class, &path, id, &script).map(|this| (class, this)));
     let n = {
-        let mut s = st.borrow_mut();
+        let mut s = crate::convert::try_mut(st, "object scripts")?;
         let overrides = script.props.iter().map(|(k, _)| k.clone()).collect();
         s.instances.push(Instance { seq, id, path, state: State::Running, class: None, this: None, overrides });
         s.instances.len() - 1
     };
-    st.borrow_mut().by_object.insert(id, n);
+    crate::convert::try_mut(st, "object scripts")?.by_object.insert(id, n);
     match built {
         Err(e) => {
             fail_instance(lua, st, n, "loading", &e);
         }
         Ok((class, this)) => {
             {
-                let mut s = st.borrow_mut();
+                let mut s = crate::convert::try_mut(st, "object scripts")?;
                 s.instances[n].class = Some(class.clone());
                 s.instances[n].this = Some(this.clone());
             }
@@ -958,7 +960,9 @@ fn attach(lua: &Lua, st: &SharedObjects, seq: u64, id: ObjectId) -> LuaResult<()
 /// The script of instance `n` is gone (object destroyed, script detached or replaced): `on_destroy`, then forget it.
 fn retire(lua: &Lua, st: &SharedObjects, n: usize) {
     let call = {
-        let mut s = st.borrow_mut();
+        let Ok(mut s) = st.try_borrow_mut() else {
+            return;
+        };
         let i = &mut s.instances[n];
         let was = i.state;
         i.state = State::Gone;

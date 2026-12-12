@@ -320,3 +320,10 @@ pub(crate) fn euler(q: Quat) -> Vec3 {
 pub(crate) fn from_euler(v: Vec3) -> Quat {
     Quat::from_euler(EulerRot::YXZ, v.y, v.x, v.z)
 }
+
+/// Safely borrows a `RefCell<T>` mutably inside a Luau binding, returning a clean `mlua::Error`
+/// (`SPK-1000`) instead of panicking with `BorrowMutError` on re-entrant callbacks.
+#[inline]
+pub(crate) fn try_mut<'a, T>(cell: &'a std::cell::RefCell<T>, what: &str) -> LuaResult<std::cell::RefMut<'a, T>> {
+    cell.try_borrow_mut().map_err(|_| rt(format!("SPK-1000: {what} is already mutably borrowed (re-entrant Luau callback)")))
+}

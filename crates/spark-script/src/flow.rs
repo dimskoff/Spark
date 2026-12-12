@@ -163,7 +163,7 @@ pub(crate) fn listen(lua: &Lua, event: &str, f: Function, opts: &Value, once: bo
 /// Schedules `f` with `add`; a timer with an owner goes when the owner goes.
 fn timer(lua: &Lua, owner: Option<ObjectId>, add: impl FnOnce(&mut Scheduler<Job>, Job) -> TimerId, f: Function) -> LuaResult<TimerId> {
     let rtc = runtime(lua)?;
-    let mut r = rtc.borrow_mut();
+    let mut r = crate::convert::try_mut(&rtc, "runtime")?;
     let id = add(&mut r.sched, Job::Call { f, owner });
     Ok(r.own_timer(id, owner))
 }

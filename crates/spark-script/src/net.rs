@@ -140,7 +140,7 @@ impl UserData for NetRef {
                 cfg.password = t.get::<Option<String>>("password")?;
             }
             let s = state(lua)?;
-            let mut s = s.borrow_mut();
+            let mut s = crate::convert::try_mut(&s, "net")?;
             if s.net.as_ref().is_some_and(|n| !n.is_closed()) {
                 return Err(rt("net.host: already hosting or joined; call net.close() first"));
             }
@@ -176,7 +176,7 @@ impl UserData for NetRef {
                 password = t.get::<Option<String>>("password")?;
             }
             let s = state(lua)?;
-            let mut s = s.borrow_mut();
+            let mut s = crate::convert::try_mut(&s, "net")?;
             if s.net.as_ref().is_some_and(|n| !n.is_closed()) {
                 return Err(rt("net.join: already hosting or joined; call net.close() first"));
             }
@@ -218,7 +218,7 @@ impl UserData for NetRef {
             reserved(&name, "net.send")?;
             let json = crate::save::to_json_for(&data, &format!("net.send(\"{name}\")"), "send")?;
             let s = state(lua)?;
-            let mut s = s.borrow_mut();
+            let mut s = crate::convert::try_mut(&s, "net")?;
             let net = s
                 .net
                 .as_mut()
@@ -244,7 +244,7 @@ impl UserData for NetRef {
             let always = opts.as_ref().map(|t| t.get::<Option<bool>>("always")).transpose()?.flatten().unwrap_or(false);
             let opts = crate::replicate::Options { sync, owner, validate, always };
             let s = state(lua)?;
-            let mut st = s.borrow_mut();
+            let mut st = crate::convert::try_mut(&s, "net")?;
             let State { net, rep, .. } = &mut *st;
             let net = net
                 .as_mut()
@@ -273,7 +273,7 @@ impl UserData for NetRef {
         });
         m.add_function("correct", |lua, obj: mlua::UserDataRef<crate::types::Obj>| {
             let s = state(lua)?;
-            let mut st = s.borrow_mut();
+            let mut st = crate::convert::try_mut(&s, "net")?;
             let State { net, rep, .. } = &mut *st;
             let net = net.as_mut().filter(|n| n.is_host() && !n.is_closed()).ok_or_else(|| rt("net.correct: only the host corrects"))?;
             crate::replicate::correct(lua, rep, net, obj.0)
@@ -287,7 +287,7 @@ impl UserData for NetRef {
             }
             let a = crate::replicate::rpc_args(&args)?;
             let s = state(lua)?;
-            let mut st = s.borrow_mut();
+            let mut st = crate::convert::try_mut(&s, "net")?;
             let State { net, rep, .. } = &mut *st;
             let node = crate::replicate::node_of(lua, rep, obj.0)?
                 .ok_or_else(|| rt("net.rpc: the object is not replicated (net.replicate it on the host)"))?;
@@ -307,13 +307,13 @@ impl UserData for NetRef {
         m.add_function("peers", |lua, ()| Ok(state(lua)?.borrow().net.as_ref().map(Net::peers).unwrap_or_default()));
         m.add_function("kick", |lua, peer: f64| {
             let s = state(lua)?;
-            let mut s = s.borrow_mut();
+            let mut s = crate::convert::try_mut(&s, "net")?;
             let net = s.net.as_mut().ok_or_else(|| rt("net.kick: not hosting"))?;
             net.kick(whole(peer, 1, u32::MAX, "net.kick: peer")?).map_err(|e| net_err("net.kick", e))
         });
         m.add_function("close", |lua, ()| {
             let s = state(lua)?;
-            let mut s = s.borrow_mut();
+            let mut s = crate::convert::try_mut(&s, "net")?;
             s.session_epoch = s.session_epoch.wrapping_add(1);
             let placeholder = s.rep.placeholder();
             let previous = std::mem::replace(&mut s.rep, placeholder);
@@ -399,8 +399,9 @@ fn game_name(root: &std::path::Path) -> String {
 
 /// Turns `net.host` / `net.join` on or off (the editor's frozen preview), and puts them on an in-process network.
 pub(crate) fn configure(lua: &Lua, on: bool, lab: Option<spark_net::NetLab>) {
-    if let Some(s) = lua.app_data_ref::<RefCell<State>>() {
-        let mut s = s.borrow_mut();
+    if let Some(s) = lua.app_data_ref::<RefCell<State>>()
+        && let Ok(mut s) = s.try_borrow_mut()
+    {
         s.allowed = on;
         s.lab = lab;
     }
@@ -447,7 +448,7 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
         Ok(((w.time.elapsed / dt) as u64, 1.0 / dt))
     })?;
     let epoch = s.borrow().session_epoch;
-    let events = match s.borrow_mut().net.as_mut() {
+    let events = match crate::convert::try_mut(&s, "net")?.net.as_mut() {
         Some(n) => {
             n.set_tick(tick, rate);
             n.poll()
@@ -483,7 +484,7 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
                 if is_host {
                     // The moves of an owner; validate runs game code, so the state is not borrowed meanwhile.
                     let (mut rep, epoch) = take_rep(&s);
-                    let mut net = s.borrow_mut().net.take();
+                    let mut net = crate::convert::try_mut(&s, "net")?.net.take();
                     drop(s);
                     let r = match net.as_mut() {
                         Some(n) => crate::replicate::host_owned(lua, &mut rep, n, from, &bytes),
@@ -491,7 +492,7 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
                     };
                     {
                         let s = state(lua)?;
-                        let mut st = s.borrow_mut();
+                        let mut st = crate::convert::try_mut(&s, "net")?;
                         if st.session_epoch == epoch {
                             st.net = net;
                         }
@@ -517,7 +518,7 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
             Event::Leave(peer, reason) => {
                 let previous = {
                     let s = state(lua)?;
-                    let mut st = s.borrow_mut();
+                    let mut st = crate::convert::try_mut(&s, "net")?;
                     if peer == spark_net::HOST && st.net.as_ref().is_some_and(|n| !n.is_host() && n.is_closed()) {
                         st.session_epoch = st.session_epoch.wrapping_add(1);
                         let placeholder = st.rep.placeholder();
@@ -548,7 +549,9 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
 
 /// Takes the replication state out (game code is about to run), leaving a placeholder with the same settings.
 fn take_rep(s: &RefCell<State>) -> (crate::replicate::Replication, u64) {
-    let mut st = s.borrow_mut();
+    let Ok(mut st) = s.try_borrow_mut() else {
+        return (crate::replicate::Replication::default(), 0);
+    };
     let placeholder = st.rep.placeholder();
     let epoch = st.session_epoch;
     (std::mem::replace(&mut st.rep, placeholder), epoch)
@@ -557,7 +560,7 @@ fn take_rep(s: &RefCell<State>) -> (crate::replicate::Replication, u64) {
 /// Puts the replication state back after a step that ran game code (scripts of spawned or destroyed objects).
 fn restore_rep(lua: &Lua, mut rep: crate::replicate::Replication, epoch: u64) -> LuaResult<()> {
     let s = state(lua)?;
-    let mut st = s.borrow_mut();
+    let mut st = crate::convert::try_mut(&s, "net")?;
     // Settings changed meanwhile (by that game code) win.
     if st.session_epoch == epoch {
         rep.take_settings(&st.rep);
@@ -571,7 +574,7 @@ fn restore_rep(lua: &Lua, mut rep: crate::replicate::Replication, epoch: u64) ->
 /// Host: send spawns, despawns and states. Client: move replicated objects to where the host had them.
 fn replication_frame(lua: &Lua) -> LuaResult<()> {
     let s = state(lua)?;
-    let mut st = s.borrow_mut();
+    let mut st = crate::convert::try_mut(&s, "net")?;
     let State { net, rep, .. } = &mut *st;
     let Some(n) = net.as_mut().filter(|n| !n.is_closed()) else { return Ok(()) };
     if n.is_host() {
@@ -592,7 +595,7 @@ fn overlay(lua: &Lua) -> LuaResult<()> {
         return Ok(());
     }
     let s = state(lua)?;
-    let mut st = s.borrow_mut();
+    let mut st = crate::convert::try_mut(&s, "net")?;
     let State { net, counters, rates_at, rates, rep, .. } = &mut *st;
     let Some(n) = net.as_ref().filter(|n| !n.is_closed()) else { return Ok(()) };
     let now = spark_core::clock::Instant::now();

@@ -138,7 +138,7 @@ impl UserData for LuaLoading {
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("cancel", |_, this, ()| {
-            let mut s = this.state.borrow_mut();
+            let mut s = crate::convert::try_mut(&this.state, "load job")?;
             if s.done {
                 return Ok(false);
             }
@@ -222,7 +222,7 @@ fn queue(lua: &Lua, kind: Kind, path: String, full: PathBuf, root: PathBuf, serv
         prepared: None,
     };
     let loader = lua.app_data_ref::<SharedLoader>().ok_or_else(|| rt("load_async: not available here"))?;
-    let mut loader = loader.borrow_mut();
+    let mut loader = crate::convert::try_mut(&loader, "loader")?;
     if loader.jobs.len() >= MAX_PENDING {
         return Err(rt(format!("load_async: {MAX_PENDING} jobs are pending; wait for an existing job")));
     }
@@ -325,9 +325,10 @@ fn spawn_worker(job: &mut Job) -> bool {
     task();
     #[cfg(not(target_arch = "wasm32"))]
     if let Err(error) = std::thread::Builder::new().name("spark-loader".into()).spawn(task) {
-        let mut state = job.state.borrow_mut();
-        state.done = true;
-        state.error = Some(format!("could not start the loading thread: {error}"));
+        if let Ok(mut state) = job.state.try_borrow_mut() {
+            state.done = true;
+            state.error = Some(format!("could not start the loading thread: {error}"));
+        }
         job.finished_thread = true;
     }
     true
@@ -337,7 +338,7 @@ fn spawn_worker(job: &mut Job) -> bool {
 /// most one model.
 pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
     let Some(loader) = lua.app_data_ref::<SharedLoader>() else { return Ok(()) };
-    let mut loader = loader.borrow_mut();
+    let mut loader = crate::convert::try_mut(&loader, "loader")?;
     if loader.jobs.is_empty() {
         return Ok(());
     }
@@ -367,7 +368,7 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
                         if !job.finished_thread {
-                            let mut state = job.state.borrow_mut();
+                            let mut state = crate::convert::try_mut(&job.state, "load job")?;
                             if !state.done {
                                 state.error = Some("the loading thread stopped".into());
                                 state.done = true;
@@ -377,7 +378,7 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
                         break;
                     }
                 };
-                let mut s = job.state.borrow_mut();
+                let mut s = crate::convert::try_mut(&job.state, "load job")?;
                 if s.cancelled {
                     continue;
                 }
@@ -423,7 +424,7 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
                 w.assets.pin_texture(t);
                 Ok(t)
             });
-            let mut s = job.state.borrow_mut();
+            let mut s = crate::convert::try_mut(&job.state, "load job")?;
             match id {
                 Ok(t) => {
                     s.texture = Some(t);
@@ -442,7 +443,7 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
                 w.assets.pin_model(id);
                 Ok(id)
             });
-            let mut s = job.state.borrow_mut();
+            let mut s = crate::convert::try_mut(&job.state, "load job")?;
             match id {
                 Ok(m) => {
                     s.model = Some(m);
