@@ -743,7 +743,11 @@ pub fn diagnose_json_in_process(
     only: Option<&str>,
 ) -> (String, i32) {
     let fail_json = |code: i32, msg: &str| {
-        (json!({ "command": "diagnose", "ok": false, "exit_code": code, "code": crate::util::error_code(msg), "error": msg }).to_string(), code)
+        (
+            json!({ "command": "diagnose", "ok": false, "exit_code": code, "code": crate::util::error_code(msg), "error": msg })
+                .to_string(),
+            code,
+        )
     };
     let fail_run_json = |code: i32, problem: &Problem| {
         let file = (!problem.file.is_empty()).then_some(problem.file.as_str());

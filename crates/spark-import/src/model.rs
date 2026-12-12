@@ -6,11 +6,11 @@ use std::path::Path;
 
 use glam::{Mat4, Quat, Vec3, Vec4};
 
-use spark_types::{ImageData, MeshId, TextureId};
 use crate::sink::AssetSink;
 use spark_types::Color;
 use spark_types::material::Material;
 use spark_types::mesh::{Aabb, MeshData, Vertex};
+use spark_types::{ImageData, MeshId, TextureId};
 
 /// Handle to a model stored in [`Assets`].
 pub use spark_types::ModelId;

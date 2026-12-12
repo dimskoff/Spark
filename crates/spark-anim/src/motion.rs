@@ -567,8 +567,8 @@ fn turn_towards(from: Vec3, to: Vec3, k: f32) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spark_types::Aabb;
     use spark_import::model::{Channel, Interpolation, ModelNode};
+    use spark_types::Aabb;
 
     fn node(name: &str, parent: Option<usize>, translation: Vec3) -> ModelNode {
         ModelNode {

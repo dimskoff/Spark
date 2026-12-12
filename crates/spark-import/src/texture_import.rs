@@ -6,8 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
-use spark_types::ImageData;
 use spark_codecs::sha256::Sha256;
+use spark_types::ImageData;
 
 pub const DIRECTORY: &str = "spark-import";
 const MAGIC: &[u8; 8] = b"SPKTEX02";

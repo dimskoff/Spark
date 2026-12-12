@@ -14,7 +14,6 @@ use crate::toasts::Toasts;
 use super::{Action, Dialog, Tab, Workspace, dismissable};
 
 impl Workspace {
-
     pub(super) fn dialogs(
         &mut self,
         ctx: &egui::Context,
@@ -441,4 +440,3 @@ pub(super) fn moved(p: &Path, from: &Path, to: &Path) -> PathBuf {
         Err(_) => p.to_path_buf(),
     }
 }
-

@@ -90,7 +90,10 @@ pub(crate) fn assign_light_shadows(
     for r in &requests {
         let i = match slots.iter().position(|s| s.is_some_and(|s| s.id == r.id)) {
             Some(i) => i,
-            None => { let Some(free) = slots[..max].iter().position(Option::is_none) else { continue }; free }
+            None => {
+                let Some(free) = slots[..max].iter().position(Option::is_none) else { continue };
+                free
+            }
         };
         let fresh = slots[i].is_some_and(|s| s.fresh && s.position.distance_squared(r.position) < 1e-6 && (s.range - r.range).abs() < 1e-4);
         slots[i] = Some(LightSlot { id: r.id, position: r.position, range: r.range, fresh });

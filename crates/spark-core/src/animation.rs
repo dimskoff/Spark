@@ -35,7 +35,9 @@ pub fn set_clip_markers(world: &mut World, root: ObjectId, clip: &str, mut marke
         return Err(format!("marker names must be nonempty and times must be within 0..{duration} seconds"));
     }
     markers.sort_by(|a, b| a.time.total_cmp(&b.time));
-    if let Some(inst) = world.animator.instances.get_mut(&root) { inst.markers.insert(index, markers); }
+    if let Some(inst) = world.animator.instances.get_mut(&root) {
+        inst.markers.insert(index, markers);
+    }
     Ok(())
 }
 
@@ -958,8 +960,6 @@ fn gpu_skin_eligible(world: &World, primitive: &Primitive, mesh: &MeshData, join
         && (mesh.vertices.len() as u64).div_ceil(64) <= u64::from(world.gpu_skinning_max_workgroups);
     valid_weights && within_limits
 }
-
-
 
 /// How far the clip moves `node` between two times (its parent's space; `to` may lie outside of the clip).
 fn travel(clip: &Clip, node: usize, from: f32, to: f32, looping: bool) -> Vec3 {

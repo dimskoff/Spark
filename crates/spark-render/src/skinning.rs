@@ -295,7 +295,9 @@ impl Renderer {
                 });
             }
             let state = plan.state();
-            if (grown || skinning.uploaded != state) && let Some(palette) = skinning.palette.as_ref() {
+            if (grown || skinning.uploaded != state)
+                && let Some(palette) = skinning.palette.as_ref()
+            {
                 self.queue.write_buffer(&palette.buffer, 0, bytemuck::cast_slice(plan.joints()));
                 skinning.uploaded = state;
             }

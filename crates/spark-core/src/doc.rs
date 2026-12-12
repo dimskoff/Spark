@@ -715,7 +715,9 @@ pub fn normalize_component(name: &str, v: &Value) -> Result<Value, ComponentErro
     }
     let res = if info.required { (info.set)(&mut o, "", v) } else { (info.add)(&mut o, Some(&v)) };
     res.map_err(ComponentError::Invalid)?;
-    let Some(full) = (info.get)(&o) else { return Err(ComponentError::Invalid(ReflectError::WrongType { path: name.to_string(), expected: info.name, got: "none" })); };
+    let Some(full) = (info.get)(&o) else {
+        return Err(ComponentError::Invalid(ReflectError::WrongType { path: name.to_string(), expected: info.name, got: "none" }));
+    };
     let mut out = strip_transient(info.info(), full, false);
     if let Value::Map(pairs) = &mut out {
         pairs.extend(paths.into_iter().map(|(k, p)| (k, Value::Asset(p))));

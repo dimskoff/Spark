@@ -1,7 +1,7 @@
 //! World-integrated 2D skeleton update over [`spark_anim::skeleton2d`].
 
-use glam::{Mat4, Vec2};
 use crate::scene::ObjectId;
+use glam::{Mat4, Vec2};
 
 pub use spark_anim::skeleton2d::*;
 
@@ -37,8 +37,8 @@ pub fn clear(world: &mut World) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use super::*;
+    use std::collections::BTreeMap;
 
     fn skeleton() -> Skeleton2d {
         let bones = vec![

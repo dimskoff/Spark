@@ -16,9 +16,9 @@
 use glam::{Affine2, Vec2};
 use unicode_segmentation::UnicodeSegmentation;
 
-use spark_types::TextureId;
 use crate::canvas::{Align, Canvas, Layer, SpriteParams, TextParams};
 use spark_types::Color;
+use spark_types::TextureId;
 use spark_types::input::{Input, Key, MouseButton, PadAxis, PadButton};
 
 /// Rectangle in virtual pixels (origin top-left, Y down).

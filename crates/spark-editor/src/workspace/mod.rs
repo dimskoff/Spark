@@ -4,24 +4,24 @@
 //! Panels never act directly: they push [`Action`]s, the workspace applies them after drawing. That keeps
 //! borrowing simple and gives one place for every command (menu, shortcut, button, context menu).
 
+mod actions;
 mod assets;
 mod assistant;
 mod chrome;
 mod console;
+mod dialogs;
 mod documents;
 mod explorer;
 mod game;
+mod layout;
 mod palette;
 mod problems;
 mod profiler;
-mod viewport;
-mod watcher;
-mod actions;
-mod dialogs;
-mod layout;
-mod viewer;
 #[cfg(test)]
 mod tests;
+mod viewer;
+mod viewport;
+mod watcher;
 
 pub(crate) use viewer::insert_presets;
 
@@ -550,5 +550,4 @@ impl Workspace {
         let active = self.active_doc.as_deref().and_then(rel);
         settings.remember_files(root, open, active);
     }
-
 }

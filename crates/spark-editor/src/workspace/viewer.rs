@@ -3,17 +3,17 @@
 use std::path::Path;
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText};
-use egui_dock::tab_viewer::OnCloseResponse;
 use egui_dock::TabViewer;
+use egui_dock::tab_viewer::OnCloseResponse;
 
 use crate::drafts::Drafts;
 use crate::i18n::t;
 use crate::preview;
+use crate::scene::SceneEvent;
 use crate::scene::document::{NewNode, SceneDocument};
 use crate::scene::hierarchy::HierarchyPanel;
 use crate::scene::inspector::InspectorPanel;
 use crate::scene::view::SceneView;
-use crate::scene::SceneEvent;
 use crate::settings::Settings;
 use crate::theme::{self, icon};
 
@@ -363,4 +363,3 @@ fn start_page(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
             });
     });
 }
-

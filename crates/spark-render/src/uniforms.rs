@@ -61,17 +61,17 @@ pub(crate) struct FrameUniform {
 /// Cascades of the sun shadow map. Must match `shadow_cascades` in `common.wgsl`.
 pub(crate) use crate::limits::MAX_CASCADES;
 
-pub(crate) use crate::limits::MAX_LIGHTS;
 /// Group-0 binding of the per-frame light storage buffer (`array<Light>` in `common.wgsl`).
 pub(crate) use crate::limits::LIGHT_BINDING;
+pub(crate) use crate::limits::MAX_LIGHTS;
 /// Byte size of the light storage buffer: one 64-byte `Light` per visible slot.
 pub(crate) const LIGHTS_BUFFER_SIZE: u64 = (MAX_LIGHTS * std::mem::size_of::<LightUniform>()) as u64;
+/// Near plane of a light's shadow cube, meters.
+pub(crate) use crate::limits::LIGHT_SHADOW_NEAR;
 /// Point / spot lights with a shadow cube: six faces each, layers of one depth texture array.
 pub(crate) use crate::limits::MAX_SHADOWED;
 /// Must match the array length of `light_shadow_view_proj` in `common.wgsl`.
 pub(crate) use crate::limits::SHADOW_FACES;
-/// Near plane of a light's shadow cube, meters.
-pub(crate) use crate::limits::LIGHT_SHADOW_NEAR;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -210,11 +210,11 @@ pub(crate) struct GpuCullRecord {
     pub(crate) info: [u32; 4],
 }
 
+/// Bytes of one `DrawIndexedIndirect` argument block.
+pub(crate) use crate::limits::INDIRECT_ARGS_BYTES;
 /// Words of one `DrawIndexedIndirect` argument block: index count, instance count, first index, base vertex,
 /// first instance.
 pub(crate) use crate::limits::INDIRECT_ARGS_WORDS;
-/// Bytes of one `DrawIndexedIndirect` argument block.
-pub(crate) use crate::limits::INDIRECT_ARGS_BYTES;
 
 /// One `DrawIndexedIndirect` argument block, four bytes each.
 pub(crate) fn indirect_args(index_count: u32, instance_count: u32, first_instance: u32) -> [u32; INDIRECT_ARGS_WORDS] {

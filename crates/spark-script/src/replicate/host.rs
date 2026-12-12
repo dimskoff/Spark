@@ -5,10 +5,10 @@ use serde_json::json;
 use spark_core::glam::Vec3;
 use spark_core::{NodeId, ObjectId};
 
-use crate::types::Obj;
 use super::client::clock;
 use super::codec::*;
 use super::*;
+use crate::types::Obj;
 
 pub(crate) fn replicate(lua: &Lua, rep: &mut Replication, net: &mut spark_net::Net, obj: &Obj, opts: Options) -> LuaResult<()> {
     let Options { sync, owner, validate, always } = opts;

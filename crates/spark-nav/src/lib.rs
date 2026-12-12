@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap};
 
 use glam::Vec3;
 
-use spark_types::QueryOptions;
 use spark_types::ObjectId;
+use spark_types::QueryOptions;
 
 pub mod mesh;
 pub use mesh::{NavArea, NavLink, NavMesh, NavPolygon, bake_mesh_with};
@@ -850,7 +850,6 @@ impl Nav {
         *self = Self::default();
     }
 }
-
 
 pub fn carve_span(regions: &[(Vec3, Vec3)]) -> (Vec3, Vec3) {
     regions.iter().fold((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)), |(lo, hi), &(min, max)| (lo.min(min), hi.max(max)))

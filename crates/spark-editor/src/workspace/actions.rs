@@ -17,7 +17,6 @@ use super::viewer::ActionKind;
 use super::{Action, Dialog, Tab, Workspace, default_layout, tab_visible};
 
 impl Workspace {
-
     pub(super) fn handle(&mut self, action: Action, settings: &mut Settings, toasts: &mut Toasts) -> Option<AppAction> {
         let action_kind = if matches!(action, Action::SceneUndo) { ActionKind::Undo } else { ActionKind::Other };
         match action {

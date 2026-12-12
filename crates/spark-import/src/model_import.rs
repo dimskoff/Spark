@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 
 use glam::{Vec2, Vec3};
 
-use spark_types::MeshId;
+use crate::model::{Interpolation, check_tree};
 use crate::sink::PreparedModel;
+use spark_types::MeshId;
 use spark_types::clock::SystemTime;
 use spark_types::mesh::MeshData;
-use crate::model::{Interpolation, check_tree};
 
 const MAGIC: &[u8; 8] = b"SPKMDL02";
 const MAX_DECODED: usize = 512 * 1024 * 1024;

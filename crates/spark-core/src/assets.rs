@@ -289,10 +289,7 @@ impl Assets {
     /// Drops the data of a mesh made by code; objects that still use it draw nothing. The id stays taken. False for meshes
     /// that others may share (from files, primitives).
     pub fn free_mesh(&mut self, id: MeshId) -> bool {
-        if self.mesh_source(id) != &MeshSource::RuntimeOnly
-            || self.mesh(id).is_none()
-            || self.free_meshes.contains(&id.0)
-        {
+        if self.mesh_source(id) != &MeshSource::RuntimeOnly || self.mesh(id).is_none() || self.free_meshes.contains(&id.0) {
             return false;
         }
         self.drop_mesh(id);
@@ -318,10 +315,7 @@ impl Assets {
     /// Drops the pixels of a texture and returns its slot to the free-list for reuse.
     /// False for textures inside a model (free the model), already-freed ids, and unknown ids.
     pub fn free_texture(&mut self, id: TextureId) -> bool {
-        if self.texture(id).is_none()
-            || self.embedded.values().any(|t| *t == id)
-            || self.free_textures.contains(&id.0)
-        {
+        if self.texture(id).is_none() || self.embedded.values().any(|t| *t == id) || self.free_textures.contains(&id.0) {
             return false;
         }
         self.drop_texture(id);

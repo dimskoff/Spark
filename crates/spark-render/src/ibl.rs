@@ -26,15 +26,15 @@ use crate::resources::GpuCube;
 /// Face size of the diffuse (irradiance) cube. Irradiance is a cosine convolution: 8x8 per face is
 /// smooth enough that the error is far below one 8-bit step.
 pub(crate) use crate::limits::IBL_DIFFUSE_SIZE;
-/// Face size of the prefiltered specular cube.
-pub(crate) use crate::limits::IBL_SPECULAR_SIZE;
-/// Mip levels of the specular cube: 64, 32, 16, 8, 4, 2, 1.
-pub(crate) use crate::limits::IBL_SPECULAR_MIPS;
+/// Mip levels at the live size: 32 .. 1.
+pub(crate) use crate::limits::IBL_LIVE_SPECULAR_MIPS;
 /// Face size of the specular cube for a sky that keeps changing (an atmosphere following the sun): a quarter of the
 /// texels, so the CPU prefilter costs a few milliseconds instead of twenty; the sky it reflects is a smooth gradient.
 pub(crate) use crate::limits::IBL_LIVE_SPECULAR_SIZE;
-/// Mip levels at the live size: 32 .. 1.
-pub(crate) use crate::limits::IBL_LIVE_SPECULAR_MIPS;
+/// Mip levels of the specular cube: 64, 32, 16, 8, 4, 2, 1.
+pub(crate) use crate::limits::IBL_SPECULAR_MIPS;
+/// Face size of the prefiltered specular cube.
+pub(crate) use crate::limits::IBL_SPECULAR_SIZE;
 /// A sky prefiltered again within this many frames of the last time counts as live.
 const LIVE_WINDOW_FRAMES: u64 = 120;
 /// Side of the split-sum BRDF lookup table.

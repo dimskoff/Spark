@@ -303,10 +303,9 @@ pub(crate) struct Options {
     pub always: bool,
 }
 
-
+mod client;
 mod codec;
 mod host;
-mod client;
 #[cfg(test)]
 mod tests;
 
@@ -379,4 +378,3 @@ pub(crate) fn sync_option(opts: Option<&Table>) -> LuaResult<Vec<String>> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| rt("net.replicate: sync is a list of field names, e.g. { \"color\", \"hp\" }"))
 }
-

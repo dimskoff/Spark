@@ -269,4 +269,3 @@ impl Skeletons2d {
         runtime.pose = skeleton.pose(origin, rotation, runtime.animation.as_deref(), runtime.time);
     }
 }
-

@@ -31,21 +31,21 @@ use spark_reflect::{FieldFlags, FieldInfo, FieldType, Reflect, ReflectError, Typ
 use crate::anim_graph::AnimMachine;
 use crate::assets::MeshId;
 use crate::camera::CameraNode;
+use crate::camera_rig::CameraRigComponent;
 use crate::cloth::{Cloth, ClothMeta};
+use crate::decal::DecalComponent;
+use crate::destruction::DestructibleOptions;
 use crate::material::Material;
 use crate::mesh::Aabb;
+use crate::nav::{NavAgent, NavObstacle};
 use crate::particles::ParticleSpec;
 use crate::physics::Body;
 use crate::physics2d::Body2d;
+use crate::reflection_probe::ReflectionProbeComponent;
 use crate::scene::{Light, Object, ScriptComponent, Transform};
 use crate::spline::Spline;
-use crate::trail::TrailSpec;
-use crate::camera_rig::CameraRigComponent;
-use crate::decal::DecalComponent;
-use crate::destruction::DestructibleOptions;
-use crate::nav::{NavAgent, NavObstacle};
-use crate::reflection_probe::ReflectionProbeComponent;
 use crate::terrain::TerrainComponent;
+use crate::trail::TrailSpec;
 use crate::vehicle::Vehicle;
 
 /// Which Luau object the `lua` names of a component's fields belong to.
@@ -893,7 +893,6 @@ impl_optional_component!(DestructibleOptions, "destructible", destructible);
 impl_optional_component!(TerrainComponent, "terrain", terrain_spec);
 impl_optional_component!(NavAgent, "nav_agent", nav_agent);
 impl_optional_component!(NavObstacle, "nav_obstacle", nav_obstacle);
-
 
 impl Component for MeshRef {
     const NAME: &'static str = "mesh";

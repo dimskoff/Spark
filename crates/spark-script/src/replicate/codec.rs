@@ -3,8 +3,8 @@ use serde_json::{Value as Json, json};
 use spark_core::glam::{Quat, Vec3};
 use spark_core::{NodeId, ObjectId};
 
-use crate::types::Obj;
 use super::*;
+use crate::types::Obj;
 
 pub(super) fn mm(v: Vec3) -> [i32; 3] {
     let q = |x: f32| (f64::from(x) * 1000.0).round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;

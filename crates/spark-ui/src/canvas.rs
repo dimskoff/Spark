@@ -12,9 +12,9 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine2, Vec2};
 
-use spark_types::TextureId;
-use spark_types::Color;
 use crate::text::{FontId, Fonts, MAX_GLYPH_PX, wrap_lines};
+use spark_types::Color;
+use spark_types::TextureId;
 
 /// Default virtual screen height.
 pub const DEFAULT_VIRTUAL_HEIGHT: f32 = 720.0;

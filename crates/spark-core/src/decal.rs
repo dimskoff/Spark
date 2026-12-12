@@ -193,12 +193,6 @@ pub struct DecalComponent {
 
 impl Default for DecalComponent {
     fn default() -> Self {
-        Self {
-            texture: String::new(),
-            normal: Vec3::Y,
-            rotation: 0.0,
-            size: Vec3::new(1.0, 1.0, DEFAULT_DEPTH_RATIO),
-            color: Color::WHITE,
-        }
+        Self { texture: String::new(), normal: Vec3::Y, rotation: 0.0, size: Vec3::new(1.0, 1.0, DEFAULT_DEPTH_RATIO), color: Color::WHITE }
     }
 }

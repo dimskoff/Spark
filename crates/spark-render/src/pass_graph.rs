@@ -208,7 +208,12 @@ impl FrameGraph {
         // opaque objects, before any blended pixel is composited over the image.
         if facts.transmission {
             let depth = if facts.msaa { Resource::MsaaDepth } else { Resource::SceneDepth };
-            g.push(Pass::new("transmission", PassKind::Scene(ScenePassKind::Transmission), vec![Resource::SceneColor], vec![Resource::Transmission]));
+            g.push(Pass::new(
+                "transmission",
+                PassKind::Scene(ScenePassKind::Transmission),
+                vec![Resource::SceneColor],
+                vec![Resource::Transmission],
+            ));
             g.push(Pass::new(
                 "scene_transparent",
                 PassKind::Scene(ScenePassKind::SceneTransparent),
@@ -217,13 +222,28 @@ impl FrameGraph {
             ));
         }
         if facts.msaa && facts.depth_wanted {
-            g.push(Pass::new("depth_resolve", PassKind::Scene(ScenePassKind::DepthResolve), vec![Resource::MsaaDepth], vec![Resource::SceneDepth]));
+            g.push(Pass::new(
+                "depth_resolve",
+                PassKind::Scene(ScenePassKind::DepthResolve),
+                vec![Resource::MsaaDepth],
+                vec![Resource::SceneDepth],
+            ));
         }
         if facts.occlusion {
-            g.push(Pass::new("occlusion", PassKind::Scene(ScenePassKind::OcclusionRecord), vec![Resource::SceneDepth], vec![Resource::OcclusionPyramid]));
+            g.push(Pass::new(
+                "occlusion",
+                PassKind::Scene(ScenePassKind::OcclusionRecord),
+                vec![Resource::SceneDepth],
+                vec![Resource::OcclusionPyramid],
+            ));
         }
         if !facts.taa {
-            g.push(Pass::new("scene_layer", PassKind::Scene(ScenePassKind::SceneLayer), vec![Resource::SceneColor], vec![Resource::SceneColor]));
+            g.push(Pass::new(
+                "scene_layer",
+                PassKind::Scene(ScenePassKind::SceneLayer),
+                vec![Resource::SceneColor],
+                vec![Resource::SceneColor],
+            ));
         }
         g
     }
@@ -736,7 +756,8 @@ mod tests {
     #[test]
     fn insert_after_places_the_pass_at_the_declared_position() {
         let mut graph = FrameGraph::scene(all_scene());
-        let copy = Pass::new("debug:copy", PassKind::Scene(ScenePassKind::SceneLayer), vec![Resource::SceneColor], vec![Resource::SceneColor]);
+        let copy =
+            Pass::new("debug:copy", PassKind::Scene(ScenePassKind::SceneLayer), vec![Resource::SceneColor], vec![Resource::SceneColor]);
         graph.insert_after("scene", copy).expect("scene is declared");
         assert_eq!(graph.names(), ["sun_shadow", "light_shadow", "scene", "debug:copy", "depth_resolve", "occlusion", "scene_layer"]);
         assert_eq!(graph.index_of("debug:copy"), Some(3));

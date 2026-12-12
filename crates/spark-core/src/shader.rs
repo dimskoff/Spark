@@ -269,7 +269,9 @@ impl ShaderData {
     pub fn recompile(&mut self, code: &str) -> Result<(), String> {
         let mut new = Self::compile(&self.name, code)?;
         for p in &self.params {
-            if new.params.iter().any(|q| q.name == p.name && q.ty == p.ty) && let Some(v) = self.param(&p.name) {
+            if new.params.iter().any(|q| q.name == p.name && q.ty == p.ty)
+                && let Some(v) = self.param(&p.name)
+            {
                 let _ = new.set_param(&p.name, &v);
             }
         }

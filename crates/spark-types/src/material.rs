@@ -1,9 +1,9 @@
 use glam::Vec2;
 use spark_reflect::{Reflect, ReflectEnum};
 
-use crate::handles::TextureId;
 use crate::color::Color;
 use crate::handles::ShaderId;
+use crate::handles::TextureId;
 
 /// How a material is combined with what is behind it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, ReflectEnum, serde::Serialize, serde::Deserialize)]

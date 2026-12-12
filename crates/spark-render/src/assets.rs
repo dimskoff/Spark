@@ -45,7 +45,11 @@ impl Renderer {
         while self.meshes.len() < assets.mesh_count() {
             // loop condition guarantees mesh id < assets.mesh_count().
             let id = MeshId(self.meshes.len() as u32);
-            let Some(data) = assets.mesh(id) else { self.mesh_uids.push(0); self.meshes.push(None); continue; };
+            let Some(data) = assets.mesh(id) else {
+                self.mesh_uids.push(0);
+                self.meshes.push(None);
+                continue;
+            };
             let uid = assets.mesh_uid(id);
             self.mesh_uids.push(uid);
             if let Some(gpu) = old_meshes.remove(&uid) {

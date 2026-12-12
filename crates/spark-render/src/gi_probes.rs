@@ -18,11 +18,11 @@ use spark_core::{Mat4, Vec3};
 
 use crate::ibl::f32_to_half;
 
+/// A probe grid axis never exceeds this many cells, which bounds the GPU texture and the CPU work.
+pub(crate) use crate::limits::MAX_PROBE_AXIS;
 /// Probes traced per frame. This is the whole per-frame CPU budget of the feature: every probe costs
 /// [`DIRECTIONS`] rays, each marching at most [`RAY_RANGE`] metres.
 pub(crate) use crate::limits::PROBE_BUDGET;
-/// A probe grid axis never exceeds this many cells, which bounds the GPU texture and the CPU work.
-pub(crate) use crate::limits::MAX_PROBE_AXIS;
 /// Voxels per axis of the coarse scene, independent of the probe resolution.
 const MAX_VOXEL_AXIS: usize = 48;
 /// Directions traced per probe: one L1 estimate, so 48 sample points over the sphere are plenty.

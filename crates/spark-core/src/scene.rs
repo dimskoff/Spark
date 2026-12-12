@@ -6,21 +6,21 @@ use spark_reflect::{Reflect, ReflectEnum, ReflectError, Value};
 use crate::anim_graph::AnimMachine;
 use crate::assets::{CubemapId, MeshId};
 use crate::camera::{Camera, CameraNode};
+use crate::camera_rig::CameraRigComponent;
 use crate::cloth::Cloth;
 use crate::color::Color;
+use crate::decal::DecalComponent;
+use crate::destruction::DestructibleOptions;
 use crate::material::Material;
 use crate::math::look_rotation;
 use crate::mesh::Aabb;
+use crate::nav::{NavAgent, NavObstacle};
 use crate::node_id::NodeId;
 use crate::particles::ParticleSpec;
 use crate::physics::Body;
 use crate::physics2d::Body2d;
-use crate::spline::Spline;
-use crate::camera_rig::CameraRigComponent;
-use crate::decal::DecalComponent;
-use crate::destruction::DestructibleOptions;
-use crate::nav::{NavAgent, NavObstacle};
 use crate::reflection_probe::ReflectionProbeComponent;
+use crate::spline::Spline;
 use crate::terrain::{TerrainComponent, TerrainId};
 use crate::trail::TrailSpec;
 use crate::vehicle::Vehicle;
@@ -1010,10 +1010,7 @@ impl Scene {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (ObjectId, &Object)> {
-        self.slots
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| s.object.as_ref().map(|o| (ObjectId::from_raw(i as u32, s.generation), o)))
+        self.slots.iter().enumerate().filter_map(|(i, s)| s.object.as_ref().map(|o| (ObjectId::from_raw(i as u32, s.generation), o)))
     }
 
     /// The objects of the game: [`Scene::iter`] without the engine's own helpers ([`Object::is_transient`]). Use

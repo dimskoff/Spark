@@ -39,18 +39,18 @@ use crate::camera_rig::CameraRigComponent;
 use crate::cloth::Cloth;
 use crate::decal::DecalComponent;
 use crate::destruction::DestructibleOptions;
-use crate::nav::{NavAgent, NavObstacle};
-use crate::reflection_probe::ReflectionProbeComponent;
-use crate::terrain::TerrainComponent;
 use crate::doc::{Environment, MAX_DEPTH, asset_path};
 use crate::material::{MATERIAL_ASSETS, Material};
 use crate::mesh::Aabb;
 use crate::mesh_source::MeshSource;
+use crate::nav::{NavAgent, NavObstacle};
 use crate::node_id::NodeId;
 use crate::physics::Body;
 use crate::physics2d::Body2d;
+use crate::reflection_probe::ReflectionProbeComponent;
 use crate::registry::{body_exclusive, registry};
 use crate::scene::{Light, Object, ObjectId, ScriptComponent, Transform};
+use crate::terrain::TerrainComponent;
 use crate::vehicle::Vehicle;
 use crate::world::World;
 
@@ -452,7 +452,9 @@ impl World {
             Command::RemoveComponent { node, component } => self.apply_remove(node, component),
             Command::Restore { node, state } => {
                 let oid = self.node_object(node)?;
-                let before = self.component_state(oid, state.component()).ok_or_else(|| CommandError::UnknownComponent { name: state.component().to_string(), suggestions: Vec::new() })?;
+                let before = self
+                    .component_state(oid, state.component())
+                    .ok_or_else(|| CommandError::UnknownComponent { name: state.component().to_string(), suggestions: Vec::new() })?;
                 self.apply_state(oid, state.clone())?;
                 Ok(applied(Command::Restore { node: node.clone(), state: before }, vec![node.clone()]))
             }
@@ -550,7 +552,8 @@ impl World {
             }
             _ => {}
         }
-        let root_id = doc.root.id.clone().or_else(|| self.node_id(root_oid)).ok_or_else(|| CommandError::NoSuchNode(NodeId::environment()))?;
+        let root_id =
+            doc.root.id.clone().or_else(|| self.node_id(root_oid)).ok_or_else(|| CommandError::NoSuchNode(NodeId::environment()))?;
         let mut changed = Vec::new();
         collect_ids(&doc.root, &mut changed);
         let resolved = generated.then(|| Command::Spawn { subtree: doc, parent: parent.cloned(), index });
@@ -616,7 +619,9 @@ impl World {
         }
         let oid = self.scene.add(o);
         root.get_or_insert(oid);
-        if let Some(id) = n.id.clone() { self.bind_node(oid, id); }
+        if let Some(id) = n.id.clone() {
+            self.bind_node(oid, id);
+        }
         for c in &n.children {
             self.build_node(c, Some(oid), root)?;
         }
@@ -713,7 +718,9 @@ impl World {
             return self.apply_trail_asset(node, oid, value);
         }
         let inverse = if reg.component(head).is_some() {
-            let before = self.component_state(oid, head).ok_or_else(|| CommandError::UnknownComponent { name: head.to_string(), suggestions: Vec::new() })?;
+            let before = self
+                .component_state(oid, head)
+                .ok_or_else(|| CommandError::UnknownComponent { name: head.to_string(), suggestions: Vec::new() })?;
             if before.is_absent() {
                 return Err(CommandError::NoSuchComponent { node: node.clone(), component: head.to_string() });
             }
@@ -832,7 +839,9 @@ impl World {
     fn apply_add(&mut self, node: &NodeId, component: &str, value: Option<&Value>) -> Result<Applied, CommandError> {
         let oid = self.node_object(node)?;
         let info = self.component_info(component)?;
-        let before = self.component_state(oid, component).ok_or_else(|| CommandError::UnknownComponent { name: component.to_string(), suggestions: Vec::new() })?;
+        let before = self
+            .component_state(oid, component)
+            .ok_or_else(|| CommandError::UnknownComponent { name: component.to_string(), suggestions: Vec::new() })?;
         if component == "mesh" {
             let Some(v) = value else {
                 return Err(CommandError::Reflect(ReflectError::ReadOnly { path: "mesh".into() }));
@@ -859,7 +868,9 @@ impl World {
         if info.required {
             return Err(CommandError::RequiredComponent { component: component.to_string() });
         }
-        let before = self.component_state(oid, component).ok_or_else(|| CommandError::UnknownComponent { name: component.to_string(), suggestions: Vec::new() })?;
+        let before = self
+            .component_state(oid, component)
+            .ok_or_else(|| CommandError::UnknownComponent { name: component.to_string(), suggestions: Vec::new() })?;
         if before.is_absent() {
             return Err(CommandError::NoSuchComponent { node: node.clone(), component: component.to_string() });
         }

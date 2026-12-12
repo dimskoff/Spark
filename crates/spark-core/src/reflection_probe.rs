@@ -326,11 +326,6 @@ pub struct ReflectionProbeComponent {
 
 impl Default for ReflectionProbeComponent {
     fn default() -> Self {
-        Self {
-            size: Vec3::splat(DEFAULT_PROBE_SIZE),
-            blend: 1.0,
-            update: ProbeUpdate::Once,
-            resolution: DEFAULT_PROBE_RESOLUTION,
-        }
+        Self { size: Vec3::splat(DEFAULT_PROBE_SIZE), blend: 1.0, update: ProbeUpdate::Once, resolution: DEFAULT_PROBE_RESOLUTION }
     }
 }

@@ -12,12 +12,12 @@ use std::path::Path;
 
 use glam::{DMat4, Mat4, Quat, Vec3, Vec4};
 
-use spark_types::{ImageData, MeshId, TextureId};
+use crate::model::{Channel, Clip, Interpolation, ModelData, ModelNode, Primitive, Property, Skin, SkinWeights};
 use crate::sink::AssetSink;
 use spark_types::Color;
 use spark_types::material::{BlendMode, Material};
 use spark_types::mesh::{Aabb, MeshData, Vertex};
-use crate::model::{Channel, Clip, Interpolation, ModelData, ModelNode, Primitive, Property, Skin, SkinWeights};
+use spark_types::{ImageData, MeshId, TextureId};
 
 // ----------------------------------------------------------------------------- binary parser
 
@@ -651,7 +651,11 @@ fn read_image(path: &Path) -> Option<image::RgbaImage> {
     Some(img)
 }
 
-fn load_plain_texture(path: &Path, assets: &mut dyn AssetSink, cache: &mut HashMap<std::path::PathBuf, Option<TextureId>>) -> Option<TextureId> {
+fn load_plain_texture(
+    path: &Path,
+    assets: &mut dyn AssetSink,
+    cache: &mut HashMap<std::path::PathBuf, Option<TextureId>>,
+) -> Option<TextureId> {
     if let Some(t) = cache.get(path) {
         return *t;
     }

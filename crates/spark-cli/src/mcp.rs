@@ -419,12 +419,15 @@ fn temp_shot(kind: &str) -> PathBuf {
     std::env::temp_dir().join(format!("spark-mcp-{kind}-{}-{n}.png", std::process::id()))
 }
 
-
 /// Runs a lightweight read-only/meta tool in-process (catching panics so a bug cannot crash the MCP server).
 fn from_in_process(f: impl FnOnce() -> (String, i32) + std::panic::UnwindSafe) -> Out {
     match std::panic::catch_unwind(f) {
         Ok((body, code)) => Out { text: body, image: None, error: code >= EXIT_USAGE },
-        Err(_) => Out { text: tool_error(&coded(MCP_RUNTIME, "internal panic while executing tool in-process")).to_string(), image: None, error: true },
+        Err(_) => Out {
+            text: tool_error(&coded(MCP_RUNTIME, "internal panic while executing tool in-process")).to_string(),
+            image: None,
+            error: true,
+        },
     }
 }
 

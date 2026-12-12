@@ -1,10 +1,10 @@
+use super::dialogs::{moved, name_taken, prefab_game_path, rename_plain, valid_file_name};
+use super::palette::Group;
+use super::viewer::{ShortcutScope, global_shortcuts, shortcut_fires};
 use super::*;
-use eframe::egui::{self, Key, Modifiers};
 use crate::app::AppAction;
 use crate::i18n::t;
-use super::palette::Group;
-use super::dialogs::{moved, name_taken, prefab_game_path, rename_plain, valid_file_name};
-use super::viewer::{ShortcutScope, global_shortcuts, shortcut_fires};
+use eframe::egui::{self, Key, Modifiers};
 
 #[test]
 fn a_rename_that_only_changes_case_is_allowed() {
@@ -500,10 +500,7 @@ fn the_preview_panels_are_in_the_layout() {
 
     ws.handle(Action::ShowTab(Tab::AnimationPreview), &mut settings, &mut toasts);
     assert!(tab_visible(&ws.dock, &Tab::AnimationPreview), "the panel opens on demand next to Inspector");
-    assert_eq!(
-        ws.dock.find_tab(&Tab::AnimationPreview).map(|p| p.node_path()),
-        ws.dock.find_tab(&Tab::Inspector).map(|p| p.node_path()),
-    );
+    assert_eq!(ws.dock.find_tab(&Tab::AnimationPreview).map(|p| p.node_path()), ws.dock.find_tab(&Tab::Inspector).map(|p| p.node_path()),);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -693,10 +690,7 @@ fn the_assistant_edits_the_open_scene_with_undo_and_writes_files_only_when_appro
     assert_eq!(ws.editor_tool("read_file", &serde_json::json!({ "path": "main.luau" })).text, "-- one\n");
     assert!(ws.editor_tool("read_file", &serde_json::json!({ "path": "../x" })).is_error);
     assert!(ws.editor_tool("list_files", &serde_json::json!({})).text.contains("main.luau"));
-    assert!(
-        ws.editor_tool("write_file", &serde_json::json!({ "path": "a.luau", "content": "x" })).is_error,
-        "no write without approval"
-    );
+    assert!(ws.editor_tool("write_file", &serde_json::json!({ "path": "a.luau", "content": "x" })).is_error, "no write without approval");
     assert!(
         ws.prepare_write(&serde_json::json!({ "path": "scenes/main.scene", "content": "x" })).is_err(),
         "the open scene is edited with commands"

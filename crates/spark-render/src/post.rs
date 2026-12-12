@@ -500,7 +500,10 @@ impl Renderer {
         // With TAA the 2D "scene" layer goes after the temporal pass; if that pass did not make it into the chain (its
         // pipeline failed), it goes into the scene image as without TAA.
         let taa_runs = plan.velocity.is_some();
-        if world.render.postfx.taa && !taa_runs && let Some(scene) = self.scene_target.as_ref().map(|t| t.color_view.clone()) {
+        if world.render.postfx.taa
+            && !taa_runs
+            && let Some(scene) = self.scene_target.as_ref().map(|t| t.color_view.clone())
+        {
             self.draw_scene_layer_into(encoder, world, &scene);
         }
         let game_passes = chain.iter().filter(|c| c.0 != ShaderRef::Copy).count() as u32;

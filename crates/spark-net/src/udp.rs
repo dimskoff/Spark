@@ -81,7 +81,6 @@ fn channel_byte(c: Channel) -> u8 {
     }
 }
 
-
 fn read_u16_le(buf: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(buf.get(at..at + 2)?.try_into().ok()?))
 }

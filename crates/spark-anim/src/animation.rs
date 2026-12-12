@@ -7,9 +7,9 @@ use std::sync::Arc;
 use glam::{Mat4, Quat, Vec3};
 
 use crate::anim_graph::{AnimMachine, EventArg, Ik, Machine};
-use spark_types::MeshId;
-use spark_import::model::{ModelData, ModelId};
 use crate::motion::{MotionDatabase, MotionTarget};
+use spark_import::model::{ModelData, ModelId};
+use spark_types::MeshId;
 use spark_types::ObjectId;
 
 /// Options for [`play`].
@@ -294,7 +294,6 @@ impl Animator {
         std::mem::take(&mut self.events)
     }
 }
-
 
 impl Instance {
     pub fn new(model: ModelId) -> Self {

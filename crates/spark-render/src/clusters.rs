@@ -13,32 +13,32 @@ use spark_core::{Camera, Mat4, Vec3};
 
 use crate::uniforms::{LightUniform, MAX_LIGHTS};
 
+/// The whole block, in bytes: what one storage binding has to reach (the widest of the three the 3D pass binds).
+pub(crate) use crate::limits::CLUSTER_BUFFER_SIZE;
+/// The whole block, in words.
+pub(crate) use crate::limits::CLUSTER_BUFFER_WORDS;
+/// Clusters of the grid.
+pub(crate) use crate::limits::CLUSTER_COUNT;
 /// Screen tiles across the view, horizontally.
 pub(crate) use crate::limits::GRID_X;
 /// Screen tiles down the view: a 16:9-ish view keeps the tiles roughly square.
 pub(crate) use crate::limits::GRID_Y;
 /// Logarithmic depth slices between the camera near and far plane.
 pub(crate) use crate::limits::GRID_Z;
-/// Clusters of the grid.
-pub(crate) use crate::limits::CLUSTER_COUNT;
-/// Most light indices one cluster lists. Sized so every light of the frame budget (256) with a moderate range fits:
-/// 128 candidates cover 256 lights of range 12 to 20 spread over the default grid (the dense ring tested is 78 at
-/// most); a denser stack keeps its most important [`MAX_CLUSTER_LIGHTS`] and counts the rest in
-/// [`ClusterGrid::overflow`].
-pub(crate) use crate::limits::MAX_CLUSTER_LIGHTS;
 /// Header words: grid x, y, z, words per range, range base, index base, lights laid out, reserved.
 pub(crate) use crate::limits::HEADER_WORDS;
-/// Words one cluster's `(offset, count)` range takes.
-pub(crate) use crate::limits::RANGE_WORDS;
 /// First word of the index page: the header and one range per cluster come first.
 pub(crate) use crate::limits::INDEX_BASE;
 /// Words of the index page: one fixed stride of [`MAX_CLUSTER_LIGHTS`] per cluster, so a cluster's offset is
 /// `INDEX_BASE + c * MAX_CLUSTER_LIGHTS` and no prefix sum has to be built.
 pub(crate) use crate::limits::INDEX_WORDS;
-/// The whole block, in words.
-pub(crate) use crate::limits::CLUSTER_BUFFER_WORDS;
-/// The whole block, in bytes: what one storage binding has to reach (the widest of the three the 3D pass binds).
-pub(crate) use crate::limits::CLUSTER_BUFFER_SIZE;
+/// Most light indices one cluster lists. Sized so every light of the frame budget (256) with a moderate range fits:
+/// 128 candidates cover 256 lights of range 12 to 20 spread over the default grid (the dense ring tested is 78 at
+/// most); a denser stack keeps its most important [`MAX_CLUSTER_LIGHTS`] and counts the rest in
+/// [`ClusterGrid::overflow`].
+pub(crate) use crate::limits::MAX_CLUSTER_LIGHTS;
+/// Words one cluster's `(offset, count)` range takes.
+pub(crate) use crate::limits::RANGE_WORDS;
 /// NDC slack kept around a cluster's tile. A fragment's tile comes from the jittered view-projection and the
 /// builder's from the plain one (a TAA sub-pixel shift apart), and the loop owns rounding either way, so a light is
 /// listed in the neighbour tiles it can reach rather than dropping out of one side of a boundary.

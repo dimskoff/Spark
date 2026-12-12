@@ -223,7 +223,6 @@ fn features_list(features: wgpu::Features) -> String {
     if names.is_empty() { "none".into() } else { names.join(", ") }
 }
 
-
 // ---------------------------------------------------------------------------------------------------------
 // Centralized GPU & render-pipeline budgets/bindings (imported by clusters, gi_probes, ibl, occlusion,
 // uniforms, and stats so host-side allocations and WGSL bindings stay in one place).

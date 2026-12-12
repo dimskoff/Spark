@@ -80,7 +80,6 @@ pub fn migrate_text(input: &str) -> Result<Migrated, SceneError> {
         context: None,
     })?;
     Ok(Migrated { from: loaded.version, to: FORMAT_VERSION, text })
-
 }
 
 #[cfg(test)]
@@ -105,7 +104,9 @@ mod tests {
                 .unwrap_or_else(|e| panic!("add {comp}: {e}"));
         }
         world.apply(&Command::SetProperty { node: nid.clone(), path: "decal.rotation".into(), value: Value::Float(0.75) }).unwrap();
-        world.apply(&Command::SetProperty { node: nid.clone(), path: "reflection_probe.resolution".into(), value: Value::Int(256) }).unwrap();
+        world
+            .apply(&Command::SetProperty { node: nid.clone(), path: "reflection_probe.resolution".into(), value: Value::Int(256) })
+            .unwrap();
         world.apply(&Command::SetProperty { node: nid.clone(), path: "camera_rig.distance".into(), value: Value::Float(9.5) }).unwrap();
         world.apply(&Command::SetProperty { node: nid.clone(), path: "destructible.pieces".into(), value: Value::Int(18) }).unwrap();
         world.apply(&Command::SetProperty { node: nid.clone(), path: "terrain.width".into(), value: Value::Float(128.0) }).unwrap();

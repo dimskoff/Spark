@@ -613,4 +613,3 @@ fn pull(start: Vec3, end: Vec3, portals: &mut Vec<[Vec3; 2]>, out: &mut Vec<Wayp
     portals.clear();
     append(end);
 }
-

@@ -204,12 +204,7 @@ impl ReflectField for u64 {
     fn from_val(v: &Value) -> Result<Self, ReflectError> {
         match v {
             Value::Int(i) if *i >= 0 => Ok(*i as u64),
-            Value::Int(i) => Err(ReflectError::OutOfRange {
-                path: String::new(),
-                value: *i as f64,
-                min: 0.0,
-                max: i64::MAX as f64,
-            }),
+            Value::Int(i) => Err(ReflectError::OutOfRange { path: String::new(), value: *i as f64, min: 0.0, max: i64::MAX as f64 }),
             _ => Err(mismatch(&Self::FIELD_TYPE, v)),
         }
     }
