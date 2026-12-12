@@ -468,7 +468,10 @@ impl Workspace {
                 // Preview only: screenshot states must never confirm installation.
                 self.handle(Action::AddCourier, settings, toasts);
             }
-            "profiler" => self.show_tab(Tab::Profiler),
+            "profiler" | "profiler_gpu" => {
+                self.profiler.profile_gpu = step == "profiler_gpu";
+                self.show_tab(Tab::Profiler);
+            }
             step if step.starts_with("tilemap:") || step.starts_with("asset:") => {
                 let Some((kind, relative)) = step.split_once(':') else { return };
                 let path = self.project.root.join(relative);
@@ -527,9 +530,7 @@ impl Workspace {
                 && tab_visible(&self.dock, &Tab::Viewport)
                 && self.viewport.play_active()
                 && !self.viewport.is_paused()
-                && (!self.viewport.has_fps_sample()
-                    || (tab_visible(&self.dock, &Tab::Profiler)
-                        && self.profiler.report().is_none_or(|report| report.frames < profiler::P99_MIN as u64))))
+                && (!self.viewport.has_fps_sample() || (tab_visible(&self.dock, &Tab::Profiler) && self.profiler.warming_up())))
             || (self.game.is_running() && self.game.fps().is_none())
             || matches!(&self.dialog, Some(Dialog::Courier { preview: None }))
             || matches!(&self.dialog, Some(Dialog::ExportPlan(preview)) if preview.loading())

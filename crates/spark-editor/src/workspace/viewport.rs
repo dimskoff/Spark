@@ -310,6 +310,7 @@ pub struct Viewport {
     gpu_error: Option<String>,
     /// The Profiler panel is open: the running game times its phases (a game built from now on starts with timing on).
     profiling: bool,
+    pub(super) profile_gpu: bool,
     pub(super) render_history: super::profiler::RenderHistory,
     /// Invalid project or panic: no automatic rebuild until Play / Stop / a saved file.
     retry_blocked: bool,
@@ -342,6 +343,7 @@ impl Viewport {
             last_error: None,
             gpu_error: None,
             profiling: false,
+            profile_gpu: false,
             render_history: Default::default(),
             retry_blocked: false,
             events: Vec::new(),
@@ -712,9 +714,11 @@ impl Viewport {
             cam.rotation = self.cam.rotation();
         }
         let start = (self.profiling && self.mode == Mode::Play).then(Instant::now);
-        let result = run_guarded(|| r.render_to_view(&s.world, &target.view, VIEW_FORMAT));
-        if let (Some(start), Ok(Ok(stats))) = (start, &result) {
+        let timer = if start.is_some() { self.render_history.gpu_timer(self.profile_gpu, r.pass_timings_supported()) } else { None };
+        let result = run_guarded(|| r.render_profiled_to_view(&s.world, &target.view, VIEW_FORMAT, timer));
+        if let (Some(start), Ok(Ok((stats, gpu)))) = (start, &result) {
             self.render_history.record(start.elapsed(), *stats);
+            self.render_history.record_gpu(*gpu);
         } else {
             self.render_history.interrupt();
         }

@@ -6,15 +6,18 @@ use spark_core::Mat4;
 
 use crate::uniforms::*;
 
-/// Opens the validation error scope that wraps shader and pipeline creation.
+/// Catch validation errors and also failures of a backend shader compiler (e.g. FXC). The latter
+/// are Internal errors: a validation-only scope leaves the caller caching an invalid pipeline.
 ///
 /// Desktop resolves it synchronously in [`scope_error`]. The browser resolves error scopes only asynchronously, and
 /// dropping the guard would swallow the message, so the web build opens no scope at all: a rejected shader or
 /// pipeline surfaces through the device's uncaptured-error callback (`init::watch_device`) instead of replacing it
 /// with the default.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn validation_scope(device: &wgpu::Device) -> Option<wgpu::ErrorScopeGuard> {
-    Some(device.push_error_scope(wgpu::ErrorFilter::Validation))
+pub(crate) fn validation_scope(device: &wgpu::Device) -> (wgpu::ErrorScopeGuard, wgpu::ErrorScopeGuard) {
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    (validation, internal)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -25,8 +28,11 @@ pub(crate) fn validation_scope(_device: &wgpu::Device) -> Option<wgpu::ErrorScop
 /// Closes a scope opened by [`validation_scope`]. Desktop blocks on the result; the web build has no scope and
 /// returns `None` (the device callback reports the error).
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn scope_error(scope: Option<wgpu::ErrorScopeGuard>) -> Option<wgpu::Error> {
-    pollster::block_on(scope?.pop())
+pub(crate) fn scope_error((validation, internal): (wgpu::ErrorScopeGuard, wgpu::ErrorScopeGuard)) -> Option<wgpu::Error> {
+    // Both guards must be popped in LIFO order even if the inner scope already returned an error.
+    let validation = pollster::block_on(validation.pop());
+    let internal = pollster::block_on(internal.pop());
+    validation.or(internal)
 }
 
 #[cfg(target_arch = "wasm32")]

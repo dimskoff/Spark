@@ -42,6 +42,8 @@ pub(crate) struct GpuShader {
     /// `None` when the GPU rejected it (logged once; the default shader is used instead).
     pub(crate) module: Option<wgpu::ShaderModule>,
     pub(crate) pipelines: HashMap<PipelineKey, Option<wgpu::RenderPipeline>>,
+    /// Keep a rejected module (no key) or variant's actual diagnostic for callers without a logger.
+    pub(crate) errors: Vec<(Option<PipelineKey>, String)>,
     pub(crate) params: wgpu::Buffer,
     pub(crate) resources: wgpu::BindGroup,
     pub(crate) textures: [Option<TextureId>; 2],

@@ -342,6 +342,24 @@ mod tests {
         w.time.frame += 1;
         r.draw_timed(&w).unwrap();
         assert!(!r.taa.as_ref().unwrap().usable);
+
+        // The editor samples the preceding submission even if this view's graph just changed.
+        // Fence in the test only so the readback has a deterministic arrival frame.
+        let target = r.capture.take().unwrap();
+        let mut profiler = crate::ViewProfiler::default();
+        for (i, taa) in [true, false, true].into_iter().enumerate() {
+            w.time.frame += 1;
+            w.render.postfx.taa = taa;
+            let (_, sample) = r.render_profiled_to_view(&w, &target.view, COLOR_FORMAT, Some(&mut profiler)).unwrap();
+            assert_eq!(sample.skipped, 0);
+            let measured = r.pass_timings_supported() && i != 0;
+            assert_eq!(sample.passes_ms.is_some(), measured);
+            assert_eq!(sample.taa_velocity_ms.is_some(), measured && i == 1);
+            if r.pass_timings_supported() {
+                r.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            }
+        }
+        r.capture = Some(target);
     }
 
     #[test]
@@ -485,6 +503,18 @@ mod tests {
             }
         }
         fallback(&mut r, &mut w);
+
+        // A failed default surface cannot fall back like a post effect. A screenshot must not
+        // report success with an empty buffer; the diagnostic must reach callers without a logger.
+        assert!(!r.default_surface.pipelines.is_empty());
+        for (key, pipeline) in &mut r.default_surface.pipelines {
+            *pipeline = None;
+            r.default_surface.errors.push((Some(*key), "backend shader compilation failed".into()));
+        }
+        w.time.frame += 1;
+        let err = r.screenshot(&w).expect_err("a failed default surface must abort the draw");
+        assert!(err.contains("default surface") && err.contains("backend shader compilation failed"), "{err}");
+        assert!(r.camera_history.is_none());
     }
 
     fn double_post(r: &mut Renderer, w: &World) -> Vec<u8> {

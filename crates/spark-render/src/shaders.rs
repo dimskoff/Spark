@@ -89,6 +89,25 @@ impl Renderer {
     pub(crate) fn try_pipeline(&self, r: ShaderRef, key: PipelineKey) -> Option<&wgpu::RenderPipeline> {
         self.shader(r).pipelines.get(&key).and_then(|p| p.as_ref())
     }
+
+    /// Broken game shaders may fall back to the built-in surface. A broken default cannot:
+    /// submitting even one invalid pipeline rejects the whole command buffer, including the HUD.
+    pub(crate) fn surface_pipeline(&mut self, shader: ShaderRef, key: PipelineKey) -> Result<ShaderRef, String> {
+        if self.ensure_shader_pipeline(shader, key) {
+            return Ok(shader);
+        }
+        if shader != ShaderRef::Default && self.ensure_shader_pipeline(ShaderRef::Default, key) {
+            return Ok(ShaderRef::Default);
+        }
+        let detail = self
+            .default_surface
+            .errors
+            .iter()
+            .find(|(k, _)| k.is_none_or(|k| k == key))
+            .map_or("pipeline unavailable", |(_, message)| message.as_str());
+        let (format, variant, samples) = key;
+        Err(format!("{}: cannot render the default surface ({format:?}, variant {variant}, {samples}x): {detail}", self.info.backend))
+    }
 }
 
 /// Uploads a shader to the GPU (its module is validated by the GPU here; a rejected shader logs an error).
@@ -105,10 +124,12 @@ pub(crate) fn gpu_shader(
         label: Some(&data.name),
         source: wgpu::ShaderSource::Wgsl(data.source.as_str().into()),
     });
+    let mut errors = Vec::new();
     let module = match crate::gpu_util::scope_error(scope) {
         None => Some(module),
         Some(e) => {
-            log::error!("shader {}: the GPU rejected it, using the default instead: {e}", data.name);
+            log::error!("shader {}: the GPU rejected the module: {e}", data.name);
+            errors.push((None, e.to_string()));
             None
         }
     };
@@ -120,6 +141,7 @@ pub(crate) fn gpu_shader(
         version: data.version,
         module,
         pipelines: HashMap::new(),
+        errors,
         params,
         resources,
         textures: data.textures,
@@ -231,7 +253,8 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
     let pipeline = match crate::gpu_util::scope_error(scope) {
         None => Some(pipeline),
         Some(e) => {
-            log::error!("shader {}: cannot build its pipeline, using the default instead: {e}", s.name);
+            log::error!("shader {}: cannot build its pipeline: {e}", s.name);
+            s.errors.push((Some(key), e.to_string()));
             None
         }
     };

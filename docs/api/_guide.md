@@ -611,7 +611,10 @@ The box is `size` (width, height, depth; one number = a cube), centred on `posit
 points inside its box; the reflection ray is intersected with the box, so the reflection stays anchored to the room as
 the camera moves (parallax correction). `blend` (0 to 1, default 1) mixes between the sky and the probe where several
 overlap. `update` decides when the scene is captured again. `"once"` (default) captures on first sight and after a field changes.
-`"always"` keeps refreshing as capture capacity permits, including for moving objects or lamps. `"manual"` also
+`"always"` keeps refreshing as capture capacity permits, including for moving objects or lamps. A continuously
+moving probe can display a recent capture while its original centre remains inside the live box. Projection
+uses the captured origin, not the new centre. A teleport beyond the box, replacement, scene change or a change
+to the probe settings invalidates pending work. This tolerance does not apply to `"once"` or `"manual"`. `"manual"` also
 supports explicit refresh with `p:update()`. Interactive frames use available captures as they complete. `resolution`
 (16 to 128 pixels, default 128) trades detail for capture cost; it is rounded down to a power of two. Probes capture the
 opaque scene without SSR, GI, fog or other probes. Each capture uses the sun, diffuse sky light and up to 16 local

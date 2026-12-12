@@ -1,7 +1,7 @@
 //! Profiler panel: the frame report of the in-editor game, in the same shape `spark profile --json` exports
 //! (W6-PROFILER).
 //!
-//! The panel never times anything itself: it reads `world.profile.report()`, which the engine fills once per frame.
+//! For game phases the panel reads `world.profile.report()`, which the engine fills once per frame.
 //! The in-editor game measures its phases only while this tab is the visible one ([`ProfilerPanel::wants_profiling`]),
 //! so a closed panel costs the game nothing.
 //!
@@ -12,10 +12,11 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
+use engine::render::{ViewGpuSample, ViewProfiler};
 use engine::{FrameProfile, FrameReport, FrameStats};
 
 use super::Action;
-use crate::i18n::{t, tf};
+use crate::i18n::{Lang, lang, t, tf};
 use crate::theme::{self, icon};
 
 /// How often a running game's report is read. Building one allocates (the report's one allocation), so the panel
@@ -54,13 +55,18 @@ impl Timing {
             (Some(p95), _) => format!("p50 {:.2} / p95 {p95:.2}", self.p50),
             _ => format!("p50 {:.2}", self.p50),
         };
-        format!("{} · {timing} ms · n={}", t(key), self.samples)
+        format!("{} · {timing} {} · n={}", t(key), t("profiler.ms"), self.samples)
     }
 }
 
 #[derive(serde::Serialize)]
 struct RenderReport {
     cpu_submit_ms: Timing,
+    gpu_supported: bool,
+    gpu_enabled: bool,
+    gpu_passes_ms: Option<Timing>,
+    taa_velocity_ms: Option<Timing>,
+    gpu_samples_skipped: u64,
     probe_latency_ms: Option<Timing>,
     draw_calls_3d: u32,
     draw_calls_2d: u32,
@@ -73,6 +79,12 @@ struct RenderReport {
 #[derive(Default)]
 pub(super) struct RenderHistory {
     records: VecDeque<f64>,
+    gpu: Option<ViewProfiler>,
+    gpu_supported: Option<bool>,
+    gpu_enabled: bool,
+    passes: VecDeque<f64>,
+    velocity: VecDeque<f64>,
+    gpu_samples_skipped: u64,
     publications: VecDeque<f64>,
     contiguous: u64,
     last: FrameStats,
@@ -80,25 +92,50 @@ pub(super) struct RenderHistory {
     stale: u64,
 }
 
+fn push_ms(samples: &mut VecDeque<f64>, ms: f64) {
+    if samples.len() == WINDOW {
+        samples.pop_front();
+    }
+    samples.push_back(ms);
+}
+
 impl RenderHistory {
     pub(super) fn interrupt(&mut self) {
         self.contiguous = 0;
+        self.gpu = None; // discard the asynchronous queue, not the completed observations
+    }
+
+    pub(super) fn gpu_timer(&mut self, requested: bool, supported: bool) -> Option<&mut ViewProfiler> {
+        self.gpu_supported = Some(supported);
+        let enabled = requested && supported;
+        if enabled != self.gpu_enabled {
+            self.gpu_enabled = enabled;
+            self.gpu = None;
+            self.passes.clear();
+            self.velocity.clear();
+            self.gpu_samples_skipped = 0;
+        }
+        if enabled { Some(self.gpu.get_or_insert_default()) } else { None }
+    }
+
+    pub(super) fn record_gpu(&mut self, sample: ViewGpuSample) {
+        self.gpu_samples_skipped += u64::from(sample.skipped);
+        if let Some(ms) = sample.passes_ms {
+            push_ms(&mut self.passes, ms);
+            if let Some(velocity) = sample.taa_velocity_ms {
+                push_ms(&mut self.velocity, velocity);
+            }
+        }
     }
 
     pub(super) fn record(&mut self, elapsed: Duration, stats: FrameStats) {
-        let push = |samples: &mut VecDeque<f64>, duration: Duration| {
-            if samples.len() == WINDOW {
-                samples.pop_front();
-            }
-            samples.push_back(duration.as_secs_f64() * 1_000.0);
-        };
-        push(&mut self.records, elapsed);
+        push_ms(&mut self.records, elapsed.as_secs_f64() * 1_000.0);
         let refresh = stats.probe_refresh;
         // A probe spanning a pause or the time the tab was closed is not an observed latency.
         if let Some(duration) = refresh.async_latency
             && refresh.async_frames <= self.contiguous
         {
-            push(&mut self.publications, duration);
+            push_ms(&mut self.publications, duration.as_secs_f64() * 1_000.0);
         }
         self.contiguous += 1;
         self.failed += u64::from(refresh.failed);
@@ -109,6 +146,11 @@ impl RenderHistory {
     fn summary(&self) -> Option<RenderReport> {
         Some(RenderReport {
             cpu_submit_ms: Timing::summarize(&self.records)?,
+            gpu_supported: self.gpu_supported.unwrap_or(false),
+            gpu_enabled: self.gpu_enabled,
+            gpu_passes_ms: Timing::summarize(&self.passes),
+            taa_velocity_ms: Timing::summarize(&self.velocity),
+            gpu_samples_skipped: self.gpu_samples_skipped,
             probe_latency_ms: Timing::summarize(&self.publications),
             draw_calls_3d: self.last.draw_calls,
             draw_calls_2d: self.last.canvas_draw_calls,
@@ -123,6 +165,18 @@ impl RenderHistory {
 impl RenderReport {
     fn lines(&self) -> Vec<String> {
         let mut lines = vec![self.cpu_submit_ms.label("profiler.record")];
+        if self.gpu_enabled {
+            lines.push(match &self.gpu_passes_ms {
+                Some(timing) => timing.label("profiler.gpu_passes"),
+                None => t("profiler.gpu_waiting").to_owned(),
+            });
+            if let Some(timing) = &self.taa_velocity_ms {
+                lines.push(timing.label("profiler.velocity"));
+            }
+            if self.gpu_samples_skipped > 0 {
+                lines.push(format!("{} {}", t("profiler.gpu_skipped"), self.gpu_samples_skipped));
+            }
+        }
         lines.push(format!(
             "{} · 3D {} / 2D {} · {} {}",
             t("stats.draw_calls"),
@@ -204,7 +258,9 @@ pub struct ProfilerPanel {
     report: Option<FrameReport>,
     /// The table of that report: formatted once per read, not once per editor frame.
     rows: Vec<Row>,
+    pub(super) profile_gpu: bool,
     render: Vec<String>,
+    render_lang: Lang,
     render_report: Option<RenderReport>,
     /// Frames the cached report covers (a paused game is not read again).
     frames: u64,
@@ -238,6 +294,16 @@ impl ProfilerPanel {
 
     pub fn run(&self) -> GameRun {
         self.run
+    }
+
+    /// The screenshot must show actual observations, not just 100 CPU frames while the GPU is warming up.
+    pub(super) fn warming_up(&self) -> bool {
+        self.report().is_none_or(|report| report.frames < P99_MIN as u64)
+            || (self.profile_gpu
+                && self
+                    .render_report
+                    .as_ref()
+                    .is_none_or(|render| render.gpu_supported && render.gpu_passes_ms.as_ref().is_none_or(|time| time.samples < P99_MIN)))
     }
 
     /// Play started: the previous run's numbers are not this run's.
@@ -297,6 +363,9 @@ impl ProfilerPanel {
         self.observe(profile, run, Instant::now());
         if self.read_at != last {
             self.render_report = render.summary();
+        }
+        if self.read_at != last || self.render_lang != lang() {
+            self.render_lang = lang();
             self.render = self.render_report.as_ref().map(RenderReport::lines).unwrap_or_default();
         }
         ui.horizontal_wrapped(|ui| {
@@ -305,6 +374,11 @@ impl ProfilerPanel {
             if let Some(report) = self.report() {
                 let header = tf("profiler.frames", &[("frames", &report.frames), ("mean", &format!("{:.3}", report.mean_ms()))]);
                 ui.label(RichText::new(header).monospace().small().color(theme::TEXT_DIM));
+            }
+            if render.gpu_supported == Some(false) {
+                ui.label(RichText::new(t("profiler.gpu_unavailable")).small().color(theme::TEXT_DIM)).on_hover_text(t("profiler.gpu_hint"));
+            } else {
+                ui.checkbox(&mut self.profile_gpu, t("profiler.gpu")).on_hover_text(t("profiler.gpu_hint"));
             }
             let ready = self.report().is_some();
             if ui
@@ -339,10 +413,15 @@ impl ProfilerPanel {
             return;
         }
         ui.add_space(4.0);
+        let width = ui.available_width();
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-            for line in &self.render {
-                ui.label(RichText::new(line).monospace().small()).on_hover_text(t("profiler.render_hint"));
-            }
+            // The phase table may scroll sideways; the live metrics still fit a narrow dock.
+            ui.scope(|ui| {
+                ui.set_max_width((width - ui.spacing().item_spacing.x).max(1.0));
+                for line in &self.render {
+                    ui.add(egui::Label::new(RichText::new(line).monospace().small()).wrap()).on_hover_text(t("profiler.render_hint"));
+                }
+            });
             if report.timer_overhead > Duration::ZERO {
                 let ms = report.timer_overhead_per_frame().as_secs_f64() * 1000.0;
                 ui.label(RichText::new(tf("profiler.overhead", &[("ms", &format!("{:.4}", ms))])).small().color(theme::TEXT_DIM));
@@ -394,6 +473,32 @@ mod tests {
         let report = history.summary().unwrap();
         assert_eq!(report.cpu_submit_ms.p99, Some(3.0));
         assert!(report.probe_latency_ms.unwrap().p99.is_none());
+    }
+
+    #[test]
+    fn gpu_distributions_count_completed_samples_not_draws_or_missing_velocity() {
+        let mut history = RenderHistory::default();
+        assert!(history.gpu_timer(true, false).is_none());
+        assert!(history.gpu_timer(true, true).is_some());
+        for i in 0..P99_MIN {
+            history.record(Duration::from_millis(2), FrameStats::default());
+            if i < P95_MIN {
+                history.record_gpu(ViewGpuSample { passes_ms: Some(5.0), taa_velocity_ms: (i == 0).then_some(0.0), skipped: 0 });
+            } else {
+                history.record_gpu(ViewGpuSample { skipped: 1, ..Default::default() });
+            }
+        }
+        history.interrupt();
+        assert!(history.gpu.is_none());
+        let json = serde_json::to_value(history.summary().unwrap()).unwrap();
+        assert_eq!(json["cpu_submit_ms"]["p99"], 2.0);
+        assert_eq!(json["gpu_passes_ms"]["p95"], 5.0);
+        assert!(json["gpu_passes_ms"]["p99"].is_null());
+        assert_eq!(json["gpu_samples_skipped"], P99_MIN - P95_MIN);
+        assert_eq!(json["taa_velocity_ms"]["samples"], 1);
+        assert_eq!(json["taa_velocity_ms"]["p50"], 0.0);
+        assert!(history.gpu_timer(false, true).is_none());
+        assert!(history.summary().unwrap().gpu_passes_ms.is_none());
     }
 
     /// Two 10 ms frames (the mean frame time is 10 ms), with three phases that ran.

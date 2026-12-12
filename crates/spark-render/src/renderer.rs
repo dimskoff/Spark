@@ -351,18 +351,41 @@ impl Renderer {
 
     /// Draws the world into any texture view of `format` (sized like [`Self::size`]).
     pub fn render_to_view(&mut self, world: &World, view: &wgpu::TextureView, format: wgpu::TextureFormat) -> Result<FrameStats, String> {
+        self.render_profiled_to_view(world, view, format, None).map(|(stats, _)| stats)
+    }
+
+    /// As render_to_view, optionally returning one earlier view's timestamp sample without a GPU wait.
+    /// No sample is taken on an unsupported device; check pass_timings_supported to distinguish that from warmup.
+    pub fn render_profiled_to_view(
+        &mut self,
+        world: &World,
+        view: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+        profiler: Option<&mut crate::ViewProfiler>,
+    ) -> Result<(FrameStats, crate::ViewGpuSample), String> {
         if self.is_device_lost() {
             return Err("GPU device lost".into());
         }
         self.ensure_canvas_pipeline(format);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark view") });
-        let mut stats = self.draw_scene(&mut encoder, world, false)?;
-        stats.post_passes = self.draw_post(&mut encoder, view, format, world);
-        self.resolve_pass_timings(&mut encoder);
+        let profiler = profiler.filter(|_| self.pass_timings_supported());
+        self.pass_clock.profiling_view = profiler.is_some();
+        let frame = self.draw_scene(&mut encoder, world, false).map(|mut stats| {
+            stats.post_passes = self.draw_post(&mut encoder, view, format, world);
+            stats
+        });
+        self.pass_clock.profiling_view = false;
+        let mut stats = frame?;
         self.finish_pass_stats(&mut stats);
         self.last_stats = stats;
-        self.queue.submit([encoder.finish()]);
-        Ok(stats)
+        let sample = if let Some(profiler) = profiler {
+            profiler.submit(self, encoder)
+        } else {
+            self.resolve_pass_timings(&mut encoder);
+            self.queue.submit([encoder.finish()]);
+            crate::ViewGpuSample::default()
+        };
+        Ok((stats, sample))
     }
 
     pub fn info(&self) -> &GpuInfo {

@@ -19,7 +19,7 @@ use crate::node_id::NodeId;
 use crate::particles::ParticleSpec;
 use crate::physics::Body;
 use crate::physics2d::Body2d;
-use crate::reflection_probe::ReflectionProbeComponent;
+use crate::reflection_probe::{ProbeEdits, ReflectionProbe, ReflectionProbeComponent};
 use crate::spline::Spline;
 use crate::terrain::{TerrainComponent, TerrainId};
 use crate::trail::TrailSpec;
@@ -572,6 +572,8 @@ struct Slot {
     object: Option<Object>,
     /// This physical slot is already in Scene::runtime_candidates, possibly pending revalidation.
     listed_for_runtime: bool,
+    /// Only allocated on a mutable borrow of a probe node. Not serialized, like the runtime candidate flag.
+    probe_edits: Option<Box<ProbeEdits>>,
 }
 
 impl Slot {
@@ -933,7 +935,7 @@ impl Scene {
             slot.object = Some(object);
             ObjectId::from_raw(index, slot.generation)
         } else {
-            self.slots.push(Slot { generation, object: Some(object), listed_for_runtime: false });
+            self.slots.push(Slot { generation, object: Some(object), listed_for_runtime: false, probe_edits: None });
             ObjectId::from_raw(self.slots.len() as u32 - 1, generation)
         };
         let slot = &mut self.slots[id.index() as usize];
@@ -979,6 +981,7 @@ impl Scene {
                 continue;
             }
             let Some(o) = slot.object.take() else { continue };
+            slot.probe_edits = None;
             let scripted = o.script.is_some();
             if o.camera.is_some() {
                 self.camera_nodes.retain(|c| *c != cur);
@@ -1010,6 +1013,7 @@ impl Scene {
         self.runtime_candidates.clear();
         for (i, slot) in self.slots.iter_mut().enumerate() {
             slot.object = None;
+            slot.probe_edits = None;
             slot.listed_for_runtime = false;
             self.free.push(i as u32);
         }
@@ -1036,13 +1040,32 @@ impl Scene {
         self.slots.get(id.index() as usize).filter(|s| s.generation == id.generation()).and_then(|s| s.object.as_ref())
     }
 
+    fn probe_before_draw(&self, id: ObjectId) -> Option<ReflectionProbe> {
+        let node = self.get(id)?;
+        let spec = node.reflection_probe?;
+        // The box is measured in world metres, even when its owner is nested under a scaled rig.
+        // Resolve the hierarchy only for actual probes, not on every transform write.
+        node.visible.then(|| spec.at(self.world_position(id)))
+    }
+
     pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut Object> {
         self.revision = next_revision();
+        let before = self.probe_before_draw(id);
         let slot = self.slots.get_mut(id.index() as usize).filter(|s| s.generation == id.generation())?;
         // Callers (including IndexMut) can replace components through the returned reference.
         // Mark once, even if a simulation step touches this object many times.
         slot.track_runtime(id.index(), &mut self.runtime_candidates);
+        if before.is_some() || slot.probe_edits.is_some() {
+            slot.probe_edits.get_or_insert_default().begin(before, self.revision);
+        }
         slot.object.as_mut()
+    }
+
+    /// Last incompatible local probe edit, even if a component was removed and reattached on the
+    /// same node between draws. The renderer separately checks the interpolated world-space centre.
+    pub fn reflection_probe_revision(&self, id: ObjectId) -> u64 {
+        let Some(slot) = self.slots.get(id.index() as usize).filter(|s| s.generation == id.generation()) else { return 0 };
+        slot.probe_edits.as_ref().map_or(0, |edits| edits.compatible_since(self.probe_before_draw(id)))
     }
 
     /// The same order as Scene::iter, restricted to objects the three runtime sync passes need.
@@ -1464,7 +1487,11 @@ impl Scene {
         }
         self.revision = next_revision();
         let count = state.slots.iter().filter(|(_, o)| o.is_some()).count();
-        self.slots = state.slots.into_iter().map(|(generation, object)| Slot { generation, object, listed_for_runtime: false }).collect();
+        self.slots = state
+            .slots
+            .into_iter()
+            .map(|(generation, object)| Slot { generation, object, listed_for_runtime: false, probe_edits: None })
+            .collect();
         self.runtime_candidates.clear();
         for (index, slot) in self.slots.iter_mut().enumerate() {
             if slot.has_runtime_component() {
@@ -1507,6 +1534,26 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_probe_history_uses_world_metres_under_a_scaled_parent() {
+        for (scale, step, compatible) in [(0.01, 3.0, true), (100.0, 0.03, false)] {
+            let mut scene = Scene::new();
+            let parent = scene.add(Object::empty());
+            scene[parent].transform.scale = Vec3::splat(scale);
+            let child = scene.add(Object::empty());
+            scene.set_parent(child, Some(parent)).unwrap();
+            scene[child].reflection_probe = Some(ReflectionProbeComponent {
+                size: Vec3::splat(4.0),
+                update: crate::reflection_probe::ProbeUpdate::Always,
+                ..Default::default()
+            });
+            let previous = scene.reflection_probe_revision(child);
+            scene[child].transform.position.x = step;
+            scene[child].transform.position.x = 0.0;
+            assert_eq!(scene.reflection_probe_revision(child) == previous, compatible, "parent scale {scale}");
+        }
+    }
 
     #[test]
     fn lod_picks_the_farthest_reached_level() {

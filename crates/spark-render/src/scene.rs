@@ -46,6 +46,27 @@ fn taa_shift(frame: u64, size: (u32, u32)) -> Mat4 {
 }
 
 impl Renderer {
+    /// Validate the color pass and any single-sample probe captures before issuing either one.
+    fn prepare_surfaces(&mut self, candidates: &mut [Candidate], gpu: bool, capturing: bool, samples: u32) -> Result<(), String> {
+        use std::collections::hash_map::Entry;
+        let mut selected = HashMap::new();
+        for c in candidates.iter_mut().filter(|c| c.in_view || gpu || capturing) {
+            c.shader = match selected.entry((c.shader, c.variant)) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    let shader = self.surface_pipeline(c.shader, (self.scene_format, c.variant, samples))?;
+                    // The capture skips transparent batches and always draws at one sample per pixel.
+                    // A valid MSAA shader may still need the default for this pass only.
+                    if capturing && samples != 1 && c.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) == 0 {
+                        self.surface_pipeline(shader, (self.scene_format, c.variant, 1))?;
+                    }
+                    *entry.insert(shader)
+                }
+            };
+        }
+        Ok(())
+    }
+
     /// Draws the scene. `Err` when the frame cannot be drawn safely (see `check_instance_budget`), instead of
     /// recording an invalid draw.
     pub(crate) fn draw_scene(
@@ -539,22 +560,12 @@ impl Renderer {
         self.world_matrices = mats;
         self.world_visible = vis;
 
-        // Pipelines for every (shader, variant) in use; broken shaders fall back to the default.
-        let mut usable: HashMap<(ShaderRef, u8), bool> = HashMap::new();
-        for c in cands.iter_mut().filter(|c| c.in_view || gpu || capturing) {
-            let key = (c.shader, c.variant);
-            let ok = match usable.get(&key) {
-                Some(&ok) => ok,
-                None => {
-                    let ok = self.ensure_shader_pipeline(c.shader, (self.scene_format, c.variant, samples));
-                    usable.insert(key, ok);
-                    ok
-                }
-            };
-            if !ok {
-                c.shader = ShaderRef::Default;
-                self.ensure_shader_pipeline(ShaderRef::Default, (self.scene_format, c.variant, samples));
-            }
+        if let Err(err) = self.prepare_surfaces(&mut cands, gpu, capturing, samples) {
+            // The caller discards the encoder. Its skinning and motion history cannot be reused.
+            self.skinning = None;
+            self.forget_history();
+            self.candidates = cands;
+            return Err(err);
         }
 
         // Order: opaque grouped by batch (instanced), then transparent back to front.
@@ -1080,18 +1091,6 @@ impl Renderer {
         if world.scene.sky.is_some() {
             self.ensure_sky_pipeline(1);
         }
-        // The capture draws at one sample per pixel whatever the game's MSAA setting, so its pipelines are not the
-        // color pass's. Ensured here because `draw_capture_batches` only looks them up.
-        let batches = std::mem::take(&mut self.batches);
-        for b in &batches {
-            if b.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) != 0 {
-                continue;
-            }
-            if !self.ensure_shader_pipeline(b.shader, (self.scene_format, b.variant, 1)) {
-                self.ensure_shader_pipeline(ShaderRef::Default, (self.scene_format, b.variant, 1));
-            }
-        }
-        self.batches = batches;
         let nearest = world.render.filter == TextureFilter::Nearest;
         let bg = world.scene.background.to_linear();
         let light_count = self.probes.upload_lights(&self.queue, &world.scene, &self.world_matrices, &self.world_visible, probe.position);

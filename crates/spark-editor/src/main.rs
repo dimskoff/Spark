@@ -73,6 +73,10 @@ fn main() -> eframe::Result {
     }
 
     let mut viewport = egui::ViewportBuilder::default();
+    if smoke.is_some() || std::env::var_os("SPARK_EDITOR_SCREENSHOT").is_some() {
+        // Automated checks need a real render target, not keyboard focus.
+        viewport = viewport.with_active(false);
+    }
     if let Some(icon) = brand::window_icon() {
         viewport = viewport.with_icon(icon);
     }
@@ -113,6 +117,8 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
         create.device_descriptor = std::sync::Arc::new(|adapter: &wgpu::Adapter| wgpu::DeviceDescriptor {
             label: Some("spark editor device"),
             required_limits: adapter.limits(),
+            // The optional Profiler can only use timestamps enabled when creating the shared device.
+            required_features: engine::render::ViewProfiler::features(adapter.features()),
             ..Default::default()
         });
     }

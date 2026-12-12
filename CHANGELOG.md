@@ -73,6 +73,13 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Rendering
 
+- Direct3D 12: the built-in 3D shader now intersects a screen ray with the saved depth plane instead of
+  inverting a matrix per pixel, which crashed the Windows FXC compiler. History reprojection accounts for
+  perspective jitter. A rejected desktop default surface now reports the compiler error instead of a blank PNG.
+- A moving `always` reflection probe can now finish asynchronous updates during continuous motion. Its
+  capture position and live box stay separate. Teleports, replacement and world restores discard stale work.
+- The editor Profiler can collect GPU pass and TAA velocity timings during Play without waiting for readback.
+  Unsupported devices keep CPU and probe timings. Skipped GPU samples are counted separately.
 - Starting a new level clears diffuse bounce and automatic exposure, even with identical camera and grid settings.
 - `--bench` warns when periodic screenshots make the timing and reflection-refresh counts incomplete.
 - Destroying an emitter or one of its parents lets the existing local particles fade at their last world pose

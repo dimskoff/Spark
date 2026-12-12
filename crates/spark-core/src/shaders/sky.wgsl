@@ -75,6 +75,7 @@ fn ambient_reflection(r: vec3<f32>, roughness: f32) -> vec3<f32> {
 struct ReflectionProbe {
     position: vec4<f32>, // xyz = box centre (m), w = cube-array slot
     extents: vec4<f32>,  // xyz = box half extents (m), w = blend (0 = the probe does not apply)
+    box_from_capture: vec4<f32>, // xyz = live box centre minus the origin of the published cube
 };
 @group(0) @binding(18) var<uniform> spark_reflection_probes: array<ReflectionProbe, 8>;
 @group(0) @binding(19) var spark_probe_cube: texture_cube_array<f32>;
@@ -84,13 +85,14 @@ const SPARK_PROBE_MIPS: f32 = 5.0;
 
 // Where a ray leaving `local` (from the box centre) leaves the box: the direction that samples the cube, which is what
 // keeps a reflection anchored to the room instead of to the probe. `half` is the box half extent on each axis.
-fn probe_box_direction(local: vec3<f32>, half: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+fn probe_box_direction(local: vec3<f32>, half: vec3<f32>, dir: vec3<f32>, box_from_capture: vec3<f32>) -> vec3<f32> {
     let axis = abs(dir);
     // Distance to the +-half wall along each axis; a nearly zero component would divide by zero, so it is made large
     // instead (the smallest real exit wins the min below).
     let exit = select(vec3<f32>(1e30), (half - local * sign(dir)) / max(axis, vec3<f32>(1e-6)), axis > vec3<f32>(1e-6));
     let distance = min(exit.x, min(exit.y, exit.z));
-    return normalize(local + dir * distance);
+    // Coverage and intersection follow the live box, but sample from where these faces were rendered.
+    return normalize(local + dir * distance + box_from_capture);
 }
 
 // Reflection of the environment seen at `world_pos` along `r`, prefiltered to `roughness`: the scene sky with the
@@ -109,7 +111,7 @@ fn probe_specular(world_pos: vec3<f32>, r: vec3<f32>, roughness: f32) -> vec3<f3
         if (any(abs(local) > probe.extents.xyz)) {
             continue;
         }
-        let dir = probe_box_direction(local, probe.extents.xyz, r);
+        let dir = probe_box_direction(local, probe.extents.xyz, r, probe.box_from_capture.xyz);
         // A cube-array sample takes the array index before the mip level.
         let cube = textureSampleLevel(spark_probe_cube, spark_sky_sampler, dir, i, lod).rgb;
         env = mix(env, cube, clamp(blend, 0.0, 1.0));
@@ -140,57 +142,11 @@ fn spark_ssr_linear(raw: f32) -> f32 {
     return far * near / (near + raw * (far - near));
 }
 
-// The view-projection the history image and depth were drawn with: `prev_view_proj` carries this frame's TAA jitter
-// and `history_shift` is the clip-space translation back to last frame's, so the two are a matrix plus a translation.
-fn spark_history_matrix() -> mat4x4<f32> {
-    var m = frame.prev_view_proj;
-    m[3] = m[3] + vec4<f32>(frame.history_shift.x, frame.history_shift.y, 0.0, 0.0);
-    return m;
-}
-
-// Clip-space position of `p` in the frame the history image and depth were drawn with.
+// History was rendered with the previous jitter. The correction is a translation in NDC, so
+// its contribution in clip space scales with w, not a constant offset in the last matrix column.
 fn spark_history_clip(p: vec3<f32>) -> vec4<f32> {
-    return spark_history_matrix() * vec4<f32>(p, 1.0);
-}
-
-// Inverse of a 4x4 matrix by Gauss-Jordan elimination with partial pivoting. WGSL stores a matrix by columns, so a
-// column of `m` is a row of its transpose; eliminating those rows fills the identity table with the inverse in
-// column-major order directly. Only SSR needs this: once per reflective pixel, not per step of the trace.
-fn spark_inverse(m: mat4x4<f32>) -> mat4x4<f32> {
-    var a = m;
-    var r = mat4x4<f32>(vec4<f32>(1.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0),
-                        vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
-    for (var i = 0u; i < 4u; i = i + 1u) {
-        var pivot = i;
-        for (var k = i + 1u; k < 4u; k = k + 1u) {
-            if (abs(a[k][i]) > abs(a[pivot][i])) {
-                pivot = k;
-            }
-        }
-        if (abs(a[pivot][i]) < 1e-12) {
-            // A camera projection is never singular; an empty matrix means "no stored point" to the caller.
-            return mat4x4<f32>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
-        }
-        if (pivot != i) {
-            let t = a[i];
-            a[i] = a[pivot];
-            a[pivot] = t;
-            let tr = r[i];
-            r[i] = r[pivot];
-            r[pivot] = tr;
-        }
-        let inv = 1.0 / a[i][i];
-        a[i] = a[i] * inv;
-        r[i] = r[i] * inv;
-        for (var k = 0u; k < 4u; k = k + 1u) {
-            if (k != i) {
-                let f = a[k][i];
-                a[k] = a[k] - a[i] * f;
-                r[k] = r[k] - r[i] * f;
-            }
-        }
-    }
-    return r;
+    let clip = frame.prev_view_proj * vec4<f32>(p, 1.0);
+    return vec4<f32>(clip.xy + frame.history_shift.xy * clip.w, clip.zw);
 }
 
 // The reflection of world point `p` along direction `r`, found in last frame's image: rgb = color, a = confidence
@@ -202,8 +158,9 @@ fn ssr_trace(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32) -
     }
     let size = vec2<f32>(textureDimensions(spark_ssr_depth));
     let max_distance = frame.ibl.z;
-    // Rebuilds the stored surface point for the self-side test below (the history matrix, not this frame's).
-    let history_inv = spark_inverse(spark_history_matrix());
+    // The camera rows define the screen ray through a history sample. No per-fragment
+    // Gauss-Jordan inverse: its indexed row swaps also break the DX12 fallback compiler (FXC).
+    let rows = transpose(frame.prev_view_proj);
     // Steps grow geometrically: short near the surface, where a reflection of the ground under a sphere or of a wall
     // next to a box is centimetres away and an even step would jump past it, long towards `max_distance`. The first
     // step is chosen so the steps add up to `max_distance`.
@@ -247,9 +204,16 @@ fn ssr_trace(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32) -
             // the surface outwards, so screen depth only sees the front face again. Passing those pixels on makes
             // their reflection reach the floor instead of dropping to the sky, which is the salt-and-pepper on a
             // smooth sphere. A real occluder sits on the outside of the tangent plane and still ends the ray.
-            let stored_h = history_inv * vec4<f32>(ndc.x, ndc.y, scene_raw, 1.0);
-            let stored = stored_h.xyz / stored_h.w;
-            let self_side = dot(stored - world_pos, n) < 0.0;
+            // Undo only the jitter correction for these rows. A point on this pixel satisfies
+            // X - uW = Y - vW = 0, so the two plane normals give the ray for either projection.
+            // From q, its intersection with Z - scene_raw * W = 0 lies at numerator / denominator.
+            // Test the side of the tangent plane without dividing or materialising a distant point.
+            let xy = ndc.xy - frame.history_shift.xy;
+            let ray = cross(rows[0].xyz - xy.x * rows[3].xyz, rows[1].xyz - xy.y * rows[3].xyz);
+            let denominator = dot(rows[2].xyz - scene_raw * rows[3].xyz, ray);
+            let numerator = scene_raw * clip.w - clip.z;
+            let side = dot(q - world_pos, n) * denominator + dot(ray, n) * numerator;
+            let self_side = denominator == 0.0 || (denominator > 0.0 && side < 0.0) || (denominator < 0.0 && side > 0.0);
             if (off_self && !self_side) {
                 let accept = min(1.0, thickness * 3.0 / max(gap, 1e-4));
                 // Refine between the last point in front and this one: a hit at step precision smears the reflection.

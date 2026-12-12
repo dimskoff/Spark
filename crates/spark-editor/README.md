@@ -195,17 +195,26 @@ For visual regression review set `SPARK_EDITOR_SCREENSHOT` to an output PNG and 
 layout. This sets the editor UI scale, not the operating system DPI. Use `SPARK_EDITOR_SHOT_STATE=select`
 for a selected scene node, `tilemap:assets/terrain/valley.tmj` in the platformer, `asset:path/to/image.png` for a project preview,
 `play` for the embedded session,
-`play,profiler` for its live measurements or `external` to start the separate player and show its debugger.
-These runs use isolated editor settings. Use a disposable project for Play: it runs the game's real scripts.
+`play,profiler` for live CPU measurements, `game,play,profiler_gpu` for optional GPU timing, `courier` to preview
+the kit without installing, `export_plan` to preview the shipping inputs, or `external` to start the separate player.
+These runs use isolated editor settings and request an inactive editor window where the OS supports it.
+Use a disposable project for Play: it runs the game's real scripts.
 
 During embedded Play, open **Profiler**, let the scene warm up, then press **Reset**. The tab records the most
 recent 512 CPU render submissions and up to 512 asynchronous reflection updates. Each line shows its own sample
 count. p95 appears after 20 samples and p99 after 100. CPU submission does not wait for GPU completion; probe
 latency includes readback and filtering. Pausing or hiding the tab excludes updates that span the gap.
 
+Enable **GPU** on adapters with timestamp support to measure the sum of render graph passes during Play.
+This is not whole-frame time: it excludes the editor UI and off-graph work such as probe captures. A separate
+TAA velocity row, when present, is already included in the sum. The editor reads at most three queued results
+asynchronously. If those slots are busy, it skips the observation rather than waiting for the GPU. Each row
+has its own sample count and percentile thresholds. Switching GPU timing off clears its history.
+
 **Phases · JSON** copies the same format as `spark profile --json`. **Render · JSON** copies a separate snapshot
 with timings in milliseconds, instance and draw counts, and pending, discarded and failed reflection captures.
-Missing percentiles are `null`, not zero. For steady-state measurements use `spark bench` on a release build.
+Check `gpu_supported`, `gpu_enabled`, `gpu_passes_ms`, `taa_velocity_ms` and `gpu_samples_skipped`. Missing
+percentiles are `null`, not zero. For steady-state measurements use `spark bench` on a release build.
 
 ## Adding a UI string
 

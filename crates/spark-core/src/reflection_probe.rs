@@ -97,6 +97,18 @@ impl ReflectionProbe {
         local.cmple(self.half_extents()).all()
     }
 
+    /// A delayed Always capture is usable only while its origin remains strictly inside the live box.
+    /// On a face, a reflected ray could end exactly at the origin and have no sampling direction.
+    pub fn accepts_origin(&self, origin: Vec3) -> bool {
+        self.position == origin || (self.update == ProbeUpdate::Always && (origin - self.position).abs().cmplt(self.half_extents()).all())
+    }
+
+    /// The same probe, with at most a compatible translation. Comparing the complete spec also makes
+    /// any future capture settings invalidate outstanding work by default.
+    pub fn tracks(&self, previous: &Self) -> bool {
+        *self == Self { position: self.position, ..*previous } && self.accepts_origin(previous.position)
+    }
+
     /// The capture side actually used: the largest power of two at or below the requested resolution, clamped to the
     /// supported range.
     pub fn capture_size(&self) -> u32 {
@@ -140,6 +152,30 @@ impl ReflectionProbe {
     }
 }
 
+/// A mutable borrow is one edit. Check its result at the next borrow or draw, so changing a mode,
+/// removing a component or teleporting and undoing it before the next draw still invalidates old work.
+/// Keep one snapshot, not an edit log: elapsed time and the number of small moves are irrelevant.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProbeEdits {
+    before: Option<ReflectionProbe>,
+    at: u64,
+    since: u64,
+}
+
+impl ProbeEdits {
+    pub(crate) fn begin(&mut self, before: Option<ReflectionProbe>, at: u64) {
+        *self = Self { before, at, since: self.compatible_since(before) };
+    }
+
+    pub(crate) fn compatible_since(&self, current: Option<ReflectionProbe>) -> u64 {
+        match (current, self.before) {
+            (Some(now), Some(then)) if now.tracks(&then) => self.since,
+            (None, None) => self.since,
+            _ => self.at,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Entry {
     id: u64,
@@ -148,8 +184,8 @@ struct Entry {
     probe: ReflectionProbe,
     /// Bumped on every edit so the renderer knows a `Manual` / `Once` probe needs a capture.
     revision: u64,
-    /// The last revision that changed the probe itself. A refresh request leaves in-flight images valid.
-    edited_at: u64,
+    /// Refresh requests do not change the edit history.
+    edits: ProbeEdits,
 }
 
 /// The reflection probes of a world.
@@ -162,11 +198,15 @@ pub struct ReflectionProbes {
     version: u64,
 }
 
+fn next_epoch() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Default for ReflectionProbes {
     fn default() -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self { epoch: NEXT.fetch_add(1, Ordering::Relaxed), list: Vec::new(), next: 0, version: 0 }
+        Self { epoch: next_epoch(), list: Vec::new(), next: 0, version: 0 }
     }
 }
 
@@ -183,6 +223,11 @@ impl ReflectionProbes {
         self.epoch
     }
 
+    /// A snapshot can restore the same handles and counters with different geometry.
+    pub(crate) fn invalidate_captures(&mut self) {
+        self.epoch = next_epoch();
+    }
+
     /// Adds a probe and returns its id. At [`MAX_REFLECTION_PROBES`] the oldest one is removed first and its slot is
     /// reused.
     pub fn add(&mut self, probe: ReflectionProbe) -> u64 {
@@ -194,7 +239,7 @@ impl ReflectionProbes {
         };
         self.next += 1;
         // Revision 1 means "never captured": a new Once / Manual probe must render on its first frame.
-        self.list.push(Entry { id: self.next, slot, probe, revision: 1, edited_at: 1 });
+        self.list.push(Entry { id: self.next, slot, probe, revision: 1, edits: ProbeEdits { at: 1, ..Default::default() } });
         self.version += 1;
         self.next
     }
@@ -225,14 +270,25 @@ impl ReflectionProbes {
     pub fn get_mut(&mut self, id: u64) -> Option<&mut ReflectionProbe> {
         let entry = self.list.iter_mut().find(|e| e.id == id)?;
         entry.revision += 1;
-        entry.edited_at = entry.revision;
+        entry.edits.begin(Some(entry.probe), entry.revision);
         self.version += 1;
         Some(&mut entry.probe)
     }
 
-    /// A snapshot can stay visible while a newer refresh is pending, but never after a field edit or slot reuse.
+    /// Strict validation without an origin: only a refresh request may keep an older revision valid.
     pub fn accepts_capture(&self, slot: usize, id: u64, revision: u64) -> bool {
-        self.list.iter().any(|e| e.slot == slot && e.id == id && (e.edited_at..=e.revision).contains(&revision))
+        self.list.iter().any(|e| e.slot == slot && e.id == id && (e.edits.at..=e.revision).contains(&revision))
+    }
+
+    /// Resolve a captured image against the live spec. Only Always may follow movement; check the
+    /// accumulated displacement from the actual capture too, not just individual steps.
+    pub fn probe_for_capture(&self, slot: usize, id: u64, revision: u64, origin: Vec3) -> Option<&ReflectionProbe> {
+        let entry = self.list.iter().find(|e| e.slot == slot && e.id == id)?;
+        let since = match entry.probe.update {
+            ProbeUpdate::Always => entry.edits.compatible_since(Some(entry.probe)),
+            ProbeUpdate::Once | ProbeUpdate::Manual => entry.edits.at,
+        };
+        ((since..=entry.revision).contains(&revision) && entry.probe.accepts_origin(origin)).then_some(&entry.probe)
     }
 
     pub fn clear(&mut self) {
@@ -327,6 +383,39 @@ mod tests {
     }
 
     #[test]
+    fn only_continuous_always_motion_can_reuse_a_capture() {
+        let mut probes = ReflectionProbes::default();
+        for update in [ProbeUpdate::Once, ProbeUpdate::Manual, ProbeUpdate::Always] {
+            let initial = ReflectionProbe { update, size: Vec3::splat(4.0), ..probe(0.0) };
+            let id = probes.add(initial);
+            for _ in 0..256 {
+                probes.get_mut(id).unwrap().position.x += 1.0 / 256.0;
+                probes.touch(id);
+            }
+            assert_eq!(probes.probe_for_capture(0, id, 1, Vec3::ZERO).is_some(), update == ProbeUpdate::Always);
+            probes.get_mut(id).unwrap().position.x = 2.0;
+            assert!(probes.probe_for_capture(0, id, 1, Vec3::ZERO).is_none(), "the total displacement reached a face");
+            probes.remove(id);
+        }
+
+        let initial = ReflectionProbe { update: ProbeUpdate::Always, ..probe(0.0) };
+        let id = probes.add(initial);
+        for edit in [
+            ReflectionProbe { update: ProbeUpdate::Manual, ..initial },
+            ReflectionProbe { size: Vec3::splat(12.0), ..initial },
+            ReflectionProbe { blend: 0.25, ..initial },
+            ReflectionProbe { resolution: 16, ..initial },
+            ReflectionProbe { position: Vec3::X * 10.0, ..initial },
+        ] {
+            let revision = probes.entries().next().unwrap().2;
+            assert!(probes.probe_for_capture(0, id, revision, Vec3::ZERO).is_some());
+            *probes.get_mut(id).unwrap() = edit;
+            *probes.get_mut(id).unwrap() = initial;
+            assert!(probes.probe_for_capture(0, id, revision, Vec3::ZERO).is_none(), "undoing {edit:?} revived an image");
+        }
+    }
+
+    #[test]
     fn resolution_rounds_down_to_a_power_of_two() {
         let mut p = probe(0.0);
         for (requested, used) in [(128, 128), (100, 64), (64, 64), (33, 32), (16, 16), (0, 16), (999, 128)] {
@@ -368,6 +457,13 @@ pub struct ReflectionProbeComponent {
     /// Cubemap face resolution in pixels (power of two in `32..=512`).
     #[reflect(range = 32..=512)]
     pub resolution: u32,
+}
+
+impl ReflectionProbeComponent {
+    /// Resolve the authored box at a local or world-space node centre.
+    pub fn at(self, position: Vec3) -> ReflectionProbe {
+        ReflectionProbe { position, size: self.size, blend: self.blend, update: self.update, resolution: self.resolution }
+    }
 }
 
 impl Default for ReflectionProbeComponent {

@@ -1839,6 +1839,9 @@ fn apply_restore(world: &mut World, payload: &Payload, plan: RestorePlan) {
     // The engine's own particle meshes belong to the old scene: they go before the slots are replaced, so
     // `particles::clear` cannot mistake a restored object for one of them.
     crate::particles::clear(world);
+    // A validated rewind can restore identical object ids and level counters. Invalidate renderer
+    // history only on success, without changing script handles, canonical state or the wire format.
+    world.reflection_probes.invalidate_captures();
     world.scene.put_slots(crate::scene::SceneSlots {
         slots: plan.slots,
         free: plan.free,

@@ -701,12 +701,7 @@ fn debug_view(view: u32, world_pos: vec3<f32>, n: vec3<f32>, base: vec3<f32>, me
         case 2u: { return spark_debug_data(n * 0.5 + vec3<f32>(0.5)); }
         case 3u: { return spark_debug_data(vec3<f32>(rough)); }
         case 4u: { return spark_debug_data(vec3<f32>(metal)); }
-        case 5u: {
-            if (object.info.w > 0.5) {
-                return pbr_lighting(world_pos, n, vec3<f32>(1.0), 0.0, 1.0);
-            }
-            return lighting(world_pos, n);
-        }
+        // Lighting (5) uses the normal lighting path in default_fragment with a white material.
         case 6u: {
             let v = normalize(frame.camera_pos.xyz - world_pos);
             return vec3<f32>(ssr_trace(world_pos, n, reflect(-v, n), rough).a);
@@ -935,27 +930,35 @@ fn default_fragment(f: Fragment) -> vec4<f32> {
     var rough = select(object.pbr.y, object.pbr.y * orm_sample.g, has_orm);
     let occlusion = select(1.0, orm_sample.r, has_orm);
     let debug = u32(frame.ibl.w + 0.5);
-    if (debug != 0u) {
+    let lighting_only = debug == 5u;
+    if (debug != 0u && !lighting_only) {
         return vec4<f32>(debug_view(debug, f.world_pos, n, base.rgb, metal, rough), base.a);
     }
-    var rgb = base.rgb;
-    if (object.info.z < 0.5) {
+    // Share the expensive branches with the lighting view. FXC inlines the entire lighting
+    // and screen-space reflection code at each call site, even when the view is disabled.
+    var rgb = select(base.rgb, vec3<f32>(1.0), lighting_only);
+    if (object.info.z < 0.5 || lighting_only) {
         if (object.info.w > 0.5) {
-            rgb = pbr_lighting(f.world_pos, n, base.rgb * occlusion, metal, rough);
+            let albedo = select(base.rgb * occlusion, vec3<f32>(1.0), lighting_only);
+            rgb = pbr_lighting(f.world_pos, n, albedo, select(metal, 0.0, lighting_only), select(rough, 1.0, lighting_only));
         } else {
             rgb = rgb * lighting(f.world_pos, n);
         }
     }
+    if (lighting_only) {
+        return vec4<f32>(rgb, base.a);
+    }
     rgb = rgb + glow;
+    var alpha = base.a;
     if (object.glass.x > 0.0) {
         // The pane replaces the pixel (alpha 1): the blended pass draws its reflection and refraction over the opaque
         // image instead of fading whatever was blended under it.
         let screen_uv = f.clip.xy / vec2<f32>(textureDimensions(spark_transmission_color));
         let glass = transmission_shade(screen_uv, f.world_pos, n, base.rgb, rough);
         rgb = mix(rgb, glass, clamp(object.glass.x, 0.0, 1.0));
-        return vec4<f32>(apply_fog(rgb, f.world_pos), 1.0);
+        alpha = 1.0;
     }
-    return vec4<f32>(apply_fog(rgb, f.world_pos), base.a);
+    return vec4<f32>(apply_fog(rgb, f.world_pos), alpha);
 }
 
 @vertex

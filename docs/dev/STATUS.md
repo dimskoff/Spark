@@ -81,11 +81,15 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   with one palette per drawn instance, and a GPU limit profile chosen from the adapter. Temporal AA uses camera
   and opaque-object motion, including deformed meshes, with previous-depth rejection. It does not provide
   independent vectors for transparent layers. Reflection probes share one outstanding capture and a desktop
-  filtering worker; interactive frames can use the previous valid result while a refresh runs. Authored probes follow
+  filtering worker. A slowly moving `always` probe can publish a recent capture still inside the live box,
+  retaining the capture origin for parallax. Obsolete captures do not survive a teleport outside the box,
+  component replacement or a world restore. Authored probes follow
   their scene nodes. Each capture uses a separate list of up to 16 local lights, including off-camera point and
   spot lights. The capture has no shadows; the main view keeps its own clusters and shadow budget.
   The CLI reports refresh latency separately from the frame budget; the editor Profiler shows a
-  bounded live sample, not the result of a release benchmark. Cascaded sun shadows,
+  bounded live sample, not the result of a release benchmark. Its optional GPU timer records completed
+  render-graph timestamp pairs without a wait, including a separate TAA velocity series. The GPU sum
+  excludes the editor UI and probe captures. Cascaded sun shadows,
   PBR/IBL with clear coat and fabric sheen, decals (`decals.add`), screen-space reflections and screen-space GI from the
   previous frame (`graphics.ssr`, `graphics.ssgi`), contact shadows, height fog, an atmosphere sky that follows the sun, volumetric sun
   shafts, PCSS soft shadows, `graphics.debug_view` (albedo, normals, roughness, metallic, lighting, SSR hits) and the full 11-effect post chain ship. The frame's passes are data: a declarative pass graph
@@ -146,15 +150,21 @@ A standalone desktop gate requires both the catalog of gameplay scenarios and th
 source snapshot lacks those private fixtures. The [extended check](RELEASING.md#private-fixture-run-not-a-self-contained-release)
 pins their bytes and reports `self_contained: false` separately. It is not a release pass.
 
-On 2026-12-12, Windows x64 `desktop-external` passed on an immutable export of `bbea311`: 195 checks
-and one optional skip (symlink privilege), including 1,199 tests in each of debug and release, 14 required
-GPU tests, 46 examples, 14 gameplay scenarios and 29 golden comparisons. The 14 scenarios and 86 evaluator
+On 2026-12-12, Windows x64 `desktop-external` passed on an immutable export of `04b33e3`: 196 checks
+and one optional skip (symlink privilege). The run covered 1,206 tests each in debug and release, 15 GPU
+tests, 46 examples, 14 gameplay scenarios, 29 goldens and 12 templates. The 14 scenarios and 86 evaluator
 files were external inputs. The desktop ZIP (SHA-256
-`549e607ade048e36849baf754510e7528711a6b45d62939258b6464d00d3b6d4`) also passed the 31-step install kit on
-**the same PC**. This did not cover a second machine or any subsequent changes. Additional trials exposed
-packed world streaming, local particle lifetime, off-camera lighting and save-on-restart bugs on this build.
+`05bd545b52a6ca3526bf76edbd405096972f8db0b7ac05f6e3ec4e7dda773aef`) passed all 32 install checks on
+**the same PC**. The extracted, standalone open-world player loaded 35 cells, unloaded 5 and retained 30
+without errors, adding at most one per frame. This does not cover subsequent changes.
 
-Separate headless release runs on that revision (GTX 1660 SUPER, Vulkan, NVIDIA 617.42) measured p95/p99
+Separate games exposed issues not caught by that gate: omitted sound and script dependencies, missing
+or unreadable saved model LODs, and an `always` probe that never published during continuous motion.
+A separate run forcing Direct3D 12 on that same GTX 1660 SUPER passed only 3 of 29 goldens. The FXC
+compiler rejected the default surface when compiling the reflection shader; the default Vulkan run
+above did not expose this. Results on that revision are not evidence for any subsequent fixes.
+
+Earlier headless release runs on `bbea311` (GTX 1660 SUPER, Vulkan, NVIDIA 617.42) measured p95/p99
 after a 10% warm-up. The outdoor rig route at 1920×1080 took 8.350/8.823 ms over 1,383 frames. At 960×540
 the harbour took 5.731/6.276 ms over 2,916 frames and the gallery 2.127/2.419 ms over 1,944 frames.
 Gallery probe refresh took 8.355/8.662 ms across 375 warm asynchronous publications, with no failures or
@@ -162,9 +172,9 @@ blocking completions. These are local scene measurements, not GPU timestamps or 
 Use separate capture and measurement runs: `--screenshot-every` draws again and can finish probes outside
 the timed frame. The raw `--bench` JSON flags such runs with `measurement_warning` and `capture_draws`.
 
-A subsequent Windows development pair (no embedded revision, CLI SHA-256
+During development of `04b33e3`, a Windows build (no embedded revision, CLI SHA-256
 `24e4a698ebdd7b6a99be82dd0ac67486c60922beee3a3227588f701fe7340e92`, editor SHA-256
-`0f50ebf656254c5f393781f5f177809b6d30090f336ae726b486049d42792149`) exercised those fixes and new workflows:
+`0f50ebf656254c5f393781f5f177809b6d30090f336ae726b486049d42792149`) exercised these workflows:
 
 - Extracting **only** the open-world player into an empty folder loaded the same 20 cells and 78 objects as
   the loose project after 60 frames. A stale folder next to the executable did not override the packaged maps.

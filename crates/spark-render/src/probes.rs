@@ -43,7 +43,7 @@ pub(crate) const CAPTURE_FAR: f32 = 100.0;
 const CAPTURE_INDEX_BASE: usize = HEADER_WORDS + RANGE_WORDS;
 const CAPTURE_CLUSTER_WORDS: usize = CAPTURE_INDEX_BASE + MAX_CAPTURE_LIGHTS;
 
-/// Matches `struct ReflectionProbeRecord` in `sky.wgsl`.
+/// Matches `struct ReflectionProbe` in `sky.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct ProbeRecord {
@@ -51,6 +51,8 @@ pub(crate) struct ProbeRecord {
     position: [f32; 4],
     /// xyz = box half extents (m), w = blend (0 = the probe does not apply).
     extents: [f32; 4],
+    /// xyz = current centre minus the capture origin; w unused.
+    box_from_capture: [f32; 4],
 }
 
 pub(crate) const BUFFER_SIZE: u64 = (MAX_REFLECTION_PROBES * std::mem::size_of::<ProbeRecord>()) as u64;
@@ -67,19 +69,10 @@ struct SceneProbe {
     object: ObjectId,
     probe: ReflectionProbe,
     revision: u64,
+    local_edit: u64,
 }
 
 type SceneSlots = [Option<SceneProbe>; MAX_REFLECTION_PROBES];
-type Captured = Option<(ProbeOwner, u64)>;
-
-impl ProbeOwner {
-    fn accepts(self, world: &World, authored: &SceneSlots, slot: usize, revision: u64) -> bool {
-        match self {
-            Self::Script(id) => world.reflection_probes.accepts_capture(slot, id, revision),
-            Self::Scene(id) => authored[slot].is_some_and(|p| p.object == id && p.revision == revision),
-        }
-    }
-}
 
 pub(crate) struct Probes {
     pub(crate) buffer: wgpu::Buffer,
@@ -90,7 +83,7 @@ pub(crate) struct Probes {
     /// `CubeArray` view of `cube` bound to the surface and skybox shaders.
     pub(crate) view: wgpu::TextureView,
     capture: Capture,
-    captured: [Captured; MAX_REFLECTION_PROBES],
+    captured: [Option<ProbeKey>; MAX_REFLECTION_PROBES],
     authored: SceneSlots,
     warned_overflow: bool,
     /// `ReflectionProbes::version` already uploaded to `buffer`.
@@ -106,17 +99,28 @@ pub(crate) struct Probes {
     filter: Option<mpsc::SyncSender<FilterRequest>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Retain the actual origin of an in-flight or published image, never the latest requested one.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ProbeKey {
     slot: usize,
     id: ProbeOwner,
     revision: u64,
     level: (u64, u64),
+    origin: Vec3,
 }
 
 impl ProbeKey {
-    fn is_current(self, world: &World, authored: &SceneSlots) -> bool {
-        self.level == level_key(world) && self.id.accepts(world, authored, self.slot, self.revision)
+    fn current_probe<'a>(self, world: &'a World, authored: &'a SceneSlots) -> Option<&'a ReflectionProbe> {
+        if self.level != level_key(world) {
+            return None;
+        }
+        match self.id {
+            ProbeOwner::Script(id) => world.reflection_probes.probe_for_capture(self.slot, id, self.revision, self.origin),
+            ProbeOwner::Scene(id) => {
+                let p = authored[self.slot].as_ref()?;
+                (p.object == id && p.revision == self.revision && p.probe.accepts_origin(self.origin)).then_some(&p.probe)
+            }
+        }
     }
 }
 
@@ -308,21 +312,24 @@ impl Probes {
                 return None;
             }
             let position = matrices[i].transform_point3(Vec3::ZERO);
-            let probe = ReflectionProbe { position, size: spec.size, blend: spec.blend, update: spec.update, resolution: spec.resolution };
-            Some(SceneProbe { object, probe, revision: self.draw })
+            let local_edit = world.scene.reflection_probe_revision(object);
+            Some(SceneProbe { object, probe: spec.at(position), revision: self.draw, local_edit })
         });
 
         // Select in scene order, reserve surviving slots first, then assign newcomers from the high end (scripts
         // normally grow from slot zero). All scratch space is bounded even when a file contains thousands of probes.
         let mut next = [None; MAX_REFLECTION_PROBES];
         let mut newcomers = [None; MAX_REFLECTION_PROBES];
-        for (i, entry) in candidates.by_ref().take(MAX_REFLECTION_PROBES - world.reflection_probes.len()).enumerate() {
-            let previous = self.authored.iter().position(|p| p.is_some_and(|p| p.object == entry.object));
-            if let Some(slot) = previous
+        for (i, mut entry) in candidates.by_ref().take(MAX_REFLECTION_PROBES - world.reflection_probes.len()).enumerate() {
+            let previous = self.authored.iter().enumerate().find_map(|(slot, p)| p.filter(|p| p.object == entry.object).map(|p| (slot, p)));
+            if let Some((slot, old)) = previous
                 && free[slot]
             {
                 free[slot] = false;
-                next[slot] = self.authored[slot].filter(|p| p.probe == entry.probe).or(Some(entry));
+                if old.local_edit == entry.local_edit && entry.probe.tracks(&old.probe) {
+                    entry.revision = old.revision;
+                }
+                next[slot] = Some(entry);
             } else {
                 newcomers[i] = Some(entry);
             }
@@ -334,12 +341,9 @@ impl Probes {
             log::warn!("reflection probe limit ({MAX_REFLECTION_PROBES}): skipping excess scene probes; script probes keep their slots");
             self.warned_overflow = true;
         }
-        for (slot, entry) in next.into_iter().enumerate() {
-            if self.authored[slot] != entry {
-                self.authored[slot] = entry;
-                self.captured[slot] = None;
-                self.uploaded = None;
-            }
+        if self.authored != next {
+            self.authored = next;
+            self.uploaded = None;
         }
     }
 
@@ -362,18 +366,18 @@ impl Probes {
         }
         self.uploaded = Some(probes.version());
         let mut records = [ProbeRecord::zeroed(); MAX_REFLECTION_PROBES];
-        for (slot, id, _, probe) in self.entries(world) {
-            let Some((captured_id, revision)) = self.captured[slot] else { continue };
-            if captured_id != id || !id.accepts(world, &self.authored, slot, revision) {
+        for (slot, captured) in self.captured.iter_mut().enumerate() {
+            let Some(key) = *captured else { continue };
+            let Some(probe) = key.current_probe(world, &self.authored) else {
+                // Invalidate permanently: returning to the former location must not resurrect the old cube.
+                *captured = None;
                 continue;
-            }
-            if let Some(record) = records.get_mut(slot) {
-                let half = probe.half_extents();
-                *record = ProbeRecord {
-                    position: [probe.position.x, probe.position.y, probe.position.z, slot as f32],
-                    extents: [half.x, half.y, half.z, probe.blend.clamp(0.0, 1.0)],
-                };
-            }
+            };
+            records[slot] = ProbeRecord {
+                position: probe.position.extend(slot as f32).to_array(),
+                extents: probe.half_extents().extend(probe.blend.clamp(0.0, 1.0)).to_array(),
+                box_from_capture: (probe.position - key.origin).extend(0.0).to_array(),
+            };
         }
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&records));
     }
@@ -386,8 +390,8 @@ impl Probes {
         let mut due: Vec<_> = self
             .entries(world)
             .filter_map(|(slot, id, revision, probe)| {
-                let stale = self.captured.get(slot).copied().flatten() != Some((id, revision));
-                (probe.update == ProbeUpdate::Always || stale).then_some((ProbeKey { slot, id, revision, level: level_key(world) }, probe))
+                let key = ProbeKey { slot, id, revision, level: level_key(world), origin: probe.position };
+                (probe.update == ProbeUpdate::Always || self.captured[slot] != Some(key)).then_some((key, probe))
             })
             .collect();
         due.sort_by_key(|(key, _)| (key.slot + MAX_REFLECTION_PROBES - self.next_slot) % MAX_REFLECTION_PROBES);
@@ -408,7 +412,8 @@ impl Probes {
     pub(crate) fn advance(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World, wait: bool) {
         let Some(job) = self.pending.take() else { return };
         // Check before poll/recv: neither a screenshot nor the next valid probe should have to wait for stale work.
-        if !job.key.is_current(world, &self.authored) {
+        // Stills recapture Always at its exact current position. Never wait for a displaced image.
+        if job.key.current_probe(world, &self.authored).is_none_or(|probe| wait && probe.position != job.key.origin) {
             self.refresh.stale += 1;
             return;
         }
@@ -474,7 +479,7 @@ impl Probes {
             }
         };
         write_cube_array_levels(queue, &self.cube, key.slot as u32 * 6, &levels);
-        self.captured[key.slot] = Some((key.id, key.revision));
+        self.captured[key.slot] = Some(key);
         self.uploaded = None;
         self.refresh.completed += 1;
         // A still may also drain an interactive capture. Count it, but do not report its wait as async latency.
@@ -613,7 +618,7 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "the probe pipeline did not publish its result");
             renderer.draw_timed(&world).unwrap();
         }
-        assert_eq!(renderer.probes.captured[0], Some((Script(id), 1)));
+        assert_eq!(renderer.probes.captured[0].map(|key| (key.id, key.revision)), Some((Script(id), 1)));
         assert!(!renderer.probes.is_pending());
         let done = renderer.last_stats().probe_refresh;
         assert_eq!((done.submitted, done.completed, done.stale, done.failed, done.pending), (0, 1, 0, 0, false));
@@ -628,11 +633,11 @@ mod tests {
         let mut world = World::new();
         let old_id = world.reflection_probes.add(ReflectionProbe::default());
         let (slot, id, revision, _) = world.reflection_probes.entries().next().unwrap();
-        let request = ProbeKey { slot, id: Script(id), revision, level: level_key(&world) };
-        assert!(request.is_current(&world, &NO_NODES));
+        let request = ProbeKey { slot, id: Script(id), revision, level: level_key(&world), origin: Vec3::ZERO };
+        assert!(request.current_probe(&world, &NO_NODES).is_some());
         assert!(world.reflection_probes.remove(old_id));
         world.reflection_probes.add(ReflectionProbe::default());
-        assert!(!request.is_current(&world, &NO_NODES));
+        assert!(request.current_probe(&world, &NO_NODES).is_none());
     }
 
     #[test]
@@ -641,16 +646,21 @@ mod tests {
         let mut other = World::new();
         let id = world.reflection_probes.add(ReflectionProbe::default());
         assert_eq!(other.reflection_probes.add(ReflectionProbe::default()), id);
-        let request = ProbeKey { slot: 0, id: Script(id), revision: 1, level: level_key(&world) };
-        assert!(!request.is_current(&other, &NO_NODES));
+        let request = ProbeKey { slot: 0, id: Script(id), revision: 1, level: level_key(&world), origin: Vec3::ZERO };
+        assert!(request.current_probe(&other, &NO_NODES).is_none());
         world.reflection_probes.touch(id);
-        assert!(request.is_current(&world, &NO_NODES));
+        assert!(request.current_probe(&world, &NO_NODES).is_some());
         world.reflection_probes.get_mut(id).unwrap().position = Vec3::X;
-        assert!(!request.is_current(&world, &NO_NODES));
-        let moved = ProbeKey { revision: 3, ..request };
-        assert!(moved.is_current(&world, &NO_NODES));
+        assert!(request.current_probe(&world, &NO_NODES).is_none());
+        let moved = ProbeKey { revision: 3, origin: Vec3::X, ..request };
+        assert!(moved.current_probe(&world, &NO_NODES).is_some());
         world.note_scene_loaded("another.scene", true);
-        assert!(!moved.is_current(&world, &NO_NODES));
+        assert!(moved.current_probe(&world, &NO_NODES).is_none());
+        let before_rewind = ProbeKey { level: level_key(&world), ..moved };
+        let checkpoint = world.snapshot();
+        world.restore(&checkpoint).unwrap();
+        assert!(before_rewind.current_probe(&world, &NO_NODES).is_none());
+        assert_eq!(world.reflection_probes.get(id).unwrap().position, Vec3::X);
     }
 
     #[test]
@@ -691,7 +701,7 @@ mod tests {
         {
             // Deliberately keep the sender alive: a stale filter must be dropped, not polled until it finishes.
             let (send, receive) = mpsc::channel();
-            let key = ProbeKey { slot: 0, id: Script(first), revision: 1, level: level_key(&other) };
+            let key = ProbeKey { slot: 0, id: Script(first), revision: 1, level: level_key(&other), origin: Vec3::ZERO };
             renderer.probes.pending =
                 Some(ProbeJob { key, started: Instant::now(), start_draw: renderer.probes.draw, state: ProbeJobState::Filtering(receive) });
             other.reflection_probes.get_mut(first).unwrap().position = Vec3::X;
@@ -714,7 +724,7 @@ mod tests {
         renderer.probes.advance(&renderer.device, &renderer.queue, &other, true);
         assert_eq!(renderer.probes.due(&other)[0].0.id, Script(manual));
         renderer.screenshot(&other).unwrap();
-        assert_eq!(renderer.probes.captured[1], Some((Script(manual), 1)));
+        assert_eq!(renderer.probes.captured[1].map(|key| (key.id, key.revision)), Some((Script(manual), 1)));
         assert_eq!(renderer.probes.due(&other).len(), 1);
         assert_eq!(renderer.probes.due(&other)[0].0.id, Script(first));
         other.reflection_probes.touch(manual);
@@ -745,7 +755,7 @@ mod tests {
         let wall = world.spawn(cube, Material::color(Color::WHITE));
         world.scene[wall].transform.position = Vec3::Z * 5.0;
         world.scene[wall].transform.scale = Vec3::new(12.0, 12.0, 1.0);
-        world.reflection_probes.add(ReflectionProbe {
+        let id = world.reflection_probes.add(ReflectionProbe {
             position: Vec3::Z * 2.0,
             size: Vec3::splat(8.0),
             resolution: 32,
@@ -776,6 +786,63 @@ mod tests {
         world.scene[pivot].transform.rotation = Quat::IDENTITY;
         let dark = renderer.screenshot(&world).unwrap().pixel(16, 16);
         assert!(dark[0] < 30 && dark[2] < 30, "spot turned away from the wall: {dark:?}");
+
+        // The far face of the moving box (z=4.5) is the white wall. A small red pool of light on
+        // it tests parallax: sampling as if the old cube came from the live centre misses the pool.
+        world.scene[lamp].light = Some(Light::point(Color::rgb(1.0, 0.0, 0.0), 4.0, 1.3));
+        let size = Vec3::new(4.0, 8.0, 5.0);
+        world.reflection_probes.get_mut(id).unwrap().size = size;
+        check_moving_box(&mut renderer, &mut world, |w, x| w.reflection_probes.get_mut(id).unwrap().position.x = x);
+        // A teleport and undo before the next draw still cancel the in-flight and published images.
+        world.reflection_probes.get_mut(id).unwrap().position.x = 8.0;
+        world.reflection_probes.get_mut(id).unwrap().position.x = 0.5;
+        renderer.draw_timed(&world).unwrap();
+        assert_eq!(renderer.last_stats().probe_refresh.stale, 1);
+        assert!(renderer.probes.captured[0].is_none());
+        assert!(world.reflection_probes.remove(id));
+
+        let node = world.spawn_empty();
+        let parent = world.spawn_empty();
+        world.scene[parent].transform.scale = Vec3::splat(0.01);
+        world.scene.set_parent(node, Some(parent)).unwrap();
+        let spec = spark_core::ReflectionProbeComponent { size, update: ProbeUpdate::Always, resolution: 32, ..Default::default() };
+        world.scene[node].reflection_probe = Some(spec);
+        world.scene[node].transform.position.z = 200.0;
+        check_moving_box(&mut renderer, &mut world, |w, x| w.scene[node].transform.position.x = x * 100.0);
+
+        // A remove/reattach on the same live ObjectId between draws invalidates both kinds of history.
+        world.scene[node].reflection_probe = None;
+        world.scene[node].reflection_probe = Some(spec);
+        renderer.draw_timed(&world).unwrap();
+        assert_eq!(renderer.last_stats().probe_refresh.stale, 1);
+        assert!(renderer.probes.captured.iter().all(Option::is_none));
+    }
+
+    fn check_moving_box(renderer: &mut crate::Renderer, world: &mut World, move_to: impl Fn(&mut World, f32)) {
+        // At x=2.25 the mirror centre is outside the box. Only the live box covers it.
+        move_to(world, 2.25);
+        renderer.draw_timed(world).unwrap();
+        let key = renderer.probes.pending.as_ref().unwrap().key;
+        assert!(renderer.probes.captured[key.slot].is_none());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut x = 0.5;
+        loop {
+            assert!(std::time::Instant::now() < deadline, "continuous motion starved {key:?}");
+            move_to(world, x);
+            x = if x == 0.5 { 0.625 } else { 0.5 };
+            renderer.draw_timed(world).unwrap();
+            let refresh = renderer.last_stats().probe_refresh;
+            assert_eq!((refresh.stale, refresh.failed), (0, 0));
+            if refresh.completed != 0 {
+                assert_eq!(renderer.probes.captured[key.slot], Some(key));
+                assert!(refresh.pending, "Always must submit the next capture");
+                break;
+            }
+        }
+        // Read the actual interactive pass. screenshot() would mask the bug with a synchronous recapture.
+        let encoder = renderer.device.create_command_encoder(&Default::default());
+        let red = renderer.read_capture(encoder).unwrap().pixel(16, 16);
+        assert!(red[0] > 100 && red[2] < 30, "expected the displaced red reflection from {key:?}: {red:?}");
     }
 
     #[test]
@@ -896,8 +963,8 @@ mod tests {
 
     #[test]
     fn probe_records_fit_one_uniform_binding() {
-        assert_eq!(std::mem::size_of::<ProbeRecord>(), 32);
-        assert_eq!(BUFFER_SIZE, 256);
+        assert_eq!(std::mem::size_of::<ProbeRecord>(), 48);
+        assert_eq!(BUFFER_SIZE, 384);
         const { assert!(BUFFER_SIZE <= 16 * 1024, "every GPU grants a 16 KiB uniform binding") };
     }
 

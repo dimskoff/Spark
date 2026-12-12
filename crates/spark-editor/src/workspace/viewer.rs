@@ -250,6 +250,7 @@ impl TabViewer for Viewer<'_> {
                     GameRun::Playing
                 };
                 self.profiler.ui(ui, self.viewport.profile(), &self.viewport.render_history, run, self.actions);
+                self.viewport.profile_gpu = self.profiler.profile_gpu;
             }
             // Both the bottom dock and the side panels point at the same generational PlayTree selection.
             // A stopping external process may still have snapshots: never mix them with this game's handles.

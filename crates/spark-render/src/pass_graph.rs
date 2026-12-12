@@ -16,7 +16,8 @@
 //! Per-pass GPU timings are behind a debug flag (SPARK_PASS_TIMINGS=1 or Renderer::set_pass_timings) and use the
 //! timestamp queries the device profile already asks for (see limits.rs).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use spark_core::shader::PostFxKind;
 
@@ -456,14 +457,14 @@ pub(crate) struct PassClock {
     period_ns: f32,
     /// Timestamps in the readback buffer are waiting for the CPU.
     pending: usize,
+    /// The current view uses the same query slots but its own non-blocking readback queue.
+    pub(crate) profiling_view: bool,
 }
 
 impl PassClock {
     pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        let features = device.features();
-        let needed = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
         let count = (MAX_PASS_TIMINGS * 2) as u32;
-        let supported = features.contains(needed);
+        let supported = !ViewProfiler::features(device.features()).is_empty();
         let bytes = u64::from(count) * 8;
         let make = |usage: wgpu::BufferUsages, label: &str| {
             device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes, usage, mapped_at_creation: false })
@@ -477,9 +478,8 @@ impl PassClock {
         });
         let resolve =
             supported.then(|| make(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, "spark pass timestamps resolve"));
-        let readback =
-            supported.then(|| make(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, "spark pass timestamps readback"));
-        Self { query, resolve, readback, period_ns: queue.get_timestamp_period(), pending: 0 }
+        let readback = supported.then(|| timestamp_buffer(device));
+        Self { query, resolve, readback, period_ns: queue.get_timestamp_period(), pending: 0, profiling_view: false }
     }
 
     /// Whether the adapter records timestamps at all.
@@ -505,18 +505,20 @@ impl PassClock {
         }
     }
 
-    /// Copies the timestamps of 'passes' passes into the readback buffer: the CPU reads them at the next frame.
-    pub(crate) fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder, passes: usize) {
-        let (Some(query), Some(resolve), Some(readback)) = (&self.query, &self.resolve, &self.readback) else {
-            return;
-        };
+    fn resolve_into(&self, encoder: &mut wgpu::CommandEncoder, passes: usize, readback: &wgpu::Buffer) -> usize {
+        let (Some(query), Some(resolve)) = (&self.query, &self.resolve) else { return 0 };
         let count = (passes.min(MAX_PASS_TIMINGS) * 2) as u32;
-        if count == 0 {
-            return;
+        if count != 0 {
+            encoder.resolve_query_set(query, 0..count, resolve, 0);
+            encoder.copy_buffer_to_buffer(resolve, 0, readback, 0, u64::from(count) * 8);
         }
-        encoder.resolve_query_set(query, 0..count, resolve, 0);
-        encoder.copy_buffer_to_buffer(resolve, 0, readback, 0, u64::from(count) * 8);
-        self.pending = count as usize;
+        count as usize
+    }
+
+    pub(crate) fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder, passes: usize) {
+        if let Some(readback) = &self.readback {
+            self.pending = self.resolve_into(encoder, passes, readback);
+        }
     }
 
     /// Reads the timestamps the previous submitted frame wrote, in milliseconds per pass. Waits for the GPU: only
@@ -544,6 +546,126 @@ impl PassClock {
         drop(data);
         readback.unmap();
         out
+    }
+}
+
+fn timestamp_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("spark pass timestamps readback"),
+        size: (MAX_PASS_TIMINGS * 2 * size_of::<u64>()) as u64,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// One completed view's graph, possibly several draws behind. Times are GPU timestamps, not the
+/// duration of a whole frame: work outside the graph (including cube captures) is not measured.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ViewGpuSample {
+    /// Sum of the executed pass pairs; None while waiting, unsupported or incomplete.
+    pub passes_ms: Option<f64>,
+    /// The velocity pass in that same graph, already included in passes_ms.
+    pub taa_velocity_ms: Option<f64>,
+    /// Lost samples this draw (full queue, truncated graph or failed readback).
+    pub skipped: u32,
+}
+
+impl ViewGpuSample {
+    fn decode(ticks: &[u64], period_ns: f32, velocity: Option<usize>) -> Option<Self> {
+        let (pairs, rest) = ticks.as_chunks::<2>();
+        if !rest.is_empty() || ticks.iter().all(|&tick| tick == 0) || !period_ns.is_finite() || period_ns <= 0.0 {
+            return None;
+        }
+        let mut total = 0.0;
+        let mut taa_velocity_ms = None;
+        for (i, &[start, end]) in pairs.iter().enumerate() {
+            let ms = end.checked_sub(start)? as f64 * f64::from(period_ns) / 1.0e6;
+            total += ms;
+            if velocity == Some(i) {
+                taa_velocity_ms = Some(ms);
+            }
+        }
+        Some(Self { passes_ms: Some(total), taa_velocity_ms, skipped: 0 })
+    }
+}
+
+struct PendingView {
+    buffer: wgpu::Buffer,
+    ready: Receiver<bool>,
+    bytes: u64,
+    velocity: Option<usize>,
+}
+
+/// Optional, bounded readback state for one interactive view. Drop on pause/reset so a late callback
+/// cannot be attributed to a different measurement session. No GPU wait or extra queue submission.
+#[derive(Default)]
+pub struct ViewProfiler {
+    device: Option<wgpu::Device>,
+    pending: VecDeque<PendingView>,
+    spare: Vec<wgpu::Buffer>,
+}
+
+impl ViewProfiler {
+    /// Request this subset of the adapter features on a shared device. Neither flag is mandatory.
+    pub fn features(available: wgpu::Features) -> wgpu::Features {
+        let pair = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        if available.contains(pair) { pair } else { wgpu::Features::empty() }
+    }
+
+    fn poll(&mut self, device: &wgpu::Device, period_ns: f32) -> ViewGpuSample {
+        let Some(front) = self.pending.front() else { return ViewGpuSample::default() };
+        if device.poll(wgpu::PollType::Poll).is_err() {
+            let skipped = self.pending.len() as u32;
+            self.pending.clear();
+            return ViewGpuSample { skipped, ..Default::default() };
+        }
+        let mapped = match front.ready.try_recv() {
+            Err(TryRecvError::Empty) => return ViewGpuSample::default(),
+            result => result == Ok(true),
+        };
+        let Some(frame) = self.pending.pop_front() else { return ViewGpuSample::default() };
+        if mapped {
+            let sample = frame
+                .buffer
+                .slice(..frame.bytes)
+                .get_mapped_range()
+                .ok()
+                .and_then(|bytes| ViewGpuSample::decode(bytemuck::cast_slice(&bytes), period_ns, frame.velocity));
+            frame.buffer.unmap();
+            self.spare.push(frame.buffer);
+            if let Some(sample) = sample {
+                return sample;
+            }
+        }
+        ViewGpuSample { skipped: 1, ..Default::default() }
+    }
+
+    pub(crate) fn submit(&mut self, renderer: &Renderer, mut encoder: wgpu::CommandEncoder) -> ViewGpuSample {
+        // Three submitted frames at most. A slow adapter drops observations rather than stalling Play.
+        const CAPACITY: usize = 3;
+        let device = &renderer.device;
+        if self.device.as_ref() != Some(device) {
+            *self = Self { device: Some(device.clone()), ..Default::default() };
+        }
+        let mut sample = self.poll(device, renderer.pass_clock.period_ns);
+        let passes = &renderer.executed;
+        if !(1..=MAX_PASS_TIMINGS).contains(&passes.len()) || self.pending.len() == CAPACITY {
+            sample.skipped += 1;
+            renderer.queue.submit([encoder.finish()]);
+            return sample;
+        }
+        let buffer = self.spare.pop().unwrap_or_else(|| timestamp_buffer(device));
+        let count = renderer.pass_clock.resolve_into(&mut encoder, passes.len(), &buffer);
+        renderer.queue.submit([encoder.finish()]);
+        let bytes = (count * size_of::<u64>()) as u64;
+        let (send, ready) = mpsc::channel();
+        buffer.slice(..bytes).map_async(wgpu::MapMode::Read, move |result| {
+            let _ = send.send(result.is_ok());
+        });
+        // Use the submitting graph's index. The next frame may have different effects or no TAA.
+        let velocity = passes.iter().position(|&name| name == "fx:taa:velocity");
+        self.pending.push_back(PendingView { buffer, ready, bytes, velocity });
+        sample
     }
 }
 
@@ -601,21 +723,29 @@ impl Renderer {
 
     /// Starts a frame's pass recording: reads the timings of the frame before and forgets the executed order.
     pub(crate) fn begin_frame_graph(&mut self) {
-        self.last_pass_ms = if self.pass_timing { self.pass_clock.read(&self.device) } else { Vec::new() };
+        self.last_pass_ms = if self.pass_clock.profiling_view {
+            // Live profiling takes precedence even if the blocking debug flag was set.
+            self.pass_clock.pending = 0;
+            Vec::new()
+        } else if self.pass_timing {
+            self.pass_clock.read(&self.device)
+        } else {
+            Vec::new()
+        };
         // The times just read belong to the previous frame's passes: keep their names to pair them by name.
         self.last_pass_names = std::mem::take(&mut self.executed);
     }
 
     /// Opens a pass's timestamp slot. `&self`: a pass body holds shared borrows of the renderer while it encodes.
     pub(crate) fn graph_pass_begin(&self, encoder: &mut wgpu::CommandEncoder, index: usize) {
-        if self.pass_timing {
+        if self.pass_timing || self.pass_clock.profiling_view {
             self.pass_clock.begin(encoder, index);
         }
     }
 
     /// Closes a pass's timestamp slot (same shared borrow rule as `graph_pass_begin`).
     pub(crate) fn graph_pass_stamp_end(&self, encoder: &mut wgpu::CommandEncoder, index: usize) {
-        if self.pass_timing {
+        if self.pass_timing || self.pass_clock.profiling_view {
             self.pass_clock.end(encoder, index);
         }
     }
@@ -627,7 +757,7 @@ impl Renderer {
 
     pub(crate) fn graph_pass_end(&mut self, encoder: &mut wgpu::CommandEncoder, index: usize, name: &'static str) {
         self.executed.push(name);
-        if self.pass_timing {
+        if self.pass_timing || self.pass_clock.profiling_view {
             self.pass_clock.end(encoder, index);
         }
     }
@@ -673,6 +803,23 @@ mod tests {
     use super::*;
     use crate::limits::GpuProfile;
     use crate::post::Plan;
+
+    #[test]
+    fn live_view_timestamps_sum_only_complete_pairs_and_keep_the_submitted_velocity_slot() {
+        let partial = wgpu::Features::TIMESTAMP_QUERY;
+        assert!(ViewProfiler::features(partial).is_empty());
+        let pair = partial | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        assert_eq!(ViewProfiler::features(pair), pair);
+        // Gaps between passes are not GPU pass time. No velocity pass is distinct from a measured zero.
+        let ticks = [1_000_000, 3_000_000, 9_000_000, 9_500_000, 10_000_000, 10_000_000];
+        let sample = ViewGpuSample::decode(&ticks, 2.0, Some(1)).unwrap();
+        assert_eq!((sample.passes_ms, sample.taa_velocity_ms), (Some(5.0), Some(1.0)));
+        assert_eq!(ViewGpuSample::decode(&ticks, 2.0, Some(2)).unwrap().taa_velocity_ms, Some(0.0));
+        assert_eq!(ViewGpuSample::decode(&ticks, 2.0, None).unwrap().taa_velocity_ms, None);
+        assert!(ViewGpuSample::decode(&ticks[..5], 2.0, None).is_none());
+        assert!(ViewGpuSample::decode(&[0, 0], 2.0, None).is_none());
+        assert!(ViewGpuSample::decode(&[24, 21], 2.0, None).is_none());
+    }
 
     fn all_scene() -> ScenePasses {
         ScenePasses { shadows: true, light_shadows: true, msaa: true, depth_wanted: true, taa: false, occlusion: true, transmission: false }
