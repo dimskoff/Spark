@@ -570,6 +570,21 @@ impl Default for Sky {
 struct Slot {
     generation: u32,
     object: Option<Object>,
+    /// This physical slot is already in Scene::runtime_candidates, possibly pending revalidation.
+    listed_for_runtime: bool,
+}
+
+impl Slot {
+    fn has_runtime_component(&self) -> bool {
+        self.object.as_ref().is_some_and(|o| o.emitter.is_some() || o.trail.is_some() || o.animator.is_some())
+    }
+
+    fn track_runtime(&mut self, index: u32, candidates: &mut Vec<u32>) {
+        if !self.listed_for_runtime {
+            self.listed_for_runtime = true;
+            candidates.push(index);
+        }
+    }
 }
 
 // A handle must not accidentally resolve in another Scene, including a freshly loaded editor document.
@@ -580,6 +595,10 @@ static NEXT_GENERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::Atomic
 #[derive(Clone, Debug)]
 pub struct Scene {
     slots: Vec<Slot>,
+    /// Authored emitters, trails and animators, plus slots exposed mutably since the last sync.
+    /// Derived, never part of a snapshot. Slot reuse is resolved against the current generation.
+    runtime_candidates: Vec<u32>,
+    runtime_revision: u64,
     free: Vec<u32>,
     count: usize,
     pub camera: Camera,
@@ -625,6 +644,8 @@ impl Scene {
     pub fn new() -> Self {
         Self {
             slots: Vec::new(),
+            runtime_candidates: Vec::new(),
+            runtime_revision: 0,
             free: Vec::new(),
             count: 0,
             camera: Camera::default(),
@@ -912,9 +933,13 @@ impl Scene {
             slot.object = Some(object);
             ObjectId::from_raw(index, slot.generation)
         } else {
-            self.slots.push(Slot { generation, object: Some(object) });
+            self.slots.push(Slot { generation, object: Some(object), listed_for_runtime: false });
             ObjectId::from_raw(self.slots.len() as u32 - 1, generation)
         };
+        let slot = &mut self.slots[id.index() as usize];
+        if slot.has_runtime_component() {
+            slot.track_runtime(id.index(), &mut self.runtime_candidates);
+        }
         if let Some(p) = parent {
             self[p].children.push(id);
         }
@@ -970,8 +995,10 @@ impl Scene {
     pub fn clear_objects(&mut self) {
         self.revision = next_revision();
         self.free.clear();
+        self.runtime_candidates.clear();
         for (i, slot) in self.slots.iter_mut().enumerate() {
             slot.object = None;
+            slot.listed_for_runtime = false;
             self.free.push(i as u32);
         }
         self.free.reverse();
@@ -999,7 +1026,31 @@ impl Scene {
 
     pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut Object> {
         self.revision = next_revision();
-        self.slots.get_mut(id.index() as usize).filter(|s| s.generation == id.generation()).and_then(|s| s.object.as_mut())
+        let slot = self.slots.get_mut(id.index() as usize).filter(|s| s.generation == id.generation())?;
+        // Callers (including IndexMut) can replace components through the returned reference.
+        // Mark once, even if a simulation step touches this object many times.
+        slot.track_runtime(id.index(), &mut self.runtime_candidates);
+        slot.object.as_mut()
+    }
+
+    /// The same order as Scene::iter, restricted to objects the three runtime sync passes need.
+    /// Check direct edits only after the mutable borrow ended. The first pass prunes plain
+    /// transforms and dead slots; subsequent passes reuse that work until another scene edit.
+    pub(crate) fn runtime_objects(&mut self) -> impl Iterator<Item = (ObjectId, &Object)> {
+        if self.runtime_revision != self.revision {
+            self.runtime_candidates.retain(|&index| {
+                let slot = &mut self.slots[index as usize];
+                slot.listed_for_runtime = slot.has_runtime_component();
+                slot.listed_for_runtime
+            });
+            self.runtime_candidates.sort_unstable();
+            self.runtime_revision = self.revision;
+        }
+        let slots = &self.slots;
+        self.runtime_candidates.iter().filter_map(move |&index| {
+            let slot = &slots[index as usize];
+            Some((ObjectId::from_raw(index, slot.generation), slot.object.as_ref()?))
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -1401,7 +1452,13 @@ impl Scene {
         }
         self.revision = next_revision();
         let count = state.slots.iter().filter(|(_, o)| o.is_some()).count();
-        self.slots = state.slots.into_iter().map(|(generation, object)| Slot { generation, object }).collect();
+        self.slots = state.slots.into_iter().map(|(generation, object)| Slot { generation, object, listed_for_runtime: false }).collect();
+        self.runtime_candidates.clear();
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            if slot.has_runtime_component() {
+                slot.track_runtime(index as u32, &mut self.runtime_candidates);
+            }
+        }
         self.free = state.free;
         self.count = count;
         self.scripted = state.scripted;
@@ -1452,6 +1509,50 @@ mod tests {
         assert_eq!(Object::empty().mesh_at(5.0), None);
     }
     use crate::physics::{Body, BodyKind};
+
+    #[test]
+    fn runtime_sync_tracks_direct_edits_reused_slots_and_restored_scenes_without_collecting_empty_spawns() {
+        use crate::{Command, NodeDoc, SceneDoc, World};
+
+        let mut world = World::new();
+        let spawn = Command::Spawn { subtree: SceneDoc::new(NodeDoc::default()), parent: None, index: None };
+        for _ in 0..128 {
+            world.apply(&spawn).unwrap();
+            assert!(world.scene.runtime_candidates.is_empty(), "assigning a node id should not grow the next sync");
+        }
+        let first = world.scene.id_of_index(0).unwrap();
+        let last = world.scene.id_of_index(127).unwrap();
+        world.scene[last].trail = Some(Default::default());
+        world.scene.get_mut(first).unwrap().emitter = Some(Default::default());
+        world.scene[first].name.push('a');
+        let mut copy = world.scene.clone();
+        world.apply(&spawn).unwrap(); // unrelated command must synchronize direct edits before the next frame
+        assert!(world.particles.get(first).is_some() && world.trails.get(last).is_some());
+        assert_eq!(world.scene.runtime_candidates, [first.index(), last.index()]);
+        world.scene[first].emitter = None;
+        world.scene[last].trail = None;
+        world.apply(&spawn).unwrap();
+        assert!(world.particles.get(first).is_none());
+        assert!(!world.trails.get(last).unwrap().emitting);
+        assert!(world.scene.runtime_candidates.is_empty());
+
+        let mut object = Object::empty();
+        object.animator = Some(Default::default());
+        let animated = copy.add(object);
+        let owners = |scene: &mut Scene| scene.runtime_objects().map(|(id, _)| id).collect::<Vec<_>>();
+        assert_eq!(owners(&mut copy), [first, last, animated]);
+        let saved = copy.take_slots();
+        assert!(copy.destroy(first));
+        let next = copy.add(Object::empty());
+        assert_eq!(next.index(), first.index());
+        assert_eq!(owners(&mut copy), [last, animated]);
+        copy[next].trail = Some(Default::default());
+        assert_eq!(owners(&mut copy), [next, last, animated]);
+        copy.clear_objects();
+        assert!(owners(&mut copy).is_empty());
+        copy.put_slots(saved);
+        assert_eq!(owners(&mut copy), [first, last, animated]);
+    }
 
     #[test]
     fn clear_objects_invalidates_ids() {

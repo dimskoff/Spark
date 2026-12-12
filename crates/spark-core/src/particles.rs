@@ -493,7 +493,7 @@ fn drop_runtime(world: &mut World, owner: ObjectId) -> bool {
 /// emitter (a saved emitter therefore starts with its scene, before any script runs), a changed component reaches the
 /// running emitter, and one whose component is gone stops and goes with its last particles.
 pub fn sync(world: &mut World) {
-    let wanted: Vec<(ObjectId, ParticleSpec)> = world.scene.iter().filter_map(|(id, o)| o.emitter.map(|s| (id, s))).collect();
+    let wanted: Vec<(ObjectId, ParticleSpec)> = world.scene.runtime_objects().filter_map(|(id, o)| o.emitter.map(|s| (id, s))).collect();
     for (id, spec) in wanted {
         match world.particles.emitters.get_mut(&id) {
             Some(e) if e.spec == spec => {}

@@ -219,7 +219,7 @@ pub(crate) fn drop_runtime(world: &mut World, owner: ObjectId) -> bool {
 /// Brings the running trails in line with the `trail` components: a saved trail starts with its scene, an edited
 /// component reaches the running trail, and one whose component is gone stops and fades out.
 pub fn sync(world: &mut World) {
-    let wanted: Vec<(ObjectId, TrailSpec)> = world.scene.iter().filter_map(|(id, o)| o.trail.map(|s| (id, s))).collect();
+    let wanted: Vec<(ObjectId, TrailSpec)> = world.scene.runtime_objects().filter_map(|(id, o)| o.trail.map(|s| (id, s))).collect();
     for (id, spec) in wanted {
         match world.trails.trails.get_mut(&id) {
             Some(t) if t.spec == spec => {}

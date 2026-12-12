@@ -86,8 +86,8 @@ impl NewNode {
         }
     }
 
-    fn node(&self, name: String, position: Vec3) -> NodeDoc {
-        let mut n = NodeDoc::named(&name);
+    fn node(&self, name: &str, position: Vec3) -> NodeDoc {
+        let mut n = NodeDoc::named(name);
         n.transform.position = position;
         match self {
             NewNode::Empty => {}
@@ -153,6 +153,38 @@ struct PrefabStep {
     instance: PrefabInstance,
 }
 
+/// A run of single-node creations can extend the same index. Any other edit, even an
+/// undo restoring an earlier history state, must allow the first vacant suffix again.
+#[derive(Default)]
+struct CreationNames {
+    revision: Option<(u64, u64)>,
+    taken: HashSet<String>,
+    /// All suffixes from 2 up to (but not including) the cursor are occupied.
+    suffix: HashMap<String, u64>,
+}
+
+impl CreationNames {
+    fn available(&mut self, base: &str) -> String {
+        let CreationNames { taken, suffix, .. } = self;
+        if base.is_empty() || !taken.contains(base) {
+            return base.to_owned();
+        }
+        // "Crate 2" duplicated again continues the same series ("Crate 3"), not "Crate 2 2".
+        let stem = match base.rsplit_once(' ') {
+            Some((stem, n)) if !stem.is_empty() && n.parse::<u32>().is_ok() => stem,
+            _ => base,
+        };
+        let cursor = suffix.entry(stem.to_owned()).or_insert(2);
+        loop {
+            let candidate = format!("{stem} {cursor}");
+            if !taken.contains(&candidate) {
+                return candidate; // A query or a failed spawn must not reserve the name.
+            }
+            *cursor += 1;
+        }
+    }
+}
+
 /// An open `.scene` / `.prefab`.
 pub struct SceneDocument {
     path: PathBuf,
@@ -175,6 +207,7 @@ pub struct SceneDocument {
     pub conflict: bool,
     /// Members of prefab instances -> their root, for the revision it was built at ([`SceneDocument::prefab_role`]).
     member_of: std::cell::RefCell<(Option<u64>, HashMap<NodeId, NodeId>)>,
+    creation_names: CreationNames,
     selection: Vec<NodeId>,
     /// Baselines for hot reload, including instances only in history. A matching id does not imply membership.
     instances: HashMap<NodeId, PrefabInstance>,
@@ -215,6 +248,7 @@ impl SceneDocument {
             disk: None,
             conflict: false,
             member_of: Default::default(),
+            creation_names: Default::default(),
             selection: Vec::new(),
             instances: HashMap::new(),
             prefab_loader: FsLoader::new(root, true),
@@ -799,25 +833,28 @@ impl SceneDocument {
     }
 
     /// A name no node of the scene has yet: `base`, else `base 2`, `base 3`, ...
-    pub fn unique_name(&self, base: &str) -> String {
-        let names: HashSet<&str> = self.world.scene.iter().map(|(_, o)| o.name.as_str()).collect();
-        if !names.contains(base) {
-            return base.to_string();
+    fn unique_name(&mut self, base: &str) -> String {
+        let names = &mut self.creation_names;
+        let revision = (self.revision, self.world.scene.revision());
+        if names.revision != Some(revision) {
+            names.taken = self.world.scene.iter().map(|(_, o)| o.name.clone()).collect();
+            names.suffix.clear();
+            names.revision = Some(revision);
         }
-        // "Crate 2" duplicated again continues the same series ("Crate 3"), not "Crate 2 2".
-        let stem = match base.rsplit_once(' ') {
-            Some((stem, n)) if !stem.is_empty() && n.parse::<u32>().is_ok() => stem,
-            _ => base,
-        };
-        (2u32..).map(|n| format!("{stem} {n}")).find(|c| !names.contains(c.as_str())).unwrap_or_else(|| base.to_string())
+        names.available(base)
     }
 
     // ------------------------------------------------------------------ node operations
 
     /// Creates a node under `parent` (`None` = a root) at a position in the parent's space and selects it.
     pub fn create(&mut self, what: &NewNode, parent: Option<&NodeId>, position: Vec3) -> Result<NodeId, String> {
-        let node = what.node(self.unique_name(what.base_name()), position);
-        self.spawn(node, parent, None)
+        let name = self.unique_name(what.base_name());
+        let id = self.spawn(what.node(&name, position), parent, None)?;
+        // Only this path adds exactly one known name. Subtree spawns and other edits invalidate by revision.
+        let names = &mut self.creation_names;
+        names.taken.insert(name);
+        names.revision = Some((self.revision, self.world.scene.revision()));
+        Ok(id)
     }
 
     /// Spawns a prepared subtree as one undo step and selects its root.
@@ -889,7 +926,7 @@ impl SceneDocument {
         let mut cmds = Vec::new();
         let mut roots = Vec::new();
         let mut reserved = HashSet::new();
-        let mut taken: HashSet<String> = self.world.scene.iter().map(|(_, o)| o.name.clone()).collect();
+        let mut names = CreationNames { taken: self.world.scene.iter().map(|(_, o)| o.name.clone()).collect(), ..Default::default() };
         // Where every original sits among its siblings, before anything is inserted.
         let place = |doc: &Self, id: &NodeId| -> (Option<NodeId>, Option<usize>) {
             let parent = doc.parent(id);
@@ -907,8 +944,8 @@ impl SceneDocument {
             let mut map = HashMap::new();
             remap_copy(&mut copy, &mut self.world, &mut reserved, &mut map);
             roots.push(map[id].clone());
-            copy.name = self.unique_name_among(&copy.name, &taken);
-            taken.insert(copy.name.clone());
+            copy.name = names.available(&copy.name);
+            names.taken.insert(copy.name.clone());
             // Right after the original. A copy inserted earlier in front of it (same parent, smaller index) moved the
             // original one place down.
             let (parent, at) = places[n].clone();
@@ -932,17 +969,6 @@ impl SceneDocument {
     pub fn duplicate_selected(&mut self) -> Result<Vec<NodeId>, String> {
         let ids = self.selection.clone();
         self.duplicate(&ids)
-    }
-
-    fn unique_name_among(&self, base: &str, taken: &HashSet<String>) -> String {
-        if base.is_empty() || !taken.contains(base) {
-            return base.to_string();
-        }
-        let stem = match base.rsplit_once(' ') {
-            Some((stem, n)) if !stem.is_empty() && n.parse::<u32>().is_ok() => stem,
-            _ => base,
-        };
-        (2u32..).map(|n| format!("{stem} {n}")).find(|c| !taken.contains(c)).unwrap_or_else(|| base.to_string())
     }
 
     pub fn rename(&mut self, id: &NodeId, name: &str) -> Result<(), String> {
@@ -1288,7 +1314,7 @@ impl SceneDocument {
 
     fn unique_name_except(&self, base: &str, except: ObjectId) -> String {
         let taken: HashSet<String> = self.world.scene.iter().filter(|(id, _)| *id != except).map(|(_, o)| o.name.clone()).collect();
-        self.unique_name_among(base, &taken)
+        CreationNames { taken, ..Default::default() }.available(base)
     }
 }
 
@@ -1438,6 +1464,30 @@ mod tests {
         assert_eq!(names(&again), "Plane Cube(Spot Light) Crate Camera");
         assert_eq!(again.file_text().unwrap().0, text, "open -> save gives the same bytes");
         assert_eq!(again.world.scene.sun.intensity, 2.0);
+    }
+
+    #[test]
+    fn creation_names_reuse_gaps_without_reserving_failed_spawns_or_colliding_after_undo() {
+        let game = Game::new(&[]);
+        let mut doc = SceneDocument::new_scene(&game.0, &game.path("a.scene"));
+        let add = |doc: &mut SceneDocument| doc.create(&NewNode::Empty, None, Vec3::ZERO).unwrap();
+        add(&mut doc);
+        let second = add(&mut doc);
+        add(&mut doc);
+        doc.save().unwrap();
+        doc.delete(std::slice::from_ref(&second)).unwrap();
+        assert_eq!(doc.unique_name("Empty 3"), "Empty 2");
+        doc.undo().unwrap();
+        assert_eq!(doc.unique_name("Empty"), "Empty 4");
+        doc.redo().unwrap();
+        assert!(doc.create(&NewNode::Empty, Some(&second), Vec3::ZERO).is_err());
+        let replacement = add(&mut doc);
+        assert_eq!(doc.name(&replacement), "Empty 2");
+        assert_eq!(doc.unique_name("Empty"), "Empty 4");
+        doc.duplicate(&[replacement]).unwrap();
+        assert_eq!(doc.unique_name("Empty"), "Empty 5");
+        doc.reload().unwrap();
+        assert_eq!(doc.unique_name("Empty"), "Empty 4");
     }
 
     #[test]

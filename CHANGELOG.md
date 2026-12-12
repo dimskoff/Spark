@@ -56,6 +56,8 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Editor and playable starters
 
+- Creating or duplicating many objects reuses the next free name instead of rescanning every earlier suffix.
+  Runtime emitters, trails and animators also stop walking unrelated empty objects after each edit.
 - Open an asset to see its project location and metadata, locate it in the browser, and copy a path or Luau
   expression for supported textures, sounds and models. Saving from the asset inspector never writes a hidden script.
 

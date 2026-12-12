@@ -1316,7 +1316,7 @@ pub fn apply_animator(world: &mut World, root: ObjectId) -> Result<(), String> {
 /// [`update`] every frame, and by the document and command paths (`doc::instantiate`, `World::apply`) so that a script
 /// finds the machine of a level it just loaded.
 pub fn sync(world: &mut World) {
-    let roots: Vec<ObjectId> = world.scene.iter().filter(|(_, o)| o.animator.is_some()).map(|(id, _)| id).collect();
+    let roots: Vec<ObjectId> = world.scene.runtime_objects().filter(|(_, o)| o.animator.is_some()).map(|(id, _)| id).collect();
     for root in roots {
         let Some(authored) = world.scene.get(root).and_then(|o| o.animator.clone()) else { continue };
         let stale = world.animator.instances.get(&root).is_none_or(|i| i.authored.as_ref() != Some(&authored));

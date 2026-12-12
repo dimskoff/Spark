@@ -128,6 +128,11 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
 
 ## Verification
 
+A Windows x64 authoring check on 2026-12-12 ran
+`scene::hierarchy::tests::ten_thousand_nodes_flatten_quickly` in isolation with one test thread. The same
+10,000-node creation and hierarchy traversal took 16.24 s on `d15611c` and 3.14 s with the creation-name and
+runtime-component indexes (one run of each optimized test binary). This is not a frame-time benchmark.
+
 A standalone desktop gate requires both the catalog of gameplay scenarios and the evaluator inputs. This
 source snapshot lacks those private fixtures. The [extended check](RELEASING.md#private-fixture-run-not-a-self-contained-release)
 pins their bytes and reports `self_contained: false` separately. It is not a release pass.
