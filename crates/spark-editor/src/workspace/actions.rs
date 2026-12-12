@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use spark_project::import_profile::{self, TextureRule};
+use spark_project::import_profile;
 
 use crate::app::AppAction;
 use crate::drafts::SceneDraftKind;
@@ -17,7 +17,7 @@ use super::documents::Document;
 use super::explorer;
 use super::palette;
 use super::viewer::ActionKind;
-use super::{Action, Dialog, Tab, Workspace, default_layout, tab_visible};
+use super::{Action, Dialog, ImportPin, Tab, Workspace, default_layout, tab_visible};
 
 impl Workspace {
     pub(super) fn handle(&mut self, action: Action, settings: &mut Settings, toasts: &mut Toasts) -> Option<AppAction> {
@@ -38,11 +38,16 @@ impl Workspace {
                     doc.set_text_view(true);
                 }
             }
-            Action::TextureImport { image, expected, rule } => self.edit_texture_import(&image, expected, rule, toasts),
-            Action::RefreshTexture { image, expected } => {
-                let result = self.prepare_texture_refresh(&image, expected, toasts).and_then(|source| {
+            Action::TextureImport { image, expected, rule } => {
+                self.edit_import(&image, ImportPin::Texture(expected), ImportPin::Texture(rule), toasts)
+            }
+            Action::ModelImport { model, expected, rule } => {
+                self.edit_import(&model, ImportPin::Model(expected), ImportPin::Model(rule), toasts)
+            }
+            Action::RefreshAsset { path, expected } => {
+                let result = self.prepare_asset_refresh(&path, expected, toasts).and_then(|source| {
                     let spark = process::find_spark(settings.spark_path.as_deref()).ok_or(t("game.no_spark"))?;
-                    self.game.refresh_texture(&spark, source, &self.clock)
+                    self.game.refresh_asset(&spark, source, &self.clock)
                 });
                 match result {
                     Ok(line) => self.console.push(line),
@@ -79,19 +84,19 @@ impl Workspace {
                 return Some(AppAction::CloseProject);
             }
             Action::SaveActive => {
-                // While editing an image's import controls the asterisk and Ctrl+S
+                // While editing an asset's import controls the asterisk and Ctrl+S
                 // belong to its profile, not to an unrelated hidden script or scene.
                 let preview = self.visible_asset().map(Path::to_path_buf).or_else(|| {
                     if !self.scene_focus
-                        && let Some((_, Tab::Asset(image))) = self.dock.find_active_focused()
+                        && let Some((_, Tab::Asset(asset))) = self.dock.find_active_focused()
                     {
-                        Some(image.clone())
+                        Some(asset.clone())
                     } else {
                         None
                     }
                 });
-                if let Some(image) = preview {
-                    assets::texture_path(&self.project.root, &image)?;
+                if let Some(asset) = preview {
+                    assets::import_path(&self.project.root, &asset)?;
                     let profile = self.project.root.join(import_profile::FILE);
                     if let Some(doc) = self.docs.get(&profile).filter(|doc| doc.is_dirty()) {
                         if doc.profile_blocker().is_some() || import_profile::ImportProfile::parse(&doc.text).is_err() {
@@ -448,19 +453,27 @@ impl Workspace {
     /// Check the exact preview and the saved rule again, not just the button
     /// state. Reading a fresh document also checks recovery when no profile tab
     /// is open. Do not create a profile, write a draft or Save All here.
-    pub(super) fn prepare_texture_refresh(
+    pub(super) fn prepare_asset_refresh(
         &mut self,
-        image: &Path,
-        expected: Option<TextureRule>,
+        asset: &Path,
+        expected: ImportPin,
         toasts: &mut Toasts,
-    ) -> Result<assets::TextureSource, String> {
+    ) -> Result<assets::ImportSource, String> {
         if let Some(reason) = self.game.write_blocker() {
             return Err(reason.into());
         }
-        if self.visible_asset() != Some(image) {
+        if self.visible_asset() != Some(asset) {
             return Err(t("asset.profile_missing").into());
         }
-        let source = assets::TextureSource::checked(&self.project.root, image)?;
+        let source = assets::ImportSource::checked(&self.project.root, asset, expected)?;
+        if matches!(expected, ImportPin::Model(_))
+            && (assets::source_pending(&self.docs, asset)
+                || (self.docs.get(asset).is_none()
+                    && asset.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gltf"))
+                    && self.drafts.read(asset).is_some()))
+        {
+            return Err(t("asset.model_pending").into());
+        }
         let path = self.project.root.join(import_profile::FILE);
         let mut disk = Document::load(&path)?;
         for doc in self.docs.iter().filter(|d| d.path == path || cfg!(windows) && d.path.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
@@ -480,19 +493,24 @@ impl Workspace {
             self.open_doc(&path, None, toasts);
             return Err(reason.into());
         }
-        if import_profile::ImportProfile::parse(&disk.text)?.get(source.key()) != expected {
+        if !expected.matches(&import_profile::ImportProfile::parse(&disk.text)?, source.key()) {
             self.assets.files_changed(&std::collections::HashSet::from([path]));
             return Err(t("asset.profile_stale").into());
         }
         Ok(source)
     }
 
-    fn edit_texture_import(&mut self, image: &Path, expected: Option<TextureRule>, rule: Option<TextureRule>, toasts: &mut Toasts) {
+    fn edit_import(&mut self, asset: &Path, expected: ImportPin, rule: ImportPin, toasts: &mut Toasts) {
         if expected == rule {
             return;
         }
+        // The model controls live in the shared Inspector. Do not apply a
+        // queued click to another preview after a tab change in this frame.
+        if matches!(expected, ImportPin::Model(_)) && self.visible_asset() != Some(asset) {
+            return toasts.error(t("asset.profile_missing"));
+        }
         let root = &self.project.root;
-        let source = match assets::TextureSource::checked(root, image) {
+        let source = match assets::ImportSource::checked(root, asset, expected) {
             Ok(source) => source,
             Err(error) => return toasts.error(error),
         };
@@ -502,17 +520,17 @@ impl Workspace {
             Err(error) => return toasts.error(error),
         };
         doc.offer_draft(&self.drafts);
-        if let Err(error) = doc.edit_texture_rule(source.key(), expected, rule) {
+        if let Err(error) = doc.edit_import_rule(source.key(), expected, rule) {
             self.open_doc(&path, None, toasts);
             return toasts.error(error);
         }
 
         // Make the unsaved TOML a normal recoverable tab without taking the user
-        // away from the image between choosing the role and choosing the codec.
+        // away from the active model or image between choices.
         let tab = Tab::Doc(path.clone());
         if self.dock.find_tab(&tab).is_none() {
             self.add_code_tab(tab);
-            if let Some(at) = self.dock.find_tab(&Tab::Asset(image.to_path_buf())) {
+            if let Some(at) = self.dock.find_tab(&Tab::Asset(asset.to_path_buf())) {
                 let _ = self.dock.set_active_tab(at);
                 self.dock.set_focused_node_and_surface(at.node_path());
             }

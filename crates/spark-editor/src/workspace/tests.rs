@@ -485,36 +485,129 @@ fn inspector_refresh_targets_one_texture_and_never_uses_an_unreviewed_profile() 
     assert!(click(&mut ws, Some(t("game.build_running"))).0.is_empty());
     let (mut actions, ..) = click(&mut ws, None);
     assert_eq!(actions.len(), 1);
-    let Action::RefreshTexture { image: target, expected } = actions.pop().unwrap() else { panic!("expected a targeted import") };
+    let Action::RefreshAsset { path: target, expected } = actions.pop().unwrap() else { panic!("expected a targeted import") };
     assert_eq!(target, image);
-    let source = ws.prepare_texture_refresh(&target, expected, &mut toasts).unwrap();
+    let source = ws.prepare_asset_refresh(&target, expected, &mut toasts).unwrap();
     assert_eq!(source.args(), ["import", ".", "--asset", "./-set one/A & B.PNG"]);
     assert!(!profile.exists() && ws.docs.get(&profile).is_none());
     let model = root.join("scene.glb");
     std::fs::write(&model, b"model source").unwrap();
-    assert!(assets::TextureSource::checked(&root, &model).is_err());
-    assert!(assets::texture_path(&root, &root.join("../other.png")).is_none());
+    assert!(assets::ImportSource::checked(&root, &model, expected).is_err());
+    assert!(assets::import_path(&root, &root.join("../other.png")).is_none());
 
     // A queued click must still fail if a new draft or conflict appeared after drawing.
     ws.docs.open(&profile).unwrap().text.push_str("# typing\n");
     let (actions, _, _, save) = click(&mut ws, None);
     assert!(actions.is_empty() && save.is_some());
-    assert_eq!(ws.prepare_texture_refresh(&target, expected, &mut toasts).unwrap_err(), t("asset.cache_save"));
+    assert_eq!(ws.prepare_asset_refresh(&target, expected, &mut toasts).unwrap_err(), t("asset.cache_save"));
     let doc = ws.docs.get_mut(&profile).unwrap();
     assert!(doc.text.contains("# typing") && !profile.exists());
     doc.text = "format_version = 1\n".into();
     doc.conflict = true;
-    assert!(ws.prepare_texture_refresh(&target, expected, &mut toasts).is_err());
+    assert!(ws.prepare_asset_refresh(&target, expected, &mut toasts).is_err());
     ws.docs.close(&profile);
     let saved = "format_version = 1\n[textures]\n\"-set one/A & B.PNG\" = { role = \"color\", codec = \"bc7\" }\n";
     std::fs::write(&profile, saved).unwrap();
-    assert!(ws.prepare_texture_refresh(&target, expected, &mut toasts).is_err());
-    let pinned = ImportProfile::load(&root).unwrap().get(source.key());
-    assert!(pinned.is_some() && ws.prepare_texture_refresh(&target, pinned, &mut toasts).is_ok());
+    assert!(ws.prepare_asset_refresh(&target, expected, &mut toasts).is_err());
+    let pinned = ImportPin::Texture(Some(ImportProfile::load(&root).unwrap().get(source.key()).unwrap()));
+    assert!(ws.prepare_asset_refresh(&target, pinned, &mut toasts).is_ok());
     ws.drafts.write_scene(&profile, SceneDraftKind::Text, "# another edit\nformat_version = 1\n", None, true).unwrap();
-    assert!(ws.prepare_texture_refresh(&target, pinned, &mut toasts).is_err());
+    assert!(ws.prepare_asset_refresh(&target, pinned, &mut toasts).is_err());
     assert!(ws.docs.get(&profile).unwrap().profile_blocker().is_some());
     assert_eq!(std::fs::read_to_string(&profile).unwrap(), saved);
+    assert!(!ws.game.is_busy() && !root.join(engine::texture_import::DIRECTORY).exists());
+    drop(ws);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn model_lod_uses_the_reviewed_pin_and_refreshes_only_the_selected_preview() {
+    use spark_project::import_profile::{self, ImportProfile, ModelRule};
+
+    let (root, mut ws, mut settings, mut toasts) = workspace("model-import");
+    let model = crate::preview::fixtures::rig_glb(&root);
+    let source = std::fs::read(&model).unwrap();
+    let config = root.join(import_profile::FILE);
+    let initial = "# keep\nformat_version = 1\n[textures]\n'icon.png' = { role = 'color' }\n[models]\n'other.glb' = { lod = false }\n";
+    std::fs::write(&config, initial).unwrap();
+    std::fs::write(root.join("other.glb"), &source).unwrap();
+    crate::preview::fixtures::png(&root, "icon.png", 4, 4);
+    ws.handle(Action::OpenFile(model.clone()), &mut settings, &mut toasts);
+    let ctx = egui::Context::default();
+    crate::theme::apply(&ctx, 1.5);
+    let frame = |ws: &mut Workspace, events, find| {
+        let dock = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260.0, 148.0));
+        let mut actions = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            let mut side = ui.new_child(egui::UiBuilder::new().max_rect(dock));
+            side.set_clip_rect(dock);
+            ws.assets.inspect(&mut side, &root, &model, &ws.docs, None, &mut actions);
+        });
+        out.textures_delta.clear();
+        let pos = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(text)
+                if text.galley.text() == t(find) && s.clip_rect.intersect(dock).contains_rect(text.visual_bounding_rect()) =>
+            {
+                Some(text.visual_bounding_rect().center())
+            }
+            _ => None,
+        });
+        (actions, pos)
+    };
+    let click = |ws: &mut Workspace, key| {
+        // Register the new button state before egui hit-tests the next press.
+        assert!(frame(ws, vec![], key).0.is_empty());
+        let pos = frame(ws, vec![], key).1.unwrap_or_else(|| panic!("missing or clipped {key}"));
+        let button =
+            |pressed| egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default() };
+        assert!(frame(ws, vec![egui::Event::PointerMoved(pos), button(true)], key).0.is_empty());
+        frame(ws, vec![button(false)], key).0
+    };
+    let choose = |ws: &mut Workspace, key| {
+        let mut actions = click(ws, key);
+        assert_eq!(actions.len(), 1);
+        actions.pop().unwrap()
+    };
+    let on = ModelRule { lod: true };
+    let off = ModelRule { lod: false };
+    assert!(frame(&mut ws, vec![], "asset.lod_default").1.is_some());
+    assert!(frame(&mut ws, vec![], "asset.copy_luau").1.is_some(), "model details must not push the copy buttons below the fold");
+    let pin = choose(&mut ws, "asset.lod_on");
+    ws.handle(pin, &mut settings, &mut toasts);
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), initial);
+    assert!(click(&mut ws, "asset.cache_refresh").is_empty());
+    assert!(frame(&mut ws, vec![], "asset.cache_save").1.is_some());
+    ws.handle(Action::SaveActive, &mut settings, &mut toasts);
+    assert_eq!(ImportProfile::load(&root).unwrap().model("rig.glb"), Some(on));
+
+    assert!(frame(&mut ws, vec![], "asset.lod_with").1.is_some());
+    let Action::RefreshAsset { path, expected } = choose(&mut ws, "asset.cache_refresh") else { panic!("expected a targeted import") };
+    assert_eq!(path, model);
+    assert_eq!(expected, ImportPin::Model(Some(on)));
+    let job = ws.prepare_asset_refresh(&path, expected, &mut toasts).unwrap();
+    assert_eq!(job.args(), ["import", ".", "--asset", "./rig.glb"]);
+    let pin = choose(&mut ws, "asset.lod_off");
+    ws.handle(pin, &mut settings, &mut toasts);
+    assert_eq!(ws.prepare_asset_refresh(&path, expected, &mut toasts).unwrap_err(), t("asset.cache_save"));
+    ws.handle(Action::SaveActive, &mut settings, &mut toasts);
+    assert_eq!(ImportProfile::load(&root).unwrap().model("rig.glb"), Some(off));
+    assert!(frame(&mut ws, vec![], "asset.lod_without").1.is_some());
+    assert!(ws.prepare_asset_refresh(&path, expected, &mut toasts).is_err(), "stale refresh");
+
+    let remove = choose(&mut ws, "asset.lod_auto");
+    ws.handle(remove, &mut settings, &mut toasts);
+    let buffer = ws.docs.get(&config).unwrap().text.clone();
+    let edited = ImportProfile::parse(&buffer).unwrap();
+    assert!(edited.model("rig.glb").is_none());
+    assert!(buffer.contains("# keep") && edited.get("icon.png").is_some() && edited.model("other.glb") == Some(off));
+    assert_eq!(ImportProfile::load(&root).unwrap().model("rig.glb"), Some(off));
+    let external = format!("# another editor\n{initial}");
+    std::fs::write(&config, &external).unwrap();
+    ws.handle(Action::SaveActive, &mut settings, &mut toasts);
+    let doc = ws.docs.get(&config).unwrap();
+    assert!(doc.conflict && doc.text == buffer);
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), external);
+    assert_eq!(std::fs::read(&model).unwrap(), source);
     assert!(!ws.game.is_busy() && !root.join(engine::texture_import::DIRECTORY).exists());
     drop(ws);
     let _ = std::fs::remove_dir_all(&root);

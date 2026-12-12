@@ -1,12 +1,12 @@
-//! Project-local, data-only texture import rules. Paths are keys in the asset scan, never instructions to open files.
+//! Project-local, data-only texture and model import rules. Paths are keys in the asset scan, never instructions to open files.
 //! The editor, importer and exporters share this parser and the engine's existing cache format.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use spark_core::ImageData;
 use spark_core::texture_import::Format;
+use spark_core::{ImageData, model_import};
 
 use crate::assets::Entry;
 
@@ -60,14 +60,21 @@ impl TextureRule {
     }
 }
 
+/// An explicit LOD override. Without a rule the importer keeps its automatic policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelRule {
+    pub lod: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportProfile {
     textures: BTreeMap<String, TextureRule>,
+    models: BTreeMap<String, ModelRule>,
     require_on_export: bool,
 }
 
 impl ImportProfile {
-    /// A missing file keeps old projects on suffix discovery. A malformed file never silently falls back.
+    /// A missing file keeps old projects on automatic import. A malformed file never silently falls back.
     pub fn load(root: &Path) -> Result<Self, String> {
         let path = root.join(FILE);
         match fs::symlink_metadata(&path) {
@@ -90,7 +97,7 @@ impl ImportProfile {
         if table.get("format_version").and_then(toml::Value::as_integer) != Some(FORMAT_VERSION) {
             return Err(format!("{FILE}: expected format_version = {FORMAT_VERSION}"));
         }
-        known(&table, FILE, &["format_version", "require_on_export", "textures"])?;
+        known(&table, FILE, &["format_version", "require_on_export", "textures", "models"])?;
         let require_on_export = match table.get("require_on_export") {
             Some(v) => v.as_bool().ok_or_else(|| format!("{FILE}: require_on_export must be true or false"))?,
             None => false,
@@ -103,10 +110,18 @@ impl ImportProfile {
                 textures.insert(path.clone(), rule);
             }
         }
-        Ok(Self { textures, require_on_export })
+        let mut models = BTreeMap::new();
+        if let Some(value) = table.get("models") {
+            let entries = value.as_table().ok_or_else(|| format!("{FILE}: expected a [models] table"))?;
+            for (path, entry) in entries {
+                let rule = parse_model_rule(path, entry).map_err(|e| format!("{FILE}: models[{path:?}]: {e}"))?;
+                models.insert(path.clone(), rule);
+            }
+        }
+        Ok(Self { textures, models, require_on_export })
     }
 
-    /// Enforce explicitly pinned codecs on export only when the author opted in.
+    /// Enforce explicitly pinned import settings on export only when the author opted in.
     pub fn require_on_export(&self) -> bool {
         self.require_on_export
     }
@@ -119,19 +134,33 @@ impl ImportProfile {
         self.textures.get(path).copied()
     }
 
+    pub fn models(&self) -> impl Iterator<Item = (&str, ModelRule)> {
+        self.models.iter().map(|(path, rule)| (path.as_str(), *rule))
+    }
+
+    pub fn model(&self, path: &str) -> Option<ModelRule> {
+        self.models.get(path).copied()
+    }
+
     /// Resolve a project-relative path as spelled by the asset scan, including case and '/' separators.
     pub fn resolve(&self, path: &str) -> TextureRule {
         self.get(path).unwrap_or_else(|| TextureRule { role: TextureRole::infer(Path::new(path)), codec: None })
     }
 
+    fn rule_paths(&self) -> BTreeSet<&str> {
+        self.textures.keys().chain(self.models.keys()).map(String::as_str).collect()
+    }
+
     /// Reject stale paths and case mismatches before the importer writes even its first cache file.
     pub fn validate_paths(&self, entries: &[Entry]) -> Result<(), String> {
-        if self.textures.is_empty() {
-            return Ok(());
-        }
-        let mut missing: BTreeSet<_> = self.textures.keys().map(String::as_str).collect();
-        for entry in entries.iter().filter(|e| e.kind == "texture") {
-            missing.remove(entry.path.as_str());
+        let mut missing = self.rule_paths();
+        for entry in entries {
+            if missing.is_empty() {
+                return Ok(());
+            }
+            if importable(&entry.path, entry.kind) {
+                missing.remove(entry.path.as_str());
+            }
         }
         check_missing(&missing)
     }
@@ -139,16 +168,13 @@ impl ImportProfile {
     /// Validate every profile key before any write, even for one selected asset.
     /// A selector is a lookup in the scan, never a path for the importer to open.
     pub fn import_entries(&self, root: &Path, selected: Option<&str>) -> Result<Vec<Entry>, String> {
-        let mut missing: BTreeSet<_> = self.textures.keys().map(String::as_str).collect();
+        let mut missing = self.rule_paths();
         let mut case_match = None;
         let entries = crate::assets::scan_matching(root, |name, kind| {
-            if kind == "texture" {
-                missing.remove(name);
-            }
-            let path = Path::new(name);
-            if !ImageData::is_source(path) && !spark_core::model_import::supported(path) {
+            if !importable(name, kind) {
                 return false;
             }
+            missing.remove(name);
             if let Some(key) = selected
                 && name != key
             {
@@ -174,9 +200,19 @@ impl ImportProfile {
     }
 }
 
+// The registry also tracks e.g. OBJ and FBX as models, but they have no model importer.
+fn importable(name: &str, kind: &str) -> bool {
+    match kind {
+        "texture" => ImageData::is_source(Path::new(name)),
+        "model" => model_import::supported(Path::new(name)),
+        _ => false,
+    }
+}
+
 fn check_missing(missing: &BTreeSet<&str>) -> Result<(), String> {
     if let Some(path) = missing.first() {
-        return Err(format!("{FILE}: no scanned texture {path:?}; check the spelling and case, or remove its rule"));
+        let kind = if model_import::supported(Path::new(path)) { "model" } else { "texture" };
+        return Err(format!("{FILE}: no scanned {kind} {path:?}; check the spelling and case, or remove its rule"));
     }
     Ok(())
 }
@@ -192,55 +228,138 @@ pub fn without_texture_rule(text: &str, path: &str) -> Result<String, String> {
     edit_texture_rule(text, path, None)
 }
 
-fn edit_texture_rule(text: &str, path: &str, rule: Option<TextureRule>) -> Result<String, String> {
-    use toml_edit::{DocumentMut, InlineTable, Item, TableLike, Value};
-    fn set(table: &mut dyn TableLike, key: &str, value: &str) {
-        if let Some(old) = table.get_mut(key).and_then(Item::as_value_mut) {
-            // Preserve spacing and trailing comments even inside a normal table.
-            if old.as_str() != Some(value) {
-                let mut new = Value::from(value);
-                *new.decor_mut() = old.decor().clone();
-                *old = new;
-            }
-        } else {
-            table.insert(key, toml_edit::value(value));
-        }
-    }
+pub fn with_model_rule(text: &str, path: &str, rule: ModelRule) -> Result<String, String> {
+    edit_model_rule(text, path, Some(rule))
+}
 
-    let profile = if text.trim().is_empty() { ImportProfile::default() } else { ImportProfile::parse(text)? };
-    if profile.get(path) == rule {
+/// Removing the override restores the importer's automatic LOD policy.
+pub fn without_model_rule(text: &str, path: &str) -> Result<String, String> {
+    edit_model_rule(text, path, None)
+}
+
+fn edit_model_rule(text: &str, path: &str, rule: Option<ModelRule>) -> Result<String, String> {
+    check_model_path(path).map_err(|e| format!("{FILE}: models[{path:?}]: {e}"))?;
+    edit_rule(text, path, "models", rule, |p| &mut p.models, |entry, rule| set(entry, "lod", rule.lod))
+}
+
+fn edit_texture_rule(text: &str, path: &str, rule: Option<TextureRule>) -> Result<String, String> {
+    edit_rule(
+        text,
+        path,
+        "textures",
+        rule,
+        |p| &mut p.textures,
+        |entry, rule| {
+            set(entry, "role", rule.role.label());
+            match rule.codec {
+                Some(codec) => set(entry, "codec", codec.label()),
+                None => {
+                    entry.remove("codec");
+                }
+            }
+        },
+    )
+}
+
+fn set(table: &mut dyn toml_edit::TableLike, key: &str, value: impl Into<toml_edit::Value>) {
+    use toml_edit::Item;
+    let mut new = value.into();
+    if let Some(old) = table.get_mut(key).and_then(Item::as_value_mut) {
+        // Preserve the original quoting of an unchanged texture field.
+        if old.as_str().is_some() && old.as_str() == new.as_str() {
+            return;
+        }
+        *new.decor_mut() = old.decor().clone();
+        *old = new;
+    } else {
+        table.insert(key, Item::Value(new));
+    }
+}
+
+fn edit_rule<R: Copy + PartialEq>(
+    text: &str,
+    path: &str,
+    section: &str,
+    rule: Option<R>,
+    rules: fn(&mut ImportProfile) -> &mut BTreeMap<String, R>,
+    update: fn(&mut dyn toml_edit::TableLike, R),
+) -> Result<String, String> {
+    use toml_edit::{DocumentMut, InlineTable, Item};
+
+    let mut profile = if text.trim().is_empty() { ImportProfile::default() } else { ImportProfile::parse(text)? };
+    let expected = rules(&mut profile);
+    if expected.get(path).copied() == rule {
         return Ok(text.to_owned());
     }
     let mut doc = text.parse::<DocumentMut>().map_err(|e| format!("{FILE}: {e}"))?;
     let root = doc.as_table_mut();
     root.entry("format_version").or_insert(toml_edit::value(FORMAT_VERSION));
-    let textures = root
-        .entry("textures")
+    let entries = root
+        .entry(section)
         .or_insert(toml_edit::table())
         .as_table_like_mut()
-        .ok_or_else(|| format!("{FILE}: expected a [textures] table"))?;
+        .ok_or_else(|| format!("{FILE}: expected a [{section}] table"))?;
+    let mut notes = String::new();
     if let Some(rule) = rule {
-        if !textures.contains_key(path) {
-            textures.insert(path, toml_edit::value(InlineTable::new()));
+        if !entries.contains_key(path) {
+            entries.insert(path, toml_edit::value(InlineTable::new()));
         }
         let entry =
-            textures.get_mut(path).and_then(Item::as_table_like_mut).ok_or_else(|| format!("{FILE}: expected a rule for {path:?}"))?;
-        set(entry, "role", rule.role.label());
-        match rule.codec {
-            Some(codec) => set(entry, "codec", codec.label()),
-            None => {
-                entry.remove("codec");
-            }
-        }
+            entries.get_mut(path).and_then(Item::as_table_like_mut).ok_or_else(|| format!("{FILE}: expected a rule for {path:?}"))?;
+        update(entry, rule);
+        expected.insert(path.to_owned(), rule);
     } else {
-        textures.remove(path);
+        keep_notes(entries, path, &mut notes);
+        entries.remove(path);
+        expected.remove(path);
     }
-    let edited = doc.to_string();
+    let mut edited = doc.to_string();
+    if !notes.is_empty() {
+        if !edited.ends_with('\n') {
+            edited.push('\n');
+        }
+        edited.push_str(&notes);
+    }
     let parsed = ImportProfile::parse(&edited)?;
-    if parsed.get(path) != rule {
+    // Verify the whole profile: a single override must never change another rule or the export policy.
+    if parsed != profile {
         return Err(format!("{FILE}: could not apply the rule to {path:?}"));
     }
     Ok(edited)
+}
+
+// Comments on the removed key or its fields have no new owner. Keep them as
+// standalone notes rather than dropping them or attaching them to another rule.
+fn keep_notes(table: &dyn toml_edit::TableLike, path: &str, notes: &mut String) {
+    fn append(raw: &toml_edit::RawString, notes: &mut String) {
+        for line in raw.as_str().unwrap_or_default().lines().map(str::trim_start).filter(|s| s.starts_with('#')) {
+            notes.push_str(line);
+            notes.push('\n');
+        }
+    }
+    fn comments(decor: &toml_edit::Decor, notes: &mut String) {
+        for raw in [decor.prefix(), decor.suffix()].into_iter().flatten() {
+            append(raw, notes);
+        }
+    }
+    if let Some(key) = table.key(path) {
+        comments(key.leaf_decor(), notes);
+        comments(key.dotted_decor(), notes);
+    }
+    let Some(item) = table.get(path) else { return };
+    if let Some(t) = item.as_table() {
+        comments(t.decor(), notes);
+    } else if let Some(v) = item.as_value() {
+        comments(v.decor(), notes);
+    }
+    if let Some(fields) = item.as_table_like() {
+        for (key, _) in fields.iter() {
+            keep_notes(fields, key, notes);
+        }
+    }
+    if let Some(inline) = item.as_inline_table() {
+        append(inline.trailing(), notes);
+    }
 }
 
 fn known(table: &toml::Table, section: &str, allowed: &[&str]) -> Result<(), String> {
@@ -250,12 +369,29 @@ fn known(table: &toml::Table, section: &str, allowed: &[&str]) -> Result<(), Str
     Ok(())
 }
 
+fn relative_path(path: &str) -> bool {
+    !path.contains(['\\', ':', '*', '?'])
+        && !path.chars().any(char::is_control)
+        && !path.split('/').any(|part| matches!(part, "" | "." | ".."))
+}
+
+fn check_model_path(path: &str) -> Result<(), String> {
+    if !relative_path(path) || !model_import::supported(Path::new(path)) {
+        return Err("use a quoted project-relative glTF or GLB path with '/' separators (no wildcards)".into());
+    }
+    Ok(())
+}
+
+fn parse_model_rule(path: &str, entry: &toml::Value) -> Result<ModelRule, String> {
+    check_model_path(path)?;
+    let table = entry.as_table().ok_or("expected a table with lod")?;
+    known(table, "rule", &["lod"])?;
+    let lod = table.get("lod").and_then(toml::Value::as_bool).ok_or("lod must be true or false")?;
+    Ok(ModelRule { lod })
+}
+
 fn parse_rule(path: &str, entry: &toml::Value) -> Result<TextureRule, String> {
-    if path.contains(['\\', ':', '*', '?'])
-        || path.chars().any(char::is_control)
-        || path.split('/').any(|part| matches!(part, "" | "." | ".."))
-        || !ImageData::is_source(Path::new(path))
-    {
+    if !relative_path(path) || !ImageData::is_source(Path::new(path)) {
         return Err("use a quoted project-relative image path with '/' separators (no wildcards)".into());
     }
     let table = entry.as_table().ok_or("expected a table with role and optional codec")?;
@@ -305,6 +441,43 @@ mod tests {
         assert!(with_texture_rule("format_version = 2", path, rule).is_err());
         assert!(with_texture_rule("", "../art.png", rule).is_err());
         assert!(with_texture_rule("", path, TextureRule { role: TextureRole::Color, ..rule }).is_err());
+    }
+
+    #[test]
+    fn model_lod_is_an_exact_optional_override_and_round_trips_alongside_textures() {
+        let text = "format_version = 1\nrequire_on_export = true\n[textures]\n'icon.png' = { role = 'color' } # keep\n\
+                    [models]\n'assets/rig.glb' = { lod = true } # hero\n[models.'assets/rig.v2.GLTF']\nlod = false # authored\n";
+        let path = "assets/rig.v2.GLTF";
+        let on = ModelRule { lod: true };
+        let off = ModelRule { lod: false };
+        let profile = ImportProfile::parse(text).unwrap();
+        assert_eq!(profile.model(path), Some(off));
+        assert_eq!(profile.model("assets/rig.v2.gltf"), None);
+        assert_eq!(profile.model("rig.glb"), None);
+        assert_eq!(with_model_rule(text, path, off).unwrap(), text);
+        let edited = with_model_rule(text, path, on).unwrap();
+        assert!(edited.contains("lod = true # authored"));
+        let added = with_model_rule(&edited, "rig.glb", off).unwrap();
+        let removed = without_model_rule(&added, path).unwrap();
+        assert!(removed.contains("# authored") && removed.contains("'icon.png' = { role = 'color' } # keep") && removed.contains("# hero"));
+        let profile = ImportProfile::parse(&removed).unwrap();
+        assert!(profile.require_on_export() && profile.get("icon.png").is_some());
+        assert_eq!(profile.model(path), None);
+        assert_eq!(profile.models().collect::<Vec<_>>(), [("assets/rig.glb", on), ("rig.glb", off)]);
+        let entry = |path: &str, kind| Entry { path: path.into(), kind, size: 0, sha256: String::new() };
+        let mut entries = [entry("icon.png", "texture"), entry("rig.glb", "model"), entry("assets/Rig.glb", "model")];
+        assert!(profile.validate_paths(&entries).unwrap_err().contains("no scanned model \"assets/rig.glb\""));
+        entries[2] = entry("assets/rig.glb", "texture");
+        assert!(profile.validate_paths(&entries).is_err());
+        entries[2].kind = "model";
+        profile.validate_paths(&entries).unwrap();
+        for bad in ["../rig.glb", "/rig.glb", "a//rig.glb", "a/./rig.glb", r"C:\rig.glb", "a/*.glb", "x.obj", "x.fbx", "a.png"] {
+            assert!(with_model_rule("", bad, on).is_err(), "{bad}");
+        }
+        for bad in ["{}", "{ lod = 'false' }", "{ lod = true, extra = 1 }", "true"] {
+            let doc = format!("format_version = 1\n[models]\n'rig.glb' = {bad}");
+            assert!(ImportProfile::parse(&doc).unwrap_err().contains("rig.glb"), "{bad}");
+        }
     }
 
     #[test]

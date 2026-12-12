@@ -281,7 +281,7 @@ fn build(args: &[String]) -> Result<Report, String> {
         .map_err(|e| format!("cannot write index.html: {e}"))?;
     std::fs::write(folder.join("bootstrap.js"), BOOTSTRAP_JS).map_err(|e| format!("cannot write bootstrap.js: {e}"))?;
 
-    crate::dist::verify_pinned_textures(&profile, &folder.join("game"), &files)?;
+    crate::dist::verify_pinned_assets(&profile, &folder.join("game"), &files)?;
     mark_output(&folder, WEB_OWNER)?;
     // Compilation may take several minutes. Do not rely on the preflight alone.
     check_web_target(&dir, &out_root, &name)?;

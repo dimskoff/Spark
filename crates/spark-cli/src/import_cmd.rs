@@ -1,7 +1,7 @@
 //! Offline asset preparation for use by both directory projects and packed builds.
 //!
-//! `spark import .` writes the mip chain of every supported texture in a game into `spark-import/` (and, with `--lod`,
-//! simplified glTF geometry). Textures are block-compressed when the flags ask for it, by role:
+//! `spark import .` writes texture mip chains and prepared glTF models into `spark-import/`. Model rules in
+//! `spark.import.toml` override `--lod` per file. Textures are block-compressed when the flags ask for it, by role:
 //!
 //! | flags | colour textures | normal maps |
 //! |---|---|---|
@@ -26,7 +26,7 @@ use engine::model_import::{self, Simplifier};
 use engine::texture_import::{self, BlockEncoder, Format};
 use serde_json::json;
 use spark_project::assets::Entry;
-use spark_project::import_profile::{self, ImportProfile, TextureRole as Role, TextureRule};
+use spark_project::import_profile::{self, ImportProfile, ModelRule, TextureRole as Role, TextureRule};
 
 use crate::util::{EXIT_FAILED, EXIT_OK, EXIT_USAGE, print_json, take_flag, take_value};
 
@@ -41,6 +41,9 @@ const USAGE: &str = "usage: spark import [path/to/game] [--asset PATH] [--bc3 | 
        [textures]\n\
        \"art/hull.png\" = { role = \"normal\", codec = \"bc5\" }\n\
        \"ui/map_n.png\" = { role = \"color\", codec = \"none\" }\n\
+       [models]\n\
+       \"art/bridge.glb\" = { lod = true }\n\
+     lod = true or false overrides --lod for this model only. Omit the rule to follow --lod.\n\
      Role replaces suffix detection. Omit codec to inherit the flags, or pin none, bc3/bc7 (color) or bc5 (normal).\n\
      --no-bc5 conflicts with pinned bc5. Set require_on_export = true to require pinned caches when building.";
 
@@ -200,6 +203,12 @@ fn write_cache(root: &Path, path: &Path, data: &[u8]) -> Result<(), String> {
     result.map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Only explicit paths get provenance; legacy JSON stays unchanged.
+enum Pin {
+    Texture(TextureRule, Format),
+    Model(ModelRule),
+}
+
 /// One asset of the import report: the line text mode prints and the object `--json` adds.
 struct Report {
     path: String,
@@ -210,8 +219,7 @@ struct Report {
     bytes: Option<u64>,
     /// The codec a texture is stored as; None for a model.
     outcome: Option<Outcome>,
-    /// Only explicit paths get provenance; legacy JSON stays unchanged.
-    profile: Option<(TextureRule, Format)>,
+    profile: Option<Pin>,
     /// The `import` object of `--json`: dimensions and mip levels, or nodes and clips.
     details: Option<serde_json::Value>,
     /// Why the asset failed; status is "error" then.
@@ -242,8 +250,11 @@ impl Report {
                 None => format!("{}: {}", self.path, self.status),
             },
         };
-        match self.profile {
-            Some((rule, requested)) => format!("{line} [{}: {} requested {}]", import_profile::FILE, rule.role.label(), requested.label()),
+        match &self.profile {
+            Some(Pin::Texture(rule, requested)) => {
+                format!("{line} [{}: {} requested {}]", import_profile::FILE, rule.role.label(), requested.label())
+            }
+            Some(Pin::Model(rule)) => format!("{line} [{}: lod = {}]", import_profile::FILE, rule.lod),
             None => line,
         }
     }
@@ -251,12 +262,19 @@ impl Report {
     /// The object one asset adds to `--json`: the codec and its fallback reason beside status and bytes.
     fn json(&self) -> serde_json::Value {
         let mut report = json!({"path": self.path, "kind": self.kind, "sha256": self.sha256, "status": self.status});
-        if let Some((rule, requested)) = self.profile {
-            report["role"] = rule.role.label().into();
-            report["role_source"] = import_profile::FILE.into();
-            report["requested_format"] = requested.label().into();
-            let source = if rule.codec.is_some() { import_profile::FILE } else { "flags" };
-            report["codec_source"] = source.into();
+        match &self.profile {
+            Some(Pin::Texture(rule, requested)) => {
+                report["role"] = rule.role.label().into();
+                report["role_source"] = import_profile::FILE.into();
+                report["requested_format"] = requested.label().into();
+                let source = if rule.codec.is_some() { import_profile::FILE } else { "flags" };
+                report["codec_source"] = source.into();
+            }
+            Some(Pin::Model(rule)) => {
+                report["requested_lod"] = rule.lod.into();
+                report["lod_source"] = import_profile::FILE.into();
+            }
+            None => {}
         }
         if let Some(bytes) = self.bytes {
             report["bytes"] = bytes.into();
@@ -294,22 +312,26 @@ impl Import<'_> {
         let source = self.root.join(&entry.path);
         let failed = |error| Report { error: Some(error), ..Report::new(entry, "error") };
         if model_import::supported(&source) {
-            return self.model(entry, &source).unwrap_or_else(failed);
+            let rule = self.profile.model(&entry.path);
+            let lod = rule.map_or(self.lod, |rule| rule.lod);
+            let mut report = self.model(entry, &source, lod).unwrap_or_else(failed);
+            report.profile = rule.map(Pin::Model);
+            return report;
         }
         let rule = self.profile.resolve(&entry.path);
         let requested = self.codecs.requested(rule);
         let mut report = self.texture(entry, &source, requested).unwrap_or_else(failed);
-        report.profile = self.profile.get(&entry.path).map(|rule| (rule, requested));
+        report.profile = self.profile.get(&entry.path).map(|rule| Pin::Texture(rule, requested));
         report
     }
 
-    /// A model: `--lod` decides whether the simplified levels are baked.
-    fn model(&self, entry: &Entry, source: &Path) -> Result<Report, String> {
+    /// Bake and check the same effective option, regardless of how it was selected.
+    fn model(&self, entry: &Entry, source: &Path, lod: bool) -> Result<Report, String> {
         let cache = model_import::cache_path(self.root, source).ok_or("invalid cache path")?;
         let contents = engine::vfs::read(source)?;
         if !self.force
             && let Ok(cached) = engine::vfs::read(&cache)
-            && model_import::is_current(source, &contents, &cached, self.lod)
+            && model_import::is_current(source, &contents, &cached, lod)
         {
             let details = self.json.then(|| model_details(source, &contents, &cached));
             return Ok(Report { bytes: Some(cached.len() as u64), details, ..Report::new(entry, "current") });
@@ -317,7 +339,7 @@ impl Import<'_> {
         if self.check {
             return Err("cache is missing, stale or imported with different options".to_owned());
         }
-        let artifact = model_import::compile(source, &contents, self.lod.then_some(simplify as Simplifier))?;
+        let artifact = model_import::compile(source, &contents, lod.then_some(simplify as Simplifier))?;
         write_cache(self.root, &cache, &artifact)?;
         let details = self.json.then(|| model_details(source, &contents, &artifact));
         Ok(Report { bytes: Some(artifact.len() as u64), details, ..Report::new(entry, "imported") })

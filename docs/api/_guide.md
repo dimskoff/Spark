@@ -2704,14 +2704,14 @@ static meshes.
 `--check` checks the same options and source/dependency hashes without writing. `--force` rebuilds the artifacts.
 Select one cache with `spark import . --asset "art/green stone.png" --bc7` or
 `spark import . --asset models/bridge.glb --lod --check --json`. Give a path relative to the game, matching
-the case from `spark assets`. The importer validates the entire texture profile before writing and only reads
+the case from `spark assets`. The importer validates the entire import profile before writing and only reads
 the selected asset and its dependencies. A missing, unsupported or wrongly cased selector fails; it never
 falls back to reimporting everything. Repeat the same codec and LOD options when checking a cache.
 The loader uses matching artifacts in both directory projects and packed builds. It falls back to original sources when a
 cache entry is missing or stale. A packed source never borrows a cache from the host directory.
 `spark build` emits stable archive order, timestamps and permissions.
 
-Projects may put `spark.import.toml` next to `game.toml` to override filename inference for individual 2D textures.
+Put `spark.import.toml` next to `game.toml` to override 2D texture roles, formats or glTF level-of-detail settings.
 Use the exact case and slash-separated paths from `spark assets .`:
 
 ```toml
@@ -2722,14 +2722,26 @@ require_on_export = true
 "art/hull.png" = { role = "normal", codec = "bc5" }
 "ui/banner_n.png" = { role = "color", codec = "none" }
 "art/rock.png" = { role = "normal" }
+
+[models]
+"models/bridge.glb" = { lod = true }
+"models/sign.gltf" = { lod = false }
 ```
 
 A role without a codec follows the import flags. Pin `none` for uncompressed pixels, `bc3` or `bc7` for color,
 or `bc5` for normals. A BC5 pin conflicts with `--no-bc5`. The importer checks spelling, roles and all paths before
-writing. `spark import . --json` reports `role`, `role_source`, `requested_format` and `codec_source` for overrides.
+writing. `spark import . --json` reports `role`, `role_source`, `requested_format` and `codec_source` for texture overrides.
+
+For a `.gltf` or `.glb`, `lod = true` requests simplified levels even without `--lod`; `false` keeps the base mesh
+even with `--lod`. Models with no rule still follow the flag. This only affects eligible static meshes, not
+skinned animation. `--json` reports `requested_lod` and `lod_source` on each pinned model. Check `import.lod_levels`
+for the actual result: a small mesh may need no extra levels. After changing a rule, refresh just that model
+with `spark import . --asset models/bridge.glb` and verify with the same command plus `--check`.
+
 Run `spark import .` after saving the profile. `require_on_export` defaults to false. When true, a build checks the
-source and current cache of every **pinned codec** in the staged player, even with `--skip-check`. This includes the
-uncompressed fallback for images not divisible by four. Missing, stale or excluded pinned files stop publication;
+source and current cache of every **pinned codec and model** in the staged player, even with `--skip-check`.
+This includes the uncompressed fallback for images not divisible by four. External glTF buffers and images
+must match what was packed, not just the author's local files. Missing, stale or excluded pins stop export;
 the profile itself stays in the project. This controls import settings, not the material slots that use the texture.
 Embedded model images and cubemap strips do not use the 2D import cache.
 

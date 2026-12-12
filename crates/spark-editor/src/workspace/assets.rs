@@ -14,10 +14,10 @@ use engine::{AnimParams, Color, ObjectId, Quat, Renderer, Vec3, World};
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
 use kira::sound::{PlaybackState, Region};
 use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Tween};
-use spark_project::import_profile::{self, ImportProfile, TextureRole};
+use spark_project::import_profile::{self, ImportProfile, ModelRule, TextureRole};
 
-use super::Action;
 use super::documents::{Document, Documents};
+use super::{Action, ImportPin};
 use crate::i18n::{t, tf};
 use crate::preview::{Blocked, asset};
 use crate::theme::{self, icon};
@@ -137,9 +137,10 @@ impl AssetPreviews {
         actions: &mut Vec<Action>,
     ) {
         let Some(preview) = self.previews.get(path) else { return };
+        let dock_height = ui.available_height();
         egui::ScrollArea::vertical().id_salt(("asset-info", path)).show(ui, |ui| {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            ui.add(egui::Label::new(RichText::new(format!("{}  {name}", icon_for(path))).strong()).wrap());
+            let title = ui.add(egui::Label::new(RichText::new(format!("{}  {name}", icon_for(path))).strong()).wrap());
             let summary = match preview {
                 Preview::Image(p) if p.job.is_none() && p.error.is_none() => resolved_line(&p.info),
                 Preview::Sound(p) if p.job.is_none() && p.error.is_none() => resolved_line(&p.info),
@@ -155,39 +156,60 @@ impl AssetPreviews {
                 ui.weak(error.as_deref().unwrap_or_else(|| t("asset.loading")));
                 return;
             };
-            ui.add(egui::Label::new(summary).wrap());
             let Ok(relative) = path.strip_prefix(root) else { return };
             let Some(key) = relative.to_str().map(|s| s.replace(std::path::MAIN_SEPARATOR, "/")) else { return };
-            if matches!(preview, Preview::Image(_)) && texture_path(root, path).is_some() {
+            // Keep the controls above potentially long model stats on a short dock.
+            let model = matches!(preview, Preview::Model(_));
+            if !model {
+                ui.add(egui::Label::new(summary.as_str()).wrap());
+            }
+            if import_path(root, path).is_some() {
                 let file = root.join(import_profile::FILE);
                 let doc = docs.get(&file);
                 let profile = ProfileView::get(&mut self.imports, &file, doc);
+                if model {
+                    model_bar(ui, path, &file, &key, doc, profile, actions);
+                }
                 let reason = write_blocker.or_else(|| {
                     if profile.is_err() {
                         Some(t("asset.profile_review"))
                     } else if doc.is_some_and(Document::is_dirty) {
                         Some(t("asset.cache_save"))
+                    } else if model && source_pending(docs, path) {
+                        Some(t("asset.model_pending"))
                     } else {
                         None
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    if ui
+                    let hint = if model { t("asset.lod_refresh") } else { t("asset.cache_hint") };
+                    let button = ui
                         .add_enabled(reason.is_none(), egui::Button::new(t("asset.cache_refresh")))
-                        .on_hover_text(t("asset.cache_hint"))
-                        .on_disabled_hover_text(profile.err().or(reason).unwrap_or_default())
-                        .clicked()
-                        && reason.is_none()
-                        && let Ok(profile) = profile
-                    {
-                        actions.push(Action::RefreshTexture { image: path.to_owned(), expected: profile.get(&key) });
-                    }
+                        .on_hover_text(hint)
+                        .on_disabled_hover_text(profile.err().or(reason).unwrap_or_default());
                     if let Some(reason) = reason {
                         ui.label(RichText::new(reason).small().color(theme::WARN));
-                    } else if let Ok(profile) = profile
-                        && profile.resolve(&key).codec.is_none()
-                    {
-                        ui.small(t("asset.cache_auto")).on_hover_text(t("asset.cache_hint"));
+                    } else if let Ok(profile) = profile {
+                        let (expected, mode) = if model {
+                            // The targeted job passes no --lod. Show the effective
+                            // request next to the button, including explicit Off.
+                            let pin = profile.model(&key);
+                            let label = match pin {
+                                None => t("asset.lod_default"),
+                                Some(ModelRule { lod: true }) => t("asset.lod_with"),
+                                Some(ModelRule { lod: false }) => t("asset.lod_without"),
+                            };
+                            (ImportPin::Model(pin), Some(label))
+                        } else {
+                            let auto = profile.resolve(&key).codec.is_none().then(|| t("asset.cache_auto"));
+                            (ImportPin::Texture(profile.get(&key)), auto)
+                        };
+                        if let Some(mode) = mode {
+                            ui.small(mode).on_hover_text(hint);
+                        }
+                        if button.clicked() {
+                            actions.push(Action::RefreshAsset { path: path.to_owned(), expected });
+                        }
                     }
                 });
             }
@@ -207,6 +229,16 @@ impl AssetPreviews {
                 ui.add(egui::Label::new(RichText::new(code).monospace().small()).wrap());
             } else {
                 ui.weak(t("asset.preview_only"));
+            }
+            if model {
+                // The preview already displays the geometry statistics. Never push copy actions below
+                // the fold to repeat them in a short Inspector; the full text is also on the file title.
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let stats = ui.painter().layout(summary.clone(), font, theme::TEXT, ui.available_width());
+                if ui.min_size().y + ui.spacing().item_spacing.y + stats.size().y <= dock_height {
+                    ui.add(egui::Label::new(stats));
+                }
+                title.on_hover_text(summary);
             }
         });
     }
@@ -230,7 +262,9 @@ impl AssetPreviews {
                 }
             });
         }
-        if let Some(relative) = texture_path(root, path) {
+        if engine::ImageData::is_source(path)
+            && let Some(relative) = import_path(root, path)
+        {
             let file = root.join(import_profile::FILE);
             let doc = docs.get(&file);
             let profile = ProfileView::get(&mut self.imports, &file, doc);
@@ -300,9 +334,9 @@ fn luau_use(relative: &Path, key: &str) -> Option<String> {
 }
 
 /// Match the importer and scanner, not every extension the editor knows how to preview.
-pub(super) fn texture_path(root: &Path, image: &Path) -> Option<String> {
-    let relative = image.strip_prefix(root).ok()?;
-    if !engine::ImageData::is_source(relative) {
+pub(super) fn import_path(root: &Path, asset: &Path) -> Option<String> {
+    let relative = asset.strip_prefix(root).ok()?;
+    if !engine::ImageData::is_source(relative) && !engine::model_import::supported(relative) {
         return None;
     }
     let key = relative.to_str()?.replace(std::path::MAIN_SEPARATOR, "/");
@@ -315,18 +349,34 @@ pub(super) fn texture_path(root: &Path, image: &Path) -> Option<String> {
     Some(key)
 }
 
-/// Only a real project texture can reach the import job. Recheck on dispatch:
-/// the image or an ancestor might have been moved since the preview was drawn.
-#[derive(Debug)]
-pub(super) struct TextureSource(String);
+pub(super) fn source_pending(docs: &Documents, asset: &Path) -> bool {
+    docs.iter().any(|doc| {
+        (doc.path == asset || cfg!(windows) && doc.path.as_os_str().eq_ignore_ascii_case(asset.as_os_str())) && doc.import_source_pending()
+    })
+}
 
-impl TextureSource {
-    pub(super) fn checked(root: &Path, image: &Path) -> Result<Self, String> {
+impl ImportPin {
+    pub(super) fn matches(self, profile: &ImportProfile, key: &str) -> bool {
+        match self {
+            Self::Texture(expected) => profile.get(key) == expected,
+            Self::Model(expected) => profile.model(key) == expected,
+        }
+    }
+}
+
+/// Only a real project asset of the expected kind can reach the import job.
+/// Recheck on dispatch: the file or an ancestor might have moved since the preview was drawn.
+#[derive(Debug)]
+pub(super) struct ImportSource(String);
+
+impl ImportSource {
+    pub(super) fn checked(root: &Path, asset: &Path, expected: ImportPin) -> Result<Self, String> {
         let missing = t("asset.profile_missing");
-        let key = texture_path(root, image).ok_or(missing)?;
-        if !image.is_file()
-            || image.ancestors().take_while(|p| *p != root).any(|p| p.symlink_metadata().map_or(true, |m| m.is_symlink()))
-            || !image.canonicalize().is_ok_and(|path| root.canonicalize().is_ok_and(|root| path.starts_with(root)))
+        let key = import_path(root, asset).ok_or(missing)?;
+        if matches!(expected, ImportPin::Model(_)) != engine::model_import::supported(asset)
+            || !asset.is_file()
+            || asset.ancestors().take_while(|p| *p != root).any(|p| p.symlink_metadata().map_or(true, |m| m.is_symlink()))
+            || !asset.canonicalize().is_ok_and(|path| root.canonicalize().is_ok_and(|root| path.starts_with(root)))
         {
             return Err(missing.into());
         }
@@ -343,7 +393,7 @@ impl TextureSource {
     }
 }
 
-/// One parsed profile shared by all image tabs. Compare the open text directly:
+/// One parsed profile shared by all asset tabs. Compare the open text directly:
 /// typing, Undo and draft recovery do not necessarily touch the file timestamp.
 struct ProfileView {
     path: PathBuf,
@@ -464,17 +514,54 @@ fn import_bar(
                 }
             }
         }
-        let dirty = doc.is_some_and(Document::is_dirty);
-        let title = if dirty { t("asset.profile_dirty") } else { t("asset.profile") };
-        if ui
-            .add_enabled(doc.is_some() || file.is_file(), egui::Button::new(title))
-            .on_hover_text(t("asset.profile_hint"))
-            .on_disabled_hover_text(t("asset.pin_hint"))
-            .clicked()
-        {
-            actions.push(Action::OpenText(file.to_path_buf()));
-        }
+        profile_button(ui, file, doc, t("asset.pin_hint"), actions);
     });
+}
+
+fn model_bar(
+    ui: &mut egui::Ui,
+    model: &Path,
+    file: &Path,
+    key: &str,
+    doc: Option<&Document>,
+    profile: Result<&ImportProfile, &str>,
+    actions: &mut Vec<Action>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.label("LOD").on_hover_text(t("asset.lod_hint"));
+        match profile {
+            Ok(profile) => {
+                let expected = profile.model(key);
+                for (rule, label) in [
+                    (None, t("asset.lod_auto")),
+                    (Some(ModelRule { lod: true }), t("asset.lod_on")),
+                    (Some(ModelRule { lod: false }), t("asset.lod_off")),
+                ] {
+                    if ui.selectable_label(expected == rule, label).on_hover_text(t("asset.lod_hint")).clicked() && rule != expected {
+                        actions.push(Action::ModelImport { model: model.to_owned(), expected, rule });
+                    }
+                }
+            }
+            Err(error) => {
+                ui.label(RichText::new(t("asset.profile_review")).color(theme::WARN)).on_hover_text(error);
+            }
+        }
+        profile_button(ui, file, doc, t("asset.lod_hint"), actions);
+    });
+}
+
+fn profile_button(ui: &mut egui::Ui, file: &Path, doc: Option<&Document>, hint: &str, actions: &mut Vec<Action>) {
+    let dirty = doc.is_some_and(Document::is_dirty);
+    let title = if dirty { t("asset.profile_dirty") } else { t("asset.profile") };
+    if ui
+        .add_enabled(doc.is_some() || file.is_file(), egui::Button::new(title))
+        .on_hover_text(t("asset.profile_hint"))
+        .on_disabled_hover_text(hint)
+        .clicked()
+    {
+        actions.push(Action::OpenText(file.to_path_buf()));
+    }
 }
 
 // ---------------------------------------------------------------------- shared bits
@@ -580,10 +667,14 @@ fn hint(painter: &egui::Painter, rect: Rect, text: &str) {
     painter.galley(pos, galley, Color32::WHITE);
 }
 
-fn info_right(ui: &mut egui::Ui, text: String) {
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.add(egui::Label::new(RichText::new(text).color(theme::TEXT_DIM)).truncate());
-    });
+fn toolbar_info(ui: &mut egui::Ui, line: String) {
+    // Measure the row *after* translated controls and any optional text/animation buttons.
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let width = ui.fonts_mut(|fonts| fonts.layout_no_wrap(line.clone(), font, theme::TEXT_DIM).size().x);
+    if ui.available_size_before_wrap().x < width {
+        ui.end_row();
+    }
+    ui.add(egui::Label::new(RichText::new(&line).small().color(theme::TEXT_DIM)).truncate()).on_hover_text(line);
 }
 
 // ---------------------------------------------------------------------- image
@@ -703,14 +794,7 @@ impl ImagePreview {
             if ui.button(t("explorer.open_external")).clicked() {
                 actions.push(Action::OpenExternal(self.path.clone()));
             }
-            // The translated external-open action can consume the whole row. Measure
-            // what actually remains, not the original width of an English toolbar.
-            let font = egui::TextStyle::Small.resolve(ui.style());
-            let width = ui.fonts_mut(|fonts| fonts.layout_no_wrap(line.clone(), font, theme::TEXT_DIM).size().x);
-            if ui.available_size_before_wrap().x < width {
-                ui.end_row();
-            }
-            ui.add(egui::Label::new(RichText::new(&line).small().color(theme::TEXT_DIM)).truncate()).on_hover_text(line);
+            toolbar_info(ui, line);
         });
 
         if let Some(e) = &self.error {
@@ -957,7 +1041,7 @@ impl SoundPreview {
         let ready = self.sound.is_some();
         let duration = self.duration();
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let paused = self.handle.as_ref().is_some_and(|h| matches!(h.state(), PlaybackState::Paused | PlaybackState::Pausing));
             let playing = self.playing() && !paused;
             let (label, tip) = if playing { (icon::PAUSE, t("game.pause")) } else { (icon::RUN, t("asset.play")) };
@@ -1003,7 +1087,7 @@ impl SoundPreview {
                 Some(format!("{} Hz · {ch} · {}", s.data.sample_rate, fmt_bytes(self.size_on_disk)))
             });
             if let Some(line) = line {
-                info_right(ui, line);
+                toolbar_info(ui, line);
             }
         });
         if let Some(e) = audio_error.as_ref() {
@@ -1297,7 +1381,7 @@ impl ModelPreview {
         let dt = (now - self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let names: Vec<String> = self.clips.iter().map(|(n, d)| format!("{n} ({d:.1} s)")).collect();
             let selected = self.clip.and_then(|c| names.get(c).cloned()).unwrap_or_else(|| t("asset.rest_pose").to_string());
             let mut pick = self.clip;
@@ -1344,7 +1428,7 @@ impl ModelPreview {
             if ui.button(t("explorer.open_external")).clicked() {
                 actions.push(Action::OpenExternal(self.path.clone()));
             }
-            info_right(ui, fmt_bytes(self.size_on_disk));
+            toolbar_info(ui, fmt_bytes(self.size_on_disk));
         });
 
         if let (Some(clip), Some(world), Some(root)) = (self.clip, &mut self.world, self.root)

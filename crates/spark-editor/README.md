@@ -5,7 +5,7 @@ A game can be all code, or keep its levels in `.scene` / `.prefab` files that yo
 
 ![Scene editor](../../docs/assets/scene-editor.png)
 
-## Choose texture roles in the project browser
+## Choose texture roles and model detail in the project browser
 
 Open an image, sound or glTF model in the main dock. **Location** selects its file or folders in the project.
 **Inspector** shows decoded metadata and lets you copy the game-relative path or a Luau expression
@@ -23,6 +23,13 @@ edit before applying more changes. In **Inspector**, click **Refresh cache** to 
 This runs `spark import . --asset ./path/to/image.png` in the game folder without saving any tabs.
 **Auto** here means the CLI default (uncompressed), not flags from an earlier import. Pin a codec to keep it.
 **Console** reports the result, including any fallback. Another import or build must wait until this one finishes.
+
+For a `.gltf` or `.glb` preview, use **Inspector → LOD**. **On** requests simplified meshes for
+distant views, **Off** disables them even for an import with `--lod`, and **Auto** removes only this
+model's rule. Ctrl+S saves the shared profile, not the model or any other open document. Resolve any
+unsaved glTF source edits before importing. Check the LOD setting next to **Refresh cache**.
+Clicking it runs `spark import . --asset ./path/to/model.glb` for just this model. Auto here means
+**without LOD**, even if a previous command used `--lod`. The source model is never rewritten.
 
 Use `spark import .` to import the whole project, or `spark import . --check` to verify without writing.
 Set `require_on_export = true` at the top of the profile if missing or

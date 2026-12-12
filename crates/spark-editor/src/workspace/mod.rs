@@ -56,6 +56,13 @@ use profiler::ProfilerPanel;
 use viewport::Viewport;
 use watcher::Watcher;
 
+/// Even Auto is typed: a delayed texture action must never target a model, or vice versa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportPin {
+    Texture(Option<spark_project::import_profile::TextureRule>),
+    Model(Option<spark_project::import_profile::ModelRule>),
+}
+
 /// Every command of the workspace.
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -70,10 +77,16 @@ pub enum Action {
         expected: Option<spark_project::import_profile::TextureRule>,
         rule: Option<spark_project::import_profile::TextureRule>,
     },
-    /// Rebuild only this image's cache. Never save the open profile implicitly.
-    RefreshTexture {
-        image: PathBuf,
-        expected: Option<spark_project::import_profile::TextureRule>,
+    /// On and Off are explicit; Auto removes only this model's entry.
+    ModelImport {
+        model: PathBuf,
+        expected: Option<spark_project::import_profile::ModelRule>,
+        rule: Option<spark_project::import_profile::ModelRule>,
+    },
+    /// Refresh only the visible preview's cache. Never save a tab implicitly.
+    RefreshAsset {
+        path: PathBuf,
+        expected: ImportPin,
     },
     /// Open and go to a line; relative paths are relative to the project.
     OpenAt(PathBuf, u32),

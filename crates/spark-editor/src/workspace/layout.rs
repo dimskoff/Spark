@@ -161,8 +161,8 @@ impl Workspace {
                     toasts.error(t("game.build_failed_toast"));
                     self.show_tab(Tab::Console);
                 }
-                SessionEvent::TextureDone { ok: true, message } => toasts.success(message),
-                SessionEvent::TextureDone { ok: false, message } => {
+                SessionEvent::ImportDone { ok: true, message } => toasts.success(message),
+                SessionEvent::ImportDone { ok: false, message } => {
                     toasts.error(message);
                     self.show_tab(Tab::Console);
                 }

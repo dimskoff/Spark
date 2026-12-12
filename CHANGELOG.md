@@ -8,8 +8,11 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### CLI
 
+- Renaming an asset now preserves scripts and import rules when the new path contains an apostrophe.
 - `spark import . --asset path/to/file` refreshes or checks a single texture or glTF model. The selector uses
-  the project's spelling and validates every texture rule without reading unrelated asset contents.
+  the project's spelling and validates every import rule without reading unrelated asset contents.
+- Pin `lod = true` or `false` in `[models]` for one glTF/GLB in `spark.import.toml`. Import and Inspector use the same
+  setting. Enforcing the profile on export checks the actual staged model, its cache and external dependencies.
 - Linux builds now use a matching `ab_glyph` and `owned_ttf_parser` pair for Wayland window decorations.
 
 - Use `spark.import.toml` to set a color or normal role and optionally pin a codec for a texture. With

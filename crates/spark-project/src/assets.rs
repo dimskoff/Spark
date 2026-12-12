@@ -871,6 +871,9 @@ fn check_destination(from: &str, to: &str, old_full: &Path, new_full: &Path) -> 
 fn plan_rename(dir: &Path, from: &str, to: &str) -> Result<RenamePlan, String> {
     let from = spark_core::vfs::game_relative(from)?;
     let to = spark_core::vfs::game_relative(to)?;
+    if to.chars().any(char::is_control) {
+        return Err("the new asset path cannot contain control characters".into());
+    }
     let (old_full, new_full) = (dir.join(&from), dir.join(&to));
     let root = dir.canonicalize().map_err(|error| error.to_string())?;
     let ancestor = new_full.ancestors().skip(1).find(|path| path.exists()).ok_or("rename target has no existing parent")?;
@@ -989,17 +992,23 @@ fn plan_rename(dir: &Path, from: &str, to: &str) -> Result<RenamePlan, String> {
         let text = std::str::from_utf8(bytes).map_err(|e| format!("cannot read '{}': {e}", r.from))?;
         let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
         let line = lines.get_mut(r.line as usize - 1).ok_or_else(|| format!("{}:{}: the file changed while renaming", r.from, r.line))?;
-        let quoted =
-            ['"', '\''].iter().map(|q| (format!("{q}{}{q}", r.text), format!("{q}{new}{q}"))).find(|(old, _)| line.contains(old.as_str()));
-        let Some((old, new_quoted)) = quoted else {
+        // A valid filename can contain the quote used by the original script or TOML key.
+        // TOML literal strings have no escape syntax: switch to a basic string when necessary.
+        let quoted = |value: &str, q: char| format!("{q}{}{q}", value.replace(q, &format!("\\{q}")));
+        let Some((q, old)) = ['"', '\''].into_iter().map(|q| (q, quoted(&r.text, q))).find(|(_, old)| line.contains(old.as_str())) else {
             return Err(format!(
                 "{}:{}: cannot rewrite '{}' (written with an escape?); fix it by hand and run again",
                 r.from, r.line, r.text
             ));
         };
-        *line = line.replacen(&old, &new_quoted, 1);
+        let delimiter = if new.contains(q) { '"' } else { q };
+        *line = line.replacen(&old, &quoted(&new, delimiter), 1);
         files.insert(r.from.clone(), lines.join("\n").into_bytes());
         edits.push((r.from.clone(), r.line, r.text.clone(), new));
+    }
+    if let Some(profile) = files.get(crate::import_profile::FILE) {
+        // A stale pin at the destination must not turn a successful rename into an unreadable project.
+        crate::import_profile::ImportProfile::parse(std::str::from_utf8(profile).map_err(|e| e.to_string())?)?;
     }
     originals.retain(|file, _| files.contains_key(file));
     Ok(RenamePlan { create_cache: false, assets, from, to, moved_revision, originals, replacements: files, edits })
@@ -1279,6 +1288,27 @@ mod tests {
         assert!(rename(&dir, current, "../outside.png", false).unwrap_err().contains("inside the game folder"));
         assert!(dir.join(current).is_file());
         assert_eq!(Registry::load(&dir).unwrap().id_of(current), Some("a0001"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_keeps_quoted_paths_valid_and_refuses_a_conflicting_import_pin() {
+        let dir = game(&[
+            ("assets/view.png", b"view"),
+            ("main.luau", b"local image = Texture.load('assets/view.png')\n"),
+            (crate::import_profile::FILE, b"format_version = 1\n[textures]\n'assets/view.png' = {role='color'} # keep\n"),
+        ]);
+        let new = "assets/Pilot's View.png";
+        rename(&dir, "assets/view.png", new, false).unwrap();
+        let script = std::fs::read_to_string(dir.join("main.luau")).unwrap();
+        assert_eq!(script, "local image = Texture.load(\"assets/Pilot's View.png\")\n");
+        let file = dir.join(crate::import_profile::FILE);
+        let profile = std::fs::read_to_string(&file).unwrap();
+        assert!(profile.contains("# keep") && crate::import_profile::ImportProfile::parse(&profile).unwrap().get(new).is_some());
+        std::fs::write(&file, format!("{profile}'assets/other.png' = {{role='normal'}}\n")).unwrap();
+        assert!(rename(&dir, new, "assets/other.png", false).is_err());
+        assert!(dir.join(new).is_file() && !dir.join("assets/other.png").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("main.luau")).unwrap(), script);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

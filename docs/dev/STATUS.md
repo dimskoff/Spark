@@ -93,9 +93,9 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   report what the color pass drew (`instances`) and what occlusion removed (`occluded`). `spark import` bakes block-compressed
   mip chains: BC5 for normals (x and y, with z rebuilt in the shader) and BC3 or BC7 for colour. Each uses 16 bytes
   per 4×4 block. A device without BC support loads the uncompressed chain. The editor and importer share
-  [versioned texture rules](../api/assets.md). `spark import . --asset PATH` selects one cache while validating
+  [versioned texture and glTF LOD rules](../api/assets.md). `spark import . --asset PATH` selects one cache while validating
   every rule. A packed model or texture does not inherit a neighbouring project's cache on disk.
-  Opting into export enforcement checks pinned codecs in the staged game;
+  Opting into export enforcement checks pinned codecs, prepared models and their dependencies in the staged game;
   this is a data-only extension, not a native plugin ABI.
 - **Agent workflow.** Templates ship version-matched docs, now split into 38 routed pages under `docs/api/`
   with `llms.txt` pointing at the right one. The CLI and MCP expose API lookup, checks, scenarios, inspection,
@@ -161,6 +161,12 @@ comparisons passed. A four-player race completed five legs in a network simulati
 and independently on localhost UDP. Two returning players kept their scores; all four finished at 5/5/4/4.
 Two separate processes writing the same slot also reproduced a conflict without losing the winning save.
 These checks do not substitute for a sustained multi-host run or the independent agent benchmark.
+
+In a later 3D authoring pass, setting `lod = true` baked two levels for a 6,400-triangle static model. A second
+model explicitly set to false kept zero extra levels even under `--lod`. An obsolete setting and an excluded
+external buffer each stopped `build --skip-check` without changing the prior player. A 1280×720 capture
+at frame 30 matched the loose project pixel-for-pixel. These were local development binaries without an
+embedded revision, not the release archive.
 
 Headless Debian 13 x86-64, Rust 1.99.1, 2026-12-12:
 

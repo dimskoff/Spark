@@ -427,8 +427,7 @@ impl Explorer {
         };
         painter.text(glyph_center, Align2::CENTER_CENTER, glyph, FontId::proportional(glyph_size), color);
         let text_color = if dimmed { theme::TEXT_DIM } else { theme::TEXT };
-        let short = if name.chars().count() > 13 { format!("{}...", name.chars().take(11).collect::<String>()) } else { name.to_string() };
-        painter.with_clip_rect(label_rect).text(label_rect.center(), Align2::CENTER_CENTER, short, FontId::proportional(11.0), text_color);
+        file_caption(&painter, label_rect, name, text_color);
 
         if resp.clicked() {
             self.selected = Some(path.to_path_buf());
@@ -515,6 +514,31 @@ impl Explorer {
             }
         });
     }
+}
+
+/// Fit the actual font at this UI scale. Keep both ends: spark.import.toml and
+/// spark.import_cache must remain distinguishable in a compact project grid.
+fn file_caption(painter: &egui::Painter, rect: egui::Rect, name: &str, color: Color32) {
+    let layout = |label| painter.layout_no_wrap(label, FontId::proportional(11.0), color);
+    let mut galley = layout(name.to_owned());
+    if galley.size().x > rect.width() {
+        let boundaries: Vec<_> = name.char_indices().map(|(i, _)| i).chain(std::iter::once(name.len())).collect();
+        let count = boundaries.len() - 1;
+        galley = layout("…".to_owned());
+        let (mut lo, mut hi) = (0, count);
+        while lo + 1 < hi {
+            let keep = (lo + hi) / 2;
+            let left = boundaries[keep.div_ceil(2)];
+            let right = boundaries[count - keep / 2];
+            let candidate = layout(format!("{}…{}", &name[..left], &name[right..]));
+            if candidate.size().x <= rect.width() {
+                (lo, galley) = (keep, candidate);
+            } else {
+                hi = keep;
+            }
+        }
+    }
+    painter.with_clip_rect(rect).galley(rect.center() - galley.size() * 0.5, galley, color);
 }
 
 fn dir_menu(ui: &mut egui::Ui, root: &Path, dir: &Path, actions: &mut Vec<Action>) {

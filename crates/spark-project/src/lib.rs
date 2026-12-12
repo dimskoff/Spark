@@ -2,7 +2,7 @@
 //!
 //! - [`manifest`] - `game.toml` (title, window, build settings, target engine version)
 //! - [`detect`] - "is this folder really a Spark game?" + finding the project root
-//! - [`import_profile`] - versioned per-texture role and codec rules in `spark.import.toml`
+//! - [`import_profile`] - per-texture role and codec and per-model LOD rules in `spark.import.toml`
 //! - [`packages`] - shared Luau code and assets of a game (`[dependencies]`, `packages/`, `spark.lock`)
 //! - [`registry`] - the package index behind `spark search`, `spark add NAME` and `spark update`
 //! - [`template`] - the `spark new` games (3d / 2d / empty) and the engine docs shipped into every game

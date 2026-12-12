@@ -714,7 +714,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
         ));
         exe_name.clone()
     };
-    verify_pinned_textures(&profile, &stage.dir.join(&first), &files)?;
+    verify_pinned_assets(&profile, &stage.dir.join(&first), &files)?;
     if app {
         make_app_bundle(&stage.dir, &name, Path::new(&first), &title, loose, icon.as_ref())?;
     }
@@ -887,35 +887,53 @@ pub(crate) fn prepare_game_files(files: &mut Vec<PathBuf>) -> Result<(), String>
 /// Verify the files that will actually ship, not the originals on disk. A stale
 /// cache or excluded source must not replace the previous player, even with
 /// --skip-check. Only authors opting into export enforcement pay for this pass.
-pub(crate) fn verify_pinned_textures(
+pub(crate) fn verify_pinned_assets(
     profile: &spark_project::import_profile::ImportProfile,
     output: &Path,
     files: &[PathBuf],
 ) -> Result<(), String> {
+    use engine::model_import;
     use engine::texture_import::{cache_path, decode};
     use spark_project::import_profile::FILE;
 
-    if !profile.require_on_export() || !profile.textures().any(|(_, rule)| rule.codec.is_some()) {
+    if !profile.require_on_export() || (profile.models().next().is_none() && !profile.textures().any(|(_, rule)| rule.codec.is_some())) {
         return Ok(());
     }
     let shipped: std::collections::BTreeSet<_> = files.iter().map(|path| path.to_string_lossy().replace('\\', "/")).collect();
     let pack = if output.is_dir() { None } else { Some(engine::vfs::Pack::open(output)?.ok_or("cannot open the staged player pack")?) };
     let read = |name: &str| -> Result<Vec<u8>, String> {
         if !shipped.contains(name) {
-            return Err(format!("{FILE}: '{name}' would not ship. Run 'spark import .' and check paths, case and 'exclude' in game.toml"));
+            return Err(format!("'{name}' would not ship; check paths, case and 'exclude' in game.toml"));
         }
         match &pack {
-            Some(pack) => pack.read(name).ok_or_else(|| format!("{FILE}: missing '{name}' in the staged player"))?,
+            Some(pack) => pack.read(name).ok_or_else(|| format!("missing '{name}' in the staged player"))?,
             None => engine::vfs::read(&output.join(name)),
         }
     };
     for (name, rule) in profile.textures() {
         let Some(codec) = rule.codec else { continue };
         let cache = cache_path(Path::new(""), Path::new(name)).ok_or_else(|| format!("{FILE}: invalid asset path '{name}'"))?;
-        let source = read(name)?;
-        let bytes = read(&cache.to_string_lossy().replace('\\', "/"))?;
+        let problem = |why: String| format!("{FILE}: {why}. Run 'spark import .'");
+        let source = read(name).map_err(problem)?;
+        let bytes = read(&cache.to_string_lossy().replace('\\', "/")).map_err(problem)?;
         if !decode(&bytes, &source).is_some_and(|(image, mips)| rule.accepts(mips.format, image.width, image.height)) {
             return Err(format!("{FILE}: stale or invalid {} cache for '{name}'. Run 'spark import .' before building", codec.label()));
+        }
+    }
+    for (name, rule) in profile.models() {
+        let path = Path::new(name);
+        let cache = model_import::cache_path(Path::new(""), path).ok_or_else(|| format!("{FILE}: invalid asset path '{name}'"))?;
+        let problem = |why: String| {
+            format!("{FILE}: '{name}' requires a current .spmdl (lod={}). {why}. Run 'spark import . --asset {name:?}'", rule.lod)
+        };
+        let source = read(name).map_err(problem)?;
+        let bytes = read(&cache.to_string_lossy().replace('\\', "/")).map_err(problem)?;
+        // Resolve external glTF buffers and images in the same stage, never against the source tree or the host's cwd.
+        let mut missing = None;
+        if !model_import::is_current_with(path, &source, &bytes, rule.lod, |dependency| {
+            read(&dependency.to_string_lossy().replace('\\', "/")).map_err(|why| missing = Some(why)).ok()
+        }) {
+            return Err(problem(missing.unwrap_or_else(|| "Stale or invalid model cache, dependency or LOD setting".to_owned())));
         }
     }
     Ok(())
@@ -1340,6 +1358,45 @@ mod tests {
         }
         assert_eq!(files_of(&out), before);
         let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn pinned_model_checks_lod_and_staged_dependencies_before_replacing_a_player() {
+        use spark_project::import_profile::{FILE, ImportProfile};
+        use std::fs;
+
+        let (parent, game) = temp_parent("model-pin");
+        let out = parent.join("out");
+        let source = br#"{
+            "asset":{"version":"2.0"},"buffers":[{"uri":"rig.bin","byteLength":4}],
+            "nodes":[{}],"scene":0,"scenes":[{"nodes":[0]}]
+        }"#;
+        let model = game.join("assets/rig.gltf");
+        fs::write(&model, source).unwrap();
+        fs::write(game.join("assets/rig.bin"), b"abcd").unwrap();
+        let cache = engine::model_import::cache_path(&game, &model).unwrap();
+        fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        fs::write(&cache, engine::model_import::compile(&model, source, None).unwrap()).unwrap();
+        let rules = "format_version = 1\nrequire_on_export = true\n[models]\n'assets/rig.gltf' = { lod = false }\n";
+        fs::write(game.join(FILE), rules).unwrap();
+        let export = || run_build(&game, &out, &["--no-zip", "--skip-check"]);
+        let player = export().unwrap().remove(0).path;
+
+        // A loose/web stage with the right source and cache but the wrong bake option must fail too.
+        let profile = ImportProfile::parse(rules).unwrap();
+        let mut files = ["assets/rig.gltf", "assets/rig.bin", "spark-import/assets/rig.gltf.spmdl"].map(PathBuf::from);
+        verify_pinned_assets(&profile, &game, &files).unwrap();
+        let changed = ImportProfile::parse(&rules.replace("lod = false", "lod = true")).unwrap();
+        assert!(verify_pinned_assets(&changed, &game, &files).unwrap_err().contains("lod=true"));
+        files[1] = "assets/Rig.bin".into();
+        assert!(verify_pinned_assets(&profile, &game, &files).unwrap_err().contains("assets/rig.bin"));
+
+        // The original dependency still exists, but is no longer in the staged player.
+        fs::write(game.join("game.toml"), "exclude = ['assets/rig.bin']\n").unwrap();
+        let err = export().unwrap_err();
+        assert!(err.contains("assets/rig.bin") && err.contains("spark import . --asset \"assets/rig.gltf\""), "{err}");
+        assert!(engine::vfs::Pack::open(&player).unwrap().unwrap().contains("assets/rig.bin"));
+        fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]

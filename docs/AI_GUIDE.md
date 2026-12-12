@@ -76,8 +76,8 @@ spark screenshot . --frames 120 --out shot.png
   A headless run without that flag uses memory; two runs of `spark check` cannot prove persistence.
 - After adding art run `spark assets . --update`. Move it with `spark assets . --rename OLD NEW` to keep its id
   and rewrite references. A hand rename can be followed by content only when the match is unique. Plain paths
-  can break. Run `spark assets . --validate` before export. [Texture profiles](api/assets.md) override color and
-  normal inference; save `spark.import.toml`, then run `spark import .` and `spark import . --check`.
+  can break. Run `spark assets . --validate` before export. [Import profiles](api/assets.md) pin texture codecs
+  or model LOD choices. Save `spark.import.toml`, then run `spark import .` and `spark import . --check`.
 
 ## Look up the next thing you need
 

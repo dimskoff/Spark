@@ -1,7 +1,7 @@
 //! The game session: starts `spark <game> --devtools ADDR`, talks to it over the devtools link, and the two
 //! panels that show what happens inside the game (Debug: state, controls, frame times; Scene: objects).
 //!
-//! Also handles checks, builds and single-texture cache jobs for the project.
+//! Also handles checks, builds and single-asset cache jobs for the project.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use eframe::egui::{self, Color32, RichText, Stroke, pos2, vec2};
 use spark_devtools::{EditorCommand, GameMessage, Link, ObjectInfo, SceneSnapshot, Server, ServerEvent, Stats};
 
 use super::Action;
-use super::assets::TextureSource;
+use super::assets::ImportSource;
 use crate::i18n::{t, tf};
 use crate::process::{CheckReport, Job, JobKind, JobState, Level, LogLine, editor_line, find_location};
 use crate::scene::document::SceneDocument;
@@ -41,7 +41,7 @@ pub enum SessionEvent {
     ScriptError(Option<String>),
     GameExited,
     BuildDone(bool),
-    TextureDone {
+    ImportDone {
         ok: bool,
         message: String,
     },
@@ -65,7 +65,7 @@ struct Hello {
 /// replacement even when two commands are dispatched on the same frame.
 enum Output {
     Build,
-    Texture(TextureSource),
+    Import(ImportSource),
 }
 
 pub struct GameSession {
@@ -313,13 +313,13 @@ impl GameSession {
         Ok(editor_line(JobKind::Build, Level::Info, t("game.building"), clock))
     }
 
-    pub(super) fn refresh_texture(&mut self, spark: &Path, source: TextureSource, clock: &Instant) -> Result<LogLine, String> {
+    pub(super) fn refresh_asset(&mut self, spark: &Path, source: ImportSource, clock: &Instant) -> Result<LogLine, String> {
         if let Some(reason) = self.write_blocker() {
             return Err(reason.into());
         }
         let job = Job::spawn(JobKind::Import, spark, &source.args(), &self.root)?;
         let message = tf("asset.cache_start", &[("path", &source.key())]);
-        self.writer = Some((Output::Texture(source), job));
+        self.writer = Some((Output::Import(source), job));
         Ok(editor_line(JobKind::Import, Level::Info, message, clock))
     }
 
@@ -475,14 +475,14 @@ impl GameSession {
                         events.push(SessionEvent::BuildDone(ok));
                         if ok { t("game.build_ok").to_string() } else { tf("game.build_failed", &[("state", &format!("{state:?}"))]) }
                     }
-                    Output::Texture(source) => {
-                        // The CLI prints the actual status (current/imported), codec and any fallback before this line.
+                    Output::Import(source) => {
+                        // The CLI prints the actual status (current/imported), options and any fallback before this line.
                         let text = match state {
                             JobState::Exited(Some(0)) => tf("asset.cache_ready", &[("path", &source.key())]),
                             JobState::Exited(Some(code)) => tf("asset.cache_failed", &[("path", &source.key()), ("code", &code)]),
                             _ => tf("asset.cache_stopped", &[("path", &source.key())]),
                         };
-                        events.push(SessionEvent::TextureDone { ok, message: text.clone() });
+                        events.push(SessionEvent::ImportDone { ok, message: text.clone() });
                         text
                     }
                 };

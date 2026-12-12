@@ -9,8 +9,9 @@ use std::time::SystemTime;
 
 use eframe::egui::{self, Color32, FontId, RichText, TextBuffer, text::LayoutJob};
 use engine::file_tx::{self, Revision};
-use spark_project::import_profile::{self, ImportProfile, TextureRule};
+use spark_project::import_profile::{self, ImportProfile};
 
+use super::ImportPin;
 use super::tilemap::{TileEditor, is_map};
 use crate::drafts::{Drafts, SceneDraft, SceneDraftKind};
 use crate::i18n::{t, tf};
@@ -150,6 +151,11 @@ impl Document {
         is_scene_file(&self.path) || is_map(&self.path) || is_profile(&self.path)
     }
 
+    /// A glTF preview and the editable JSON source may both be open.
+    pub(super) fn import_source_pending(&self) -> bool {
+        self.requires_review() || self.draft.is_some()
+    }
+
     pub(super) fn profile_blocker(&self) -> Option<&'static str> {
         if self.conflict {
             Some(t("editor.conflict"))
@@ -164,12 +170,7 @@ impl Document {
 
     /// Merge just one rule into the current buffer, never a cached/disk copy.
     /// Even a same-frame change in another dock must not silently replace a new rule.
-    pub(super) fn edit_texture_rule(
-        &mut self,
-        image: &str,
-        expected: Option<TextureRule>,
-        next: Option<TextureRule>,
-    ) -> Result<(), String> {
+    pub(super) fn edit_import_rule(&mut self, key: &str, expected: ImportPin, next: ImportPin) -> Result<(), String> {
         debug_assert!(is_profile(&self.path));
         if let Some(reason) = self.profile_blocker() {
             return Err(reason.to_owned());
@@ -180,12 +181,14 @@ impl Document {
             }
             return Err(t("asset.profile_stale").into());
         }
-        if ImportProfile::parse(&self.text)?.get(image) != expected {
+        if !expected.matches(&ImportProfile::parse(&self.text)?, key) {
             return Err(t("asset.profile_stale").into());
         }
         let updated = match next {
-            Some(rule) => import_profile::with_texture_rule(&self.text, image, rule)?,
-            None => import_profile::without_texture_rule(&self.text, image)?,
+            ImportPin::Texture(Some(rule)) => import_profile::with_texture_rule(&self.text, key, rule)?,
+            ImportPin::Texture(None) => import_profile::without_texture_rule(&self.text, key)?,
+            ImportPin::Model(Some(rule)) => import_profile::with_model_rule(&self.text, key, rule)?,
+            ImportPin::Model(None) => import_profile::without_model_rule(&self.text, key)?,
         };
         let updated = editable_text(updated).0;
         let extra_cr = if self.crlf { updated.matches('\n').count() } else { 0 };

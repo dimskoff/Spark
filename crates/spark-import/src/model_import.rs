@@ -87,10 +87,27 @@ pub fn load(
 }
 
 pub fn is_current(path: &Path, source: &[u8], cache: &[u8], lod: bool) -> bool {
-    cache.get(40) == Some(&u8::from(lod)) && decode(path, None, source, cache).is_some()
+    is_current_with(path, source, cache, lod, |file| spark_types::vfs::read(file).ok())
+}
+
+/// Validate a prepared model against one dependency source, e.g. the staged player pack.
+/// The callback receives the model's parent joined with a validated relative path.
+/// A missing dependency invalidates this cache; no fallback to the authoring directory.
+pub fn is_current_with(path: &Path, source: &[u8], cache: &[u8], lod: bool, read: impl FnMut(&Path) -> Option<Vec<u8>>) -> bool {
+    cache.get(40) == Some(&u8::from(lod)) && decode_with(path, None, source, cache, read).is_some()
 }
 
 pub fn decode(path: &Path, stamp: Option<SystemTime>, source: &[u8], cache: &[u8]) -> Option<PreparedModel> {
+    decode_with(path, stamp, source, cache, |file| spark_types::vfs::read(file).ok())
+}
+
+fn decode_with(
+    path: &Path,
+    stamp: Option<SystemTime>,
+    source: &[u8],
+    cache: &[u8],
+    mut dependency: impl FnMut(&Path) -> Option<Vec<u8>>,
+) -> Option<PreparedModel> {
     if !supported(path) || cache.len() < HEADER || &cache[..8] != MAGIC || cache[8..40] != fingerprint(source) || cache[40] > 1 {
         return None;
     }
@@ -107,7 +124,7 @@ pub fn decode(path: &Path, stamp: Option<SystemTime>, source: &[u8], cache: &[u8
             return None;
         }
         let parent = path.parent()?;
-        if fingerprint(&spark_types::vfs::read(&parent.join(name)).ok()?) != *hash {
+        if fingerprint(&dependency(&parent.join(name))?) != *hash {
             return None;
         }
     }
