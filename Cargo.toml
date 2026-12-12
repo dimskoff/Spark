@@ -40,6 +40,8 @@ spark-net = { path = "crates/spark-net" }
 spark-web = { path = "crates/spark-web" }
 
 glam = { version = "0.34", features = ["bytemuck", "serde"] }
+# Snapshot v1 and prepared models both use the bincode 2 standard configuration.
+bincode = { package = "bincode-next", version = "2.1", default-features = false, features = ["std", "serde"] }
 bytemuck = { version = "1", features = ["derive"] }
 log = "0.4"
 env_logger = "0.11"

@@ -51,7 +51,7 @@ pub struct LineMetrics {
 /// All fonts + one shared glyph atlas (RGBA: white with coverage in alpha).
 pub struct Fonts {
     fonts: Vec<fontdue::Font>,
-    font_data: Vec<std::sync::Arc<[u8]>>,
+    font_data: Vec<ShapingFont>,
     paths: HashMap<PathBuf, FontId>,
     /// Asked, in order, for characters the wanted font does not have (then the built-in font).
     fallbacks: Vec<FontId>,
@@ -67,6 +67,20 @@ pub struct Fonts {
     overflowed: bool,
     /// The largest atlas overflowed once: said in the log, not again.
     warned: bool,
+}
+
+struct ShapingFont {
+    bytes: std::sync::Arc<[u8]>,
+    data: harfrust::ShaperData,
+}
+
+impl ShapingFont {
+    fn new(bytes: std::sync::Arc<[u8]>) -> Option<Self> {
+        // fontdue defaults to face zero for both standalone fonts and TrueType collections.
+        let face = harfrust::FontRef::from_index(&bytes, 0).ok()?;
+        let data = harfrust::ShaperData::new(&face);
+        Some(Self { bytes, data })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -134,7 +148,7 @@ impl Fonts {
         let default = fontdue::Font::from_bytes(DEFAULT_FONT, fontdue::FontSettings::default()).expect("built-in font");
         Self {
             fonts: vec![default],
-            font_data: vec![DEFAULT_FONT.into()],
+            font_data: vec![ShapingFont::new(DEFAULT_FONT.into()).expect("built-in shaping font")],
             paths: HashMap::new(),
             fallbacks: Vec::new(),
             cache: HashMap::new(),
@@ -162,8 +176,9 @@ impl Fonts {
         let bytes: std::sync::Arc<[u8]> = bytes.into();
         let font = fontdue::Font::from_bytes(bytes.clone(), fontdue::FontSettings::default())
             .map_err(|e| format!("'{}' is not a valid .ttf/.otf font: {e}", path.display()))?;
+        let shaping = ShapingFont::new(bytes).ok_or_else(|| format!("cannot shape text with '{}'", path.display()))?;
         self.fonts.push(font);
-        self.font_data.push(bytes);
+        self.font_data.push(shaping);
         let id = FontId(self.fonts.len() as u32 - 1);
         self.paths.insert(path.to_path_buf(), id);
         Ok(id)
@@ -292,14 +307,15 @@ impl Fonts {
                     segments.reverse();
                 }
                 for (start, end, font, _) in segments {
-                    let data = self.font_data.get(font.0 as usize).unwrap_or(&self.font_data[0]);
-                    let Some(face) = rustybuzz::Face::from_slice(data, 0) else { continue };
-                    let factor = f32::from(px) / face.units_per_em() as f32;
-                    let mut buffer = rustybuzz::UnicodeBuffer::new();
+                    let source = self.font_data.get(font.0 as usize).unwrap_or(&self.font_data[0]);
+                    let Ok(face) = harfrust::FontRef::from_index(&source.bytes, 0) else { continue };
+                    let shaper = source.data.shaper(&face).build();
+                    let factor = f32::from(px) / shaper.units_per_em().max(1) as f32;
+                    let mut buffer = harfrust::UnicodeBuffer::new();
                     buffer.push_str(&content[start..end]);
-                    buffer.set_direction(if rtl { rustybuzz::Direction::RightToLeft } else { rustybuzz::Direction::LeftToRight });
+                    buffer.set_direction(if rtl { harfrust::Direction::RightToLeft } else { harfrust::Direction::LeftToRight });
                     buffer.guess_segment_properties();
-                    let glyphs = rustybuzz::shape(&face, &[], buffer);
+                    let glyphs = shaper.shape(buffer, harfrust::ShapeOptions::default());
                     for (glyph, position) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {
                         let advance = position.x_advance as f32 * factor;
                         line.glyphs.push(ShapedGlyph {
@@ -442,6 +458,43 @@ mod tests {
         assert!(space.advance > 0.0);
         let ya = f.glyph(FontId::DEFAULT, 'Я', 32);
         assert!(ya.size.x > 0.0, "Cyrillic is in the built-in font");
+    }
+
+    #[test]
+    fn shaping_uses_the_same_first_collection_face_as_rasterization() {
+        // A one-face TrueType Collection. The SFNT table offsets are relative to the collection.
+        let mut collection = b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10".to_vec();
+        collection.extend_from_slice(DEFAULT_FONT);
+        let tables = u16::from_be_bytes(DEFAULT_FONT[4..6].try_into().unwrap()) as usize;
+        for i in 0..tables {
+            let pos = 16 + 12 + i * 16 + 8;
+            let offset = u32::from_be_bytes(collection[pos..pos + 4].try_into().unwrap());
+            collection[pos..pos + 4].copy_from_slice(&(offset + 16).to_be_bytes());
+        }
+        let mut fonts = Fonts::new();
+        let bytes: std::sync::Arc<[u8]> = collection.into();
+        fonts.fonts.push(fontdue::Font::from_bytes(bytes.clone(), fontdue::FontSettings::default()).unwrap());
+        fonts.font_data.push(ShapingFont::new(bytes).unwrap());
+        let expected = fonts.shape("Я", FontId::DEFAULT, 32).width;
+        let line = fonts.shape("Я", FontId(1), 32);
+        assert_eq!(line.glyphs.len(), 1);
+        assert_eq!(line.glyphs[0].font, FontId(1));
+        assert_eq!(line.width, expected);
+    }
+
+    #[test]
+    fn shaping_preserves_cyrillic_clusters_and_carets() {
+        let mut fonts = Fonts::new();
+        let text = "А\u{301}Б";
+        let line = fonts.shape(text, FontId::DEFAULT, 32);
+        assert!(line.width.is_finite() && line.width > 0.0);
+        assert!(line.glyphs.iter().all(|glyph| glyph.index != 0));
+        assert!(line.glyphs.iter().all(|glyph| matches!(glyph.cluster, 0 | 4)));
+        assert!(line.glyphs.iter().any(|glyph| glyph.cluster == 4));
+        let carets = line.carets(text);
+        assert_eq!(carets.len(), text.chars().count() + 1);
+        assert_eq!(carets[0], 0.0);
+        assert_eq!(carets.last().copied(), Some(line.width));
     }
 
     #[test]

@@ -296,3 +296,26 @@ fn bake_tangents(mesh: &mut MeshData) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_skinned_model_cache_from_bincode_2_0_1() {
+        // SPKMDL02 emitted by the original importer from the checked-in rig, without LOD.
+        let source = include_bytes!("../../../examples/ragdoll-demo/assets/rig.glb");
+        let cache = include_bytes!("testdata/rig-v2.spmdl");
+        let path = Path::new("relocated/rig.glb");
+        assert!(is_current(path, source, cache, false));
+        assert!(!is_current(path, source, cache, true));
+        let model = decode(path, None, source, cache).expect("old prepared model must still decode");
+        let info = model.import_info();
+        assert_eq!(model.path, path);
+        assert_eq!((info.nodes, info.clips, info.base_triangles, model.model.skins.len()), (6, 3, 48, 1));
+        let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&cache[HEADER..], MAX_DECODED).unwrap();
+        assert_eq!(bincode::serde::encode_to_vec(&model, bincode::config::standard()).unwrap(), raw);
+        let fresh = compile(path, source, None).unwrap();
+        assert!(is_current(path, source, &fresh, false));
+    }
+}

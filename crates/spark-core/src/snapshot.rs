@@ -215,9 +215,12 @@ impl Snapshot {
         }
         let decoded: Result<(Payload, usize), _> =
             bincode::serde::decode_from_slice(&bytes[HEADER_LEN..], bincode::config::standard().with_limit::<MAX_BYTES>());
-        let Ok((payload, _read)) = decoded else {
+        let Ok((payload, read)) = decoded else {
             return Err(SnapshotError::corrupt("not a snapshot / corrupt: the payload does not decode"));
         };
+        if read != bytes.len() - HEADER_LEN {
+            return Err(SnapshotError::corrupt("trailing bytes after the snapshot payload"));
+        }
         let this_build = env!("CARGO_PKG_VERSION");
         if payload.engine_version != this_build {
             return Err(SnapshotError::other_build(format!(
@@ -1843,6 +1846,20 @@ mod tests {
     use super::*;
     use crate::game::{Game, run_frame_fixed};
 
+    #[test]
+    fn snapshot_v1_wire_format_matches_bincode_2_0_1() {
+        // Captured with the original codec from examples/01-hello, after three headless frames.
+        // Read the payload directly so a later engine version can still check the codec.
+        let legacy = include_bytes!("testdata/snapshot-v1.spk");
+        let body = &legacy[HEADER_LEN..];
+        let (payload, consumed): (Payload, usize) =
+            bincode::serde::decode_from_slice(body, bincode::config::standard().with_limit::<MAX_BYTES>()).unwrap();
+        assert_eq!(consumed, body.len());
+        assert_eq!(payload.engine_version, "1.0.0");
+        assert_eq!(payload.time.frame, 3);
+        assert_eq!(bincode::serde::encode_to_vec(&payload, bincode::config::standard()).unwrap(), body);
+    }
+
     /// A deterministic game: it moves what is in the scene by `dt` and records one widget whose text is the frame.
     /// No wall clock, no random numbers, no physics backend, no scripts.
     struct Mover {
@@ -2034,8 +2051,15 @@ mod tests {
         let junk: Vec<u8> = (0..48u16).map(|i| (i as u8).wrapping_mul(37).wrapping_add(11)).collect();
         let header: Vec<u8> = bytes[..HEADER_LEN].to_vec();
         let cut: Vec<u8> = bytes[..bytes.len() - 3].to_vec();
-        let cases: [(&str, &[u8]); 4] =
-            [("random bytes", &junk), ("header only", &header), ("truncated payload", &cut), ("empty file", &[])];
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        let cases: [(&str, &[u8]); 5] = [
+            ("random bytes", &junk),
+            ("header only", &header),
+            ("truncated payload", &cut),
+            ("trailing byte", &trailing),
+            ("empty file", &[]),
+        ];
         for (what, input) in cases {
             let error = Snapshot::from_bytes(input).expect_err(what);
             assert_eq!(error.code(), "SPK-1405", "{what}: {error}");

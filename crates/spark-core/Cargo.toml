@@ -22,7 +22,7 @@ spark-video.workspace = true
 spark-reflect = { workspace = true, features = ["glam"] }
 bytemuck.workspace = true
 serde.workspace = true
-bincode = { version = "2.0.1", features = ["serde"] }
+bincode.workspace = true
 log.workspace = true
 image.workspace = true
 naga = { version = "30", features = ["wgsl-in"] }
