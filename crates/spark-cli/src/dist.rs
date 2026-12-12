@@ -18,6 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
+use engine::sha256::{Sha256, hex};
 use engine::vfs::{PackWriter, strip_pack};
 use spark_project::assets::validate;
 
@@ -25,6 +26,112 @@ use crate::manifest::Manifest;
 
 /// Third-party license notices written next to the executable (the licenses require shipping them with the binary).
 const NOTICE_FILE: &str = "THIRD_PARTY_LICENSES.txt";
+
+/// Never a game resource: collect skips dotfiles. Each kind of output has a distinct, versioned tag.
+pub(crate) const OWNER_FILE: &str = ".spark-build-owner";
+const STAGE_OWNER: &str = "spark.staging/1\n";
+const LOOSE_OWNER: &str = "spark.loose/1\n";
+const APP_OWNER: &str = "spark.app-bundle/1\n";
+const ARCHIVE_OWNER: &str = "spark.archive/1\n";
+
+/// Inspect the entry itself. On Windows this also excludes junctions and other reparse points.
+fn plain_metadata(path: &Path) -> Result<Option<std::fs::Metadata>, String> {
+    let meta = match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot inspect '{}': {e}", path.display())),
+        Ok(meta) => meta,
+    };
+    #[cfg(windows)]
+    let link = {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+    };
+    #[cfg(not(windows))]
+    let link = meta.is_symlink();
+    if link {
+        return Err(format!("'{}' is a link; choose a real directory with --out", path.display()));
+    }
+    Ok(Some(meta))
+}
+
+/// The game and output root are canonical. Never replace the game or a directory containing it,
+/// even if an author opened the game/ subtree of a previous web export as a project.
+pub(crate) fn existing_target(game: &Path, target: &Path) -> Result<Option<std::fs::Metadata>, String> {
+    if let Some(parent) = target.parent()
+        && !plain_metadata(parent)?.is_some_and(|m| m.is_dir())
+    {
+        return Err(format!("'{}' is not an output directory", parent.display()));
+    }
+    let Some(meta) = plain_metadata(target)? else { return Ok(None) };
+    let real = target.canonicalize().map_err(|e| format!("cannot resolve '{}': {e}", target.display()))?;
+    if game.starts_with(&real) {
+        return Err(format!("'{}' is the game itself or contains it. Choose another folder with --out", target.display()));
+    }
+    Ok(Some(meta))
+}
+
+pub(crate) fn mark_output(dir: &Path, tag: &str) -> Result<(), String> {
+    write_marker(&dir.join(OWNER_FILE), tag)
+}
+
+fn write_marker(path: &Path, tag: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut options = std::fs::File::options();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.attributes(0x2); // FILE_ATTRIBUTE_HIDDEN
+    }
+    options
+        .open(path)
+        .and_then(|mut file| file.write_all(tag.as_bytes()))
+        .map_err(|e| format!("cannot write build marker '{}': {e}", path.display()))
+}
+
+pub(crate) fn marked_output(dir: &Path, tag: &str) -> bool {
+    let marker = dir.join(OWNER_FILE);
+    plain_metadata(dir).is_ok_and(|m| m.is_some_and(|m| m.is_dir()))
+        && plain_metadata(&marker).is_ok_and(|m| m.is_some_and(|m| m.is_file() && m.len() == tag.len() as u64))
+        && std::fs::read(&marker).is_ok_and(|bytes| bytes == tag.as_bytes())
+}
+
+/// On macOS an ancestor of the system temp directory is often an alias. Resolve just
+/// that prefix, never an explicit output directory, its children, or a link at TMPDIR.
+#[cfg(target_os = "macos")]
+fn physical_temp_child(requested: &Path) -> Option<PathBuf> {
+    let temp: PathBuf = std::env::temp_dir().components().collect();
+    let tail = requested.strip_prefix(&temp).ok()?;
+    if !temp.is_absolute()
+        || tail.as_os_str().is_empty()
+        || tail.components().any(|part| !matches!(part, std::path::Component::Normal(_)))
+        || !plain_metadata(&temp).is_ok_and(|m| m.is_some_and(|m| m.is_dir()))
+    {
+        return None;
+    }
+    Some(temp.canonicalize().ok()?.join(tail))
+}
+
+/// Create only missing output directories. A link at an existing output component is not a
+/// directory we can safely publish into. Relative paths start at the caller's working directory.
+pub(crate) fn prepare_output_root(requested: &Path) -> Result<PathBuf, String> {
+    #[cfg(target_os = "macos")]
+    let physical = physical_temp_child(requested);
+    #[cfg(target_os = "macos")]
+    let requested = physical.as_deref().unwrap_or(requested);
+    let mut at = PathBuf::new();
+    for part in requested.components() {
+        at.push(part);
+        if matches!(part, std::path::Component::Normal(_)) {
+            match plain_metadata(&at)? {
+                Some(m) if m.is_dir() => {}
+                Some(_) => return Err(format!("'{}' is not a directory", at.display())),
+                None => std::fs::create_dir(&at).map_err(|e| format!("cannot create '{}': {e}", at.display()))?,
+            }
+        }
+    }
+    requested.canonicalize().map_err(|e| format!("cannot open '{}': {e}", requested.display()))
+}
 
 /// How many invalid assets the refusal, the warning and `--json` name before summarizing the rest.
 const ASSET_DETAIL_MAX: usize = 10;
@@ -135,10 +242,25 @@ fn remove_stale_stages(out_root: &Path, age: std::time::Duration) {
     let Ok(entries) = std::fs::read_dir(out_root) else { return };
     for e in entries.flatten() {
         let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|d| d >= age);
-        if old && e.file_name().to_string_lossy().starts_with(".spark-build-") && e.file_type().is_ok_and(|t| t.is_dir()) {
-            let _ = std::fs::remove_dir_all(e.path());
+        if old && e.file_name().to_string_lossy().starts_with(".spark-build-") {
+            remove_owned_stage(&e.path());
         }
     }
+}
+
+fn remove_owned_stage(dir: &Path) {
+    if !marked_output(dir, STAGE_OWNER) {
+        return;
+    }
+    // On Windows a running old player can still be locked. Keep the marker until
+    // .old is gone so a later build can retry without guessing who owns the folder.
+    let old = dir.join(".old");
+    match plain_metadata(&old) {
+        Ok(None) => {}
+        Ok(Some(m)) if m.is_dir() && std::fs::remove_dir_all(&old).is_ok() => {}
+        _ => return,
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 impl Stage {
@@ -147,7 +269,10 @@ impl Stage {
         for n in 0..1000u32 {
             let dir = out_root.join(format!(".spark-build-{}-{n}", std::process::id()));
             match std::fs::create_dir(&dir) {
-                Ok(()) => return Ok(Self { dir }),
+                Ok(()) => {
+                    mark_output(&dir, STAGE_OWNER)?;
+                    return Ok(Self { dir });
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(format!("cannot create '{}': {e}", dir.display())),
             }
@@ -158,86 +283,148 @@ impl Stage {
     /// Moves the finished parts into place: all of them, or (when one cannot be replaced) none, with what was there
     /// before put back.
     pub(crate) fn publish(&self, out_root: &Path, names: &[String]) -> Result<(), String> {
+        if !marked_output(&self.dir, STAGE_OWNER) {
+            return Err(format!("the staging folder '{}' changed during the build", self.dir.display()));
+        }
         let old = self.dir.join(".old");
         std::fs::create_dir(&old).map_err(|e| format!("cannot create '{}': {e}", old.display()))?;
-        let mut done: Vec<(&String, bool)> = Vec::new();
+        // While .old may hold the only copy, neither Drop nor a later build may sweep this stage.
+        std::fs::remove_file(self.dir.join(OWNER_FILE)).map_err(|e| format!("cannot prepare publication: {e}"))?;
+        let mut done = Vec::new();
         for name in names {
             let target = out_root.join(name);
-            let had = target.symlink_metadata().is_ok();
-            let mut r = if had { std::fs::rename(&target, old.join(name)) } else { Ok(()) };
+            let (had, mut r) = match plain_metadata(&target) {
+                Ok(None) => (false, Ok(())),
+                Ok(Some(_)) => (true, std::fs::rename(&target, old.join(name))),
+                Err(e) => (false, Err(std::io::Error::other(e))),
+            };
             if r.is_ok() {
-                done.push((name, had));
                 r = std::fs::rename(self.dir.join(name), &target);
+                done.push((name, had, r.is_ok()));
             }
             if let Err(e) = r {
-                for (name, had) in done.iter().rev() {
+                let mut recovered = true;
+                for (name, had, installed) in done.into_iter().rev() {
                     let target = out_root.join(name);
-                    // Only what this build put there can be in the way.
-                    let _ = std::fs::rename(&target, self.dir.join(name));
-                    if *had && let Err(e) = std::fs::rename(old.join(name), &target) {
-                        // Never delete the only copy: leave the folder behind and say where it is.
-                        let kept = out_root.join(format!("{name}.previous"));
-                        let _ = std::fs::rename(old.join(name), &kept);
-                        eprintln!("spark build: cannot put '{}' back ({e}); it is '{}'", target.display(), kept.display());
+                    if installed {
+                        let _ = std::fs::rename(&target, self.dir.join(name));
                     }
+                    if had && (!matches!(plain_metadata(&target), Ok(None)) || std::fs::rename(old.join(name), &target).is_err()) {
+                        recovered = false;
+                        eprintln!(
+                            "spark build: cannot put '{}' back; the previous copy is '{}'",
+                            target.display(),
+                            old.join(name).display()
+                        );
+                    }
+                }
+                if recovered {
+                    let _ = mark_output(&self.dir, STAGE_OWNER);
                 }
                 return Err(format!("cannot replace '{}': {e} (is the game still running?)", target.display()));
             }
         }
+        let _ = mark_output(&self.dir, STAGE_OWNER);
         Ok(())
     }
 }
 
 impl Drop for Stage {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        remove_owned_stage(&self.dir);
     }
 }
 
-/// An executable made by `spark build` (it has a game pack at its end).
+/// Read only the pack index when deciding whether we may replace a previous player.
 fn is_built_exe(path: &Path) -> bool {
-    std::fs::read(path).is_ok_and(|b| strip_pack(&b).len() != b.len())
+    engine::vfs::Pack::open(path).is_ok_and(|pack| pack.is_some_and(|p| p.contains("main.luau")))
 }
 
 /// What an earlier `spark build` left under this name: a packed executable, a `--loose` folder, an `.app`. Anything
 /// else belongs to the user and is never replaced.
-fn is_earlier_build(path: &Path, exe_name: &str) -> bool {
-    if path.is_dir() {
-        let loose = path.join(NOTICE_FILE).is_file() && path.join(exe_name).is_file() && path.join("main.luau").is_file();
-        let app = path.extension().is_some_and(|e| e == "app") && path.join("Contents/Info.plist").is_file();
-        return loose || app;
+fn is_earlier_build(path: &Path) -> bool {
+    let Ok(Some(meta)) = plain_metadata(path) else { return false };
+    if meta.is_dir() {
+        let contents = path.join("Contents");
+        return marked_output(path, LOOSE_OWNER)
+            || (path.extension().is_some_and(|e| e == "app")
+                && plain_metadata(&contents).is_ok_and(|m| m.is_some_and(|m| m.is_dir()))
+                && marked_output(&contents.join("Resources"), APP_OWNER));
     }
-    is_built_exe(path)
+    meta.is_file() && is_built_exe(path)
+}
+
+/// Fixed length even for a game name near the filesystem limit. A receipt is private
+/// build metadata, never a game resource, a member of the archive or a JSON artifact.
+fn archive_marker_name(archive: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(archive.as_bytes());
+    format!(".spark-archive-{}", hex(&hash.finalize()))
+}
+
+fn archive_receipt(dir: &Path, archive: &str) -> Result<String, String> {
+    use std::io::Read;
+    let path = dir.join(archive);
+    let error = |e| format!("cannot hash '{}': {e}", path.display());
+    let mut file = std::fs::File::open(&path).map_err(error)?;
+    let mut hash = Sha256::new();
+    let mut buf = [0; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(error)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    Ok(format!("{ARCHIVE_OWNER}{archive}\n{}\n", hex(&hash.finalize())))
+}
+
+/// A neighbouring player is not proof of ownership. Refuse an orphan on either side:
+/// even a hidden receipt path can already belong to an unrelated file.
+fn check_archive(game: &Path, dir: &Path, archive: &str) -> Result<(), String> {
+    let path = dir.join(archive);
+    let marker = dir.join(archive_marker_name(archive));
+    let file = existing_target(game, &path)?;
+    let receipt = existing_target(game, &marker)?;
+    if file.is_none() && receipt.is_none() {
+        return Ok(());
+    }
+    let receipt_len = (ARCHIVE_OWNER.len() + archive.len() + 1 + 64 + 1) as u64;
+    if file.is_some_and(|m| m.is_file())
+        && receipt.is_some_and(|m| m.is_file() && m.len() == receipt_len)
+        && let Ok(actual) = std::fs::read_to_string(&marker)
+        && actual.starts_with(ARCHIVE_OWNER)
+        && actual == archive_receipt(dir, archive)?
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "cannot verify the archive '{}' and its build marker '{}'. Both were left alone; choose a new empty folder with --out or use --no-zip",
+        path.display(),
+        marker.display()
+    ))
 }
 
 /// Refuses targets that would destroy something: the game itself (or a folder it lies in), and things that no earlier
 /// build made.
-fn check_targets(game: &Path, out_root: &Path, name: &str, exe_name: &str, names: &[String]) -> Result<(), String> {
+fn check_targets(game: &Path, out_root: &Path, names: &[String], archive: Option<&str>) -> Result<(), String> {
     for n in names {
-        let target = out_root.join(n);
-        if target.symlink_metadata().is_err() {
+        if Some(n.as_str()) == archive {
+            check_archive(game, out_root, n)?;
             continue;
         }
-        let real = target.canonicalize().unwrap_or_else(|_| target.clone());
-        if game.starts_with(&real) {
-            return Err(format!(
-                "'{}' is the game itself: building there would delete its files. Choose another folder (--out dist) or build_name in game.toml",
-                target.display()
-            ));
+        let target = out_root.join(n);
+        if existing_target(game, &target)?.is_none() {
+            continue;
         }
         let ours = if n == NOTICE_FILE {
-            let first = |t: &str| t.lines().next().map(str::to_string);
-            std::fs::read_to_string(&target).is_ok_and(|t| first(&t) == first(crate::THIRD_PARTY_LICENSES))
-        } else if n.ends_with(".zip") || n.ends_with(".tar.gz") {
-            // An archive cannot be recognized: it is an earlier one when the game it was made from lies next to it.
-            let next = [out_root.join(exe_name), out_root.join(name), out_root.join(format!("{name}.app"))];
-            target.is_file() && next.iter().any(|p| is_earlier_build(p, exe_name))
+            std::fs::read(&target).is_ok_and(|bytes| bytes == crate::THIRD_PARTY_LICENSES.as_bytes())
         } else {
-            is_earlier_build(&target, exe_name)
+            is_earlier_build(&target)
         };
         if !ours {
             return Err(format!(
-                "'{}' exists and was not made by spark build: it was left alone. Move it away or choose another folder with --out",
+                "'{}' exists and was not made by spark build or has no ownership marker. It was left alone; choose a new empty folder with --out",
                 target.display()
             ));
         }
@@ -407,8 +594,10 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     let title = m.title.clone().unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("game".into()));
     let name = file_name(m.build_name.as_deref().unwrap_or(&title));
     let out_root = out.unwrap_or_else(|| dir.join("dist"));
-    std::fs::create_dir_all(&out_root).map_err(|e| format!("cannot create '{}': {e}", out_root.display()))?;
-    let out_real = out_root.canonicalize().map_err(|e| format!("cannot open '{}': {e}", out_root.display()))?;
+    let out_real = prepare_output_root(&out_root)?;
+    if dir == out_real {
+        return Err("the game folder cannot be its own export directory; choose --out dist".into());
+    }
     if !installed.required_files.is_empty() && out_real.starts_with(dir.join(spark_project::packages::DIR)) {
         return Err("build output cannot go inside locked packages/; choose another folder with --out".into());
     }
@@ -431,7 +620,8 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     if zip {
         names.push(archive.clone());
     }
-    check_targets(&dir, &out_real, &name, &exe_name, &names)?;
+    let requested_archive = zip.then_some(archive.as_str());
+    check_targets(&dir, &out_real, &names, requested_archive)?;
 
     // The player executable: this binary without any old pack, console hidden.
     let me = std::env::current_exe().map_err(|e| format!("cannot find the spark executable: {e}"))?;
@@ -461,6 +651,9 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     let mut links = Vec::new();
     // The output folder may lie inside the game (`--out builds`): an earlier build is never packed into the next one.
     collect(&dir, &dir, &m, &out_real, &mut files, &mut links)?;
+    if !files.iter().any(|path| path == Path::new("main.luau")) {
+        return Err("main.luau would not be shipped. Use a regular entry file and remove it from exclude in game.toml".into());
+    }
     let shipped: std::collections::BTreeSet<_> = files.iter().filter(|path| !path.starts_with("spark-import")).cloned().collect();
     files.retain(|path| {
         let Ok(cache) = path.strip_prefix("spark-import") else { return true };
@@ -534,6 +727,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
         make_app_bundle(&stage.dir, &name, Path::new(&first), &title, loose, icon.as_ref())?;
     }
 
+    let mut published = names.clone();
     if zip {
         let mut entries = vec![main.as_str()];
         if !loose {
@@ -541,10 +735,22 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
         }
         crate::archive::write(&stage.dir, &archive, &entries, linux)
             .map_err(|why| format!("could not create {archive}: {why}. Nothing was replaced; build without an archive with --no-zip"))?;
+        let marker = archive_marker_name(&archive);
+        write_marker(&stage.dir.join(&marker), &archive_receipt(&stage.dir, &archive)?)?;
+        published.push(marker);
     }
 
+    // Keep ownership metadata out of the game resources and the distributable archive.
+    if app {
+        let resources = stage.dir.join(&main).join("Contents/Resources");
+        std::fs::create_dir_all(&resources).map_err(|e| format!("cannot create '{}': {e}", resources.display()))?;
+        mark_output(&resources, APP_OWNER)?;
+    } else if loose {
+        mark_output(&stage.dir.join(&main), LOOSE_OWNER)?;
+    }
     package_access.verify()?;
-    stage.publish(&out_real, &names)?;
+    check_targets(&dir, &out_real, &names, requested_archive)?;
+    stage.publish(&out_real, &published)?;
     drop(stage);
     let artifacts: Vec<Artifact> = names
         .iter()
@@ -587,9 +793,7 @@ fn make_app_bundle(
     icon: Option<&image::RgbaImage>,
 ) -> Result<PathBuf, String> {
     let bundle = out_root.join(format!("{name}.app"));
-    if bundle.exists() {
-        std::fs::remove_dir_all(&bundle).map_err(|e| format!("cannot clear '{}': {e}", bundle.display()))?;
-    }
+    std::fs::create_dir(&bundle).map_err(|e| format!("cannot create '{}': {e}", bundle.display()))?;
     let macos = bundle.join("Contents/MacOS");
     std::fs::create_dir_all(&macos).map_err(|e| format!("cannot create '{}': {e}", macos.display()))?;
     let src = out_root.join(shipped);
@@ -750,6 +954,7 @@ mod tests {
         let out = std::env::temp_dir().join(format!("spark-stale-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(out.join(".spark-build-1-0")).unwrap();
+        mark_output(&out.join(".spark-build-1-0"), STAGE_OWNER).unwrap();
         std::fs::write(out.join(".spark-build-1-0/old.exe"), "x").unwrap();
         std::fs::create_dir_all(out.join("mygame")).unwrap();
         remove_stale_stages(&out, std::time::Duration::from_secs(3600));
@@ -758,6 +963,59 @@ mod tests {
         assert!(!out.join(".spark-build-1-0").exists());
         assert!(out.join("mygame").is_dir());
         let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn a_matching_directory_layout_is_not_proof_of_a_spark_build() {
+        let (parent, game) = temp_parent("ownership");
+        let app = parent.join("Editor.app");
+        let resources = app.join("Contents/Resources");
+        std::fs::create_dir_all(&resources).unwrap();
+        std::fs::write(app.join("Contents/Info.plist"), "<plist/>").unwrap();
+        std::fs::write(game.join(NOTICE_FILE), crate::THIRD_PARTY_LICENSES).unwrap();
+        std::fs::write(game.join("mygame.exe"), "my file").unwrap();
+        assert!(!is_earlier_build(&game) && !is_earlier_build(&app));
+        mark_output(&game, LOOSE_OWNER).unwrap();
+        mark_output(&resources, APP_OWNER).unwrap();
+        assert!(is_earlier_build(&game) && is_earlier_build(&app));
+        assert!(!marked_output(&game, STAGE_OWNER));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn archive_replacement_needs_a_matching_receipt_not_just_a_neighbouring_build() {
+        let (parent, game) = temp_parent("receipts");
+        let out = parent.join("out");
+        std::fs::create_dir_all(out.join("mygame")).unwrap();
+        mark_output(&out.join("mygame"), LOOSE_OWNER).unwrap();
+        for archive in ["mygame.zip", "mygame.tar.gz"] {
+            let names = ["mygame".to_string(), archive.to_string()];
+            let check = || check_targets(&game, &out, &names, Some(archive));
+            check().unwrap();
+            let file = out.join(archive);
+            std::fs::write(&file, b"abc").unwrap();
+            assert!(check().unwrap_err().contains("--no-zip"));
+            let stamp = archive_receipt(&out, archive).unwrap();
+            assert_eq!(stamp, format!("{ARCHIVE_OWNER}{archive}\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n"));
+            write_marker(&out.join(archive_marker_name(archive)), &stamp).unwrap();
+            check().unwrap();
+            // Same length, different contents. --no-zip must leave the pair alone.
+            std::fs::write(&file, b"abd").unwrap();
+            assert!(check().is_err());
+            check_targets(&game, &out, &names[..1], None).unwrap();
+        }
+        let other = "backup.zip";
+        let marker = out.join(archive_marker_name(other));
+        write_marker(&marker, &archive_receipt(&out, "mygame.zip").unwrap()).unwrap();
+        assert!(check_archive(&game, &out, other).is_err(), "orphan marker");
+        std::fs::write(out.join(other), b"abd").unwrap();
+        assert!(check_archive(&game, &out, other).is_err(), "right hash, wrong name");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&marker, out.join(archive_marker_name("link.zip"))).unwrap();
+            assert!(check_archive(&game, &out, "link.zip").unwrap_err().contains("is a link"));
+        }
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -971,6 +1229,7 @@ mod tests {
     fn building_over_the_game_is_refused() {
         let (parent, game) = temp_parent("over");
         let before = files_of(&game);
+        assert!(run_build(&game, &game, &["--no-zip"]).unwrap_err().contains("--out"));
         let e = run_build(&game, &parent, &["--loose", "--no-zip"]).unwrap_err();
         assert!(e.contains("is the game itself"), "{e}");
         if !cfg!(windows) {
@@ -986,6 +1245,12 @@ mod tests {
     fn foreign_files_are_left_alone() {
         let (parent, game) = temp_parent("foreign");
         let out = parent.join("out");
+        let notices = parent.join("notices");
+        std::fs::create_dir(&notices).unwrap();
+        let notice = format!("{}\nPersonal notes", crate::THIRD_PARTY_LICENSES.lines().next().unwrap());
+        std::fs::write(notices.join(NOTICE_FILE), &notice).unwrap();
+        assert!(run_build(&game, &notices, &["--no-zip"]).unwrap_err().contains(NOTICE_FILE));
+        assert_eq!(std::fs::read_to_string(notices.join(NOTICE_FILE)).unwrap(), notice);
         std::fs::create_dir_all(out.join("mygame")).unwrap();
         std::fs::write(out.join("mygame/diary.txt"), "mine").unwrap();
         let exe = if cfg!(windows) { "mygame.exe" } else { "mygame.bin" };

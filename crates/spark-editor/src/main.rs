@@ -55,7 +55,11 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("spark-editor {VERSION}");
+        if let Some(revision) = engine::BUILD_REVISION {
+            println!("spark-editor {VERSION} ({revision})");
+        } else {
+            println!("spark-editor {VERSION}");
+        }
         return Ok(());
     }
     let smoke = args.first().is_some_and(|a| a == "--smoke").then(|| Rc::new(Cell::new(false)));

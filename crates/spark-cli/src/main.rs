@@ -70,10 +70,10 @@ pub use engine::THIRD_PARTY_LICENSES;
 const USAGE: &str = "Usage:
   spark path/to/game [flags]              run a game (folder with main.luau, or the .luau file)
   spark editor [path/to/game]             open Spark Editor (the game, or the welcome screen)
-  spark new path/to/game                  create a new game with the recommended layout
-    [--template 3d|2d|empty|scene|platformer|topdown|puzzle|fps|multiplayer|app|racing|thirdperson]
+  spark new path/to/game [--template NAME] create a new game with the recommended layout
                                           3d (default): small 3D game in code, 2d: draw.* game, empty: only the skeleton,
                                           scene: a level in scenes/main.scene (for Spark Editor) with a script on an object
+  spark new --list-templates              print the available names, one per line
   spark docs path/to/game                 write the API docs + AGENTS.md (for AI agents) into a game
   spark profile path/to/game [--frames N] [--json]   per-system CPU time of a headless run (default 60 frames)
   spark report path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--json]
@@ -129,8 +129,8 @@ const USAGE: &str = "Usage:
   spark publish-index-entry DIR           print the index.toml entry (name, version, sha256) of a package folder
   spark mcp                               Model Context Protocol server on stdio (for AI agents)
   spark licenses                          print the third-party license notices (also shipped as THIRD_PARTY_LICENSES.txt with every build)
-  spark update [version]                  self-update is disabled in this preview; install releases manually
-  spark --version
+  spark update --self [version]           self-update is disabled in this preview; install releases manually
+  spark --version [--json]                engine version and release build revision
   spark build path/to/game [--out DIR]    make a player build: one executable with everything inside (+ .zip / .tar.gz)
                            [--loose]      exe + game files in a folder instead
                            [--no-zip]     [--json] (the artifacts that were made, and the validation report)
@@ -143,6 +143,10 @@ const USAGE: &str = "Usage:
                            [--skip-check] export without running `spark check` first
                            needs the Spark sources, an Emscripten SDK (SPARK_EMSDK) and wasm-bindgen 0.2.129
                            (SPARK_WASM_BINDGEN); `python -m http.server 8791 --directory <folder>` then open it in Chrome";
+
+fn is_self_update(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--self" || manifest::parse_version(arg).is_some() && (arg.starts_with('v') || arg.contains('.')))
+}
 
 fn main() {
     // A player build: the game is packed inside this executable.
@@ -175,7 +179,7 @@ fn main() {
             util::take_flag(&mut args, "--json");
             std::process::exit(dist::run_json(&args));
         }
-        Some(cmd @ ("new" | "docs" | "update")) if rest.iter().any(|a| a == "--json") => {
+        Some(cmd @ ("new" | "docs" | "update")) if (cmd != "update" || is_self_update(&rest)) && rest.iter().any(|a| a == "--json") => {
             // These print human text; with --json the text is wrapped in one JSON object.
             let mut args = rest.clone();
             util::take_flag(&mut args, "--json");
@@ -192,13 +196,7 @@ fn main() {
         Some("report") => std::process::exit(report::run(&raw[1..])),
         Some("map") => std::process::exit(map_cmd::run(&rest)),
         Some("test") => std::process::exit(test::run(&raw[1..])),
-        Some("update")
-            if rest
-                .iter()
-                .any(|arg| arg == "--self" || manifest::parse_version(arg).is_some() && (arg.starts_with('v') || arg.contains('.'))) =>
-        {
-            std::process::exit(update::run(&raw[1..]))
-        }
+        Some("update") if is_self_update(&rest) => std::process::exit(update::run(&raw[1..])),
         Some("update") => std::process::exit(packages::update(rest)),
         Some("api") => std::process::exit(api_cmd::run(rest)),
         Some("schema") => std::process::exit(schema_cmd::run(rest)),
@@ -229,7 +227,13 @@ fn main() {
         Some("bench") => std::process::exit(visual::bench(rest)),
         Some("golden") => std::process::exit(visual::golden(rest)),
         Some("--version" | "-V") => {
-            println!("spark {}", engine::VERSION);
+            if rest.iter().any(|arg| arg == "--json") {
+                println!("{}", serde_json::json!({"version": engine::VERSION, "revision": engine::BUILD_REVISION}));
+            } else if let Some(revision) = engine::BUILD_REVISION {
+                println!("spark {} ({revision})", engine::VERSION);
+            } else {
+                println!("spark {}", engine::VERSION);
+            }
             return;
         }
         _ => {}
@@ -391,5 +395,8 @@ mod tests {
         }
         assert!(command_help("migrate").contains("--check"), "continuation lines belong to the command");
         assert!(!command_help("new").contains("spark docs"), "the next command does not leak in");
+        assert!(command_help("new").contains("--template NAME") && command_help("new").contains("--list-templates"));
+        assert!(!is_self_update(&["--json".into()]));
+        assert!(is_self_update(&["--self".into(), "--json".into()]));
     }
 }

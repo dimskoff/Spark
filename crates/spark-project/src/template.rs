@@ -307,28 +307,36 @@ pub enum Template {
     ThirdPerson,
 }
 
-impl Template {
-    /// The values of spark new --template.
-    pub const NAMES: &[&str] =
-        &["3d", "2d", "empty", "scene", "platformer", "topdown", "puzzle", "fps", "multiplayer", "app", "racing", "thirdperson"];
+// Discovery and parsing use exactly the same spellings, in the same public order.
+macro_rules! template_names {
+    ($($kind:ident => $name:literal),+ $(,)?) => {
+        /// The values of `spark new --template`.
+        pub const NAMES: &[&str] = &[$($name),+];
 
-    /// A template name of `spark new --template` (see [`Template::NAMES`]).
-    pub fn parse(name: &str) -> Result<Self, String> {
-        match name {
-            "3d" => Ok(Self::D3),
-            "2d" => Ok(Self::D2),
-            "empty" => Ok(Self::Empty),
-            "scene" => Ok(Self::Scene),
-            "platformer" => Ok(Self::Platformer),
-            "topdown" => Ok(Self::TopDown),
-            "puzzle" => Ok(Self::Puzzle),
-            "fps" => Ok(Self::Fps),
-            "multiplayer" => Ok(Self::Multiplayer),
-            "app" => Ok(Self::App),
-            "racing" => Ok(Self::Racing),
-            "thirdperson" => Ok(Self::ThirdPerson),
-            other => Err(format!("unknown template '{other}' (use {})", Self::NAMES.join(", "))),
+        /// A template name of `spark new --template` (see [`Template::NAMES`]).
+        pub fn parse(name: &str) -> Result<Self, String> {
+            match name {
+                $($name => Ok(Self::$kind),)+
+                other => Err(format!("unknown template '{other}' (use {})", Self::NAMES.join(", "))),
+            }
         }
+    };
+}
+
+impl Template {
+    template_names! {
+        D3 => "3d",
+        D2 => "2d",
+        Empty => "empty",
+        Scene => "scene",
+        Platformer => "platformer",
+        TopDown => "topdown",
+        Puzzle => "puzzle",
+        Fps => "fps",
+        Multiplayer => "multiplayer",
+        App => "app",
+        Racing => "racing",
+        ThirdPerson => "thirdperson",
     }
 }
 
@@ -490,6 +498,11 @@ pub fn write_template(dir: &Path, title: &str) -> Result<(), String> {
 pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<(), String> {
     let t = title.replace('"', "'");
     let toml = TOML.replace("{TITLE}", &t).replace("{SPARK}", &engine_minor());
+    let genre = |sources: crate::genres::Files, manifest: String| {
+        let mut files: Vec<_> = sources.into_iter().map(|(p, text)| (p, text.replace("{TITLE}", &t))).collect();
+        files.push(("game.toml", manifest));
+        files
+    };
     let mut files: Vec<(&str, String)> = match kind {
         Template::D3 => vec![
             ("main.luau", MAIN.replace("{TITLE}", &t)),
@@ -510,21 +523,14 @@ pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<()
             ("src/spinner.luau", SPINNER.into()),
             ("tests/template_smoke.luau", TEST_SCENE.into()),
         ],
-        genre => {
-            let genre_files = match genre {
-                Template::Platformer => crate::genres::platformer(),
-                Template::TopDown => crate::genres::topdown(),
-                Template::Puzzle => crate::genres::puzzle(),
-                Template::Fps => crate::genres::fps(),
-                Template::Multiplayer => crate::genres::multiplayer(),
-                Template::Racing => crate::genres::racing(),
-                Template::ThirdPerson => crate::genres::thirdperson(),
-                _ => crate::genres::app(),
-            };
-            let mut v: Vec<(&str, String)> = genre_files.into_iter().map(|(p, text)| (p, text.replace("{TITLE}", &t))).collect();
-            v.push(("game.toml", toml));
-            v
-        }
+        Template::Platformer => genre(crate::genres::platformer(), toml),
+        Template::TopDown => genre(crate::genres::topdown(), toml),
+        Template::Puzzle => genre(crate::genres::puzzle(), toml),
+        Template::Fps => genre(crate::genres::fps(), toml),
+        Template::Multiplayer => genre(crate::genres::multiplayer(), toml),
+        Template::App => genre(crate::genres::app(), toml),
+        Template::Racing => genre(crate::genres::racing(), toml),
+        Template::ThirdPerson => genre(crate::genres::thirdperson(), toml),
     };
     files.extend([(".gitignore", GITIGNORE.into()), (".gitattributes", GITATTRIBUTES.into())]);
     for (rel, text) in files {

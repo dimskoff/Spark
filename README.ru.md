@@ -67,15 +67,13 @@ SPARK не пытается тягаться с Unity, Unreal Engine или Godo
 | **Events** | события с приоритетами, одноразовые подписчики, события объектов, отложенные события, столкновения |
 | **Physics** | rapier3d: динамические / кинематические / статические тела, слои столкновений, соединения, контроллер персонажа, рейкасты, запросы перекрытия и протягивания формы, события столкновений, пикинг по отрисованным мешам, навигация (сетка проходимости, пути, агенты) |
 | **Ship** | `spark build` упаковывает игру в **один exe** (+ zip). Сохранения, полноэкранный режим, иконка окна, сплэш |
-| **Tools** | `spark check` (headless-отчёт об ошибках, `--json`), `spark test` (сценарные тесты со снимками), `spark new --template 3d\|2d\|empty\|scene\|platformer\|topdown\|puzzle\|fps\|multiplayer\|app`, `spark screenshot / inspect / diagnose / map / logs / profile / bench / golden / diff / state-diff / replay / assets / import / schema`, `spark mcp` (инструменты для ИИ-агентов), `spark docs`, [Spark Editor](#spark-editor), Discord Rich Presence |
+| **Tools** | `spark check` (headless-отчёт об ошибках, `--json`), `spark test` (сценарные тесты со снимками), `spark new --list-templates`, `spark screenshot / inspect / diagnose / map / logs / profile / bench / golden / diff / state-diff / replay / assets / import / schema`, `spark mcp` (инструменты для ИИ-агентов), `spark docs`, [Spark Editor](#spark-editor), Discord Rich Presence |
 
 ## Установка
 
-Опубликованного архива для 1.0.0 пока нет: desktop-гейт собирает по одному архиву на платформу и кладёт его вместе с
-`.sha256` в `target/release-gate/` ([docs/dev/RELEASING.md](docs/dev/RELEASING.md)), а hosted CI заблокирован по оплате,
-поэтому release-workflow не запускается и ничего не выкладывает. В самом свежем релизе на GitHub лежит архив 0.1.0 для
-Windows без контрольной суммы. Остаётся собрать из исходников ([Сборка из исходников](#сборка-из-исходников)) или взять
-`spark-windows-x64.zip` из прогона desktop-гейта на своей машине и проверить его в PowerShell:
+Сейчас Spark распространяется [в исходниках](#сборка-из-исходников). Чтобы собрать архив для Windows, запусти
+[desktop-гейт](docs/dev/RELEASING.md). После успешного прогона в `target/release-gate/` появятся
+`spark-windows-x64.zip` и его контрольная сумма. Проверь архив в PowerShell.
 
 ```powershell
 Get-FileHash .\spark-windows-x64.zip -Algorithm SHA256
@@ -86,17 +84,20 @@ Get-FileHash .\spark-windows-x64.zip -Algorithm SHA256
 Проверенного архива для Linux и macOS пока нет; для них — сборка из исходников ([Платформы](#платформы)).
 
 Распакуй архив, например в `%LOCALAPPDATA%\Spark\bin` (на Windows) или `~/.local/bin`, если собрал его на Linux или
-macOS, и добавь папку
-в свой `PATH`. `spark` и `spark-editor` (на Windows оба с расширением `.exe`) должны лежать в ней вместе.
+macOS, и добавь папку в свой `PATH`. `spark` и `spark-editor` (на Windows оба с расширением `.exe`) должны лежать в ней вместе.
 
-В предварительной версии `spark update` отключён. Для обновления проверь и распакуй новый архив в отдельную
+Если используешь установщик, он сверит версии и ревизии CLI и редактора до замены файлов. У старых сборок без
+ревизий сравниваются только версии. Для архива без редактора задай `SPARK_CLI_ONLY=1` и выбери через `SPARK_BIN`
+папку, в которой нет установленного редактора.
+
+Команда `spark update` обновляет пакеты проекта. Самообновление движка (`spark update --self`) отключено. Для обновления проверь и распакуй новый архив в отдельную
 папку, затем поменяй `PATH`. Так прежняя версия останется доступной. Контрольная сумма выявляет повреждение
 архива, но не подмену релиза. Бинарники не подписаны, поэтому система может предупредить о неизвестном издателе.
 
 Открой новый терминал:
 
 ```
-spark new mygame          # рабочая игра в рекомендуемой структуре (--template 3d|2d|empty)
+spark new mygame          # рабочая игра в рекомендуемой структуре (spark new --list-templates)
 spark mygame              # запуск; правишь любой файл — игра перезагружается
 spark check mygame        # найти ошибки в скриптах без окна (скрипты / ИИ-агенты; --json)
 spark test mygame         # сценарные тесты tests/*.luau, headless
@@ -104,7 +105,8 @@ spark build mygame        # dist/mygame(.exe) — один файл, всё вн
 spark editor              # открыть Spark Editor
 ```
 
-`spark --version` печатает точную версию движка (`spark 1.0.0` в этой предварительной версии).
+`spark --version` показывает версию движка и SHA коммита в сборках desktop-гейта.
+`spark new --list-templates` выводит шаблоны, доступные в этой сборке.
 О работе в редакторе см. [Spark Editor](#spark-editor).
 
 ### Платформы
@@ -133,6 +135,8 @@ Windows остаётся поддерживаемой целью, а Linux и ma
 ### Сборка из исходников
 
 Для движка и команды `spark` нужен [Rust](https://rustup.rs) 1.89+ (для Spark Editor — 1.95+, см. ниже).
+В Windows установи рабочую нагрузку «Разработка классических приложений на C++» из Visual Studio Build Tools
+с заголовками и библиотеками MSVC x64 и Windows SDK. Если Cargo не находит инструменты, запусти x64 Developer PowerShell.
 На Linux ещё dev-пакеты для звука, геймпадов и клавиатуры, плюс инструменты headless-проверки:
 
 ```sh
@@ -218,7 +222,7 @@ cargo run -p hello                        # то же самое на чисто
 spark path/to/game [флаги]              запустить игру (папка с main.luau или файл .luau)
 spark editor [path/to/game]             открыть Spark Editor (игру или экран приветствия)
 spark new path/to/game                  новая игра в рекомендуемой структуре: main.luau, src/, assets/, game.toml, AGENTS.md, docs/
-      [--template 3d|2d|empty|scene|platformer|topdown|puzzle|fps|multiplayer|app]   шаблон (по умолчанию 3d)
+      [--template NAME]   шаблон (по умолчанию 3d)
 spark docs path/to/game                 записать справку по API + AGENTS.md (для ИИ-агентов) в игру
 spark serve path/to/game [--port N] [--public]   запустить игру выделенным сервером (без окна и GPU)
 spark build path/to/game [--out DIR] [--loose] [--no-zip] [--json]   один исполняемый файл, всё внутри (+ .zip / .tar.gz)
@@ -271,7 +275,8 @@ spark install [--locked | --recover]      разложить пакеты из g
 spark packages [--json]                   список пакетов и совпадают ли они со spark.lock
 spark mcp                                 сервер Model Context Protocol (stdio) для ИИ-агентов
 spark licenses                            уведомления о сторонних лицензиях
-spark update [version]                    самообновление отключено в предварительной версии; ставь релиз вручную
+spark update [NAME]                       обновить пакеты проекта
+spark update --self [version]                    самообновление отключено в предварительной версии; ставь релиз вручную
 spark --version
 ```
 
@@ -316,7 +321,7 @@ spark --version
 
 ## Статус
 
-Движок сообщает версию **1.0.0** (`spark --version`). 1.0 — первая стабильная линейка: внутри 1.x API Luau
+Предварительная сборка для Windows сообщает версию движка **1.0.0** (`spark --version`). Внутри 1.x API Luau
 остаётся обратно совместимым, а ломающее изменение повышает мажорную версию ([CHANGELOG.md](CHANGELOG.md)). `spark docs`
 держит справку по API и `AGENTS.md` игры в актуальном состоянии, а `spark check` сообщает о несовпадении версии в
 `game.toml` в разделе `notes` (`spark doctor` тоже).

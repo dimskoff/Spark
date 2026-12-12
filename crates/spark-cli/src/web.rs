@@ -17,12 +17,28 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::dist::{Stage, collect, file_name};
+use crate::dist::{Stage, collect, existing_target, file_name, mark_output, marked_output, prepare_output_root};
 use crate::manifest::Manifest;
 use crate::util;
 
 /// The `wasm-bindgen` release the bindings are built for. Its CLI must match the crate the engine depends on.
 const WASM_BINDGEN_VERSION: &str = "0.2.129";
+
+const WEB_OWNER: &str = "spark.web-export/1\n";
+
+fn check_web_target(game: &Path, out_root: &Path, name: &str) -> Result<(), String> {
+    if game == out_root {
+        return Err("the game folder cannot be its own export directory; choose --out dist".into());
+    }
+    let target = out_root.join(name);
+    if existing_target(game, &target)?.is_some() && !marked_output(&target, WEB_OWNER) {
+        return Err(format!(
+            "'{}' has no valid Spark Web export marker. Older exports and unrelated folders are left alone; choose a new empty directory with --out",
+            target.display()
+        ));
+    }
+    Ok(())
+}
 
 /// Initial linear memory: V8 stalls when a module this size grows its heap after startup on some drivers, so the
 /// export reserves enough for a small game up front. See the memory notes in `crates/spark-web/src/lib.rs`.
@@ -208,13 +224,8 @@ fn build(args: &[String]) -> Result<Report, String> {
         manifest.title.clone().unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("game".into()));
     let name = format!("{}-web", file_name(&title));
     let out_root = out.unwrap_or_else(|| dir.join("dist"));
-    std::fs::create_dir_all(&out_root).map_err(|e| format!("cannot create '{}': {e}", out_root.display()))?;
-    let out_root = out_root.canonicalize().map_err(|e| format!("cannot open '{}': {e}", out_root.display()))?;
-    let target = out_root.join(&name);
-    // Anything but an earlier export under this name belongs to the user.
-    if target.symlink_metadata().is_ok() && !(target.is_dir() && target.join("files.json").is_file()) {
-        return Err(format!("'{}' exists and is not a `spark build --web` export; move it away", target.display()));
-    }
+    let out_root = prepare_output_root(&out_root)?;
+    check_web_target(&dir, &out_root, &name)?;
 
     let root = source_root()?;
     let emsdk = emsdk()?;
@@ -268,6 +279,9 @@ fn build(args: &[String]) -> Result<Report, String> {
         .map_err(|e| format!("cannot write index.html: {e}"))?;
     std::fs::write(folder.join("bootstrap.js"), BOOTSTRAP_JS).map_err(|e| format!("cannot write bootstrap.js: {e}"))?;
 
+    mark_output(&folder, WEB_OWNER)?;
+    // Compilation may take several minutes. Do not rely on the preflight alone.
+    check_web_target(&dir, &out_root, &name)?;
     stage.publish(&out_root, std::slice::from_ref(&name))?;
     Ok(Report { out: out_root.join(&name), files: names.len(), wasm_bytes })
 }
@@ -343,18 +357,44 @@ fn wasm_bindgen() -> Result<PathBuf, String> {
     ))
 }
 
+/// Cargo runs from the source checkout, which need not be the caller's game directory.
+fn web_target_dir(root: &Path, configured: Option<PathBuf>) -> PathBuf {
+    root.join(configured.unwrap_or_else(|| PathBuf::from("target/web")))
+}
+
+/// Trust an artifact reported by this invocation (including a Cargo cache hit), not an old
+/// module that happens to exist. JSON mode also moves rustc's diagnostics to stdout.
+fn web_build_output(root: &Path, stdout: &[u8]) -> (Option<PathBuf>, String) {
+    let mut wasm = None;
+    let mut diagnostics = String::new();
+    for line in stdout.split(|&b| b == b'\n') {
+        let Ok(message) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
+        if let Some(rendered) = message["message"]["rendered"].as_str() {
+            diagnostics.push_str(rendered);
+        }
+        if message["reason"] == "compiler-artifact"
+            && message["target"]["name"] == "spark_web"
+            && let Some(files) = message["filenames"].as_array()
+            && let Some(path) = files.iter().filter_map(|f| f.as_str()).find(|name| name.ends_with(".wasm"))
+        {
+            wasm = Some(root.join(path));
+        }
+    }
+    (wasm, diagnostics)
+}
+
 /// Builds `spark-web` for `wasm32-unknown-unknown` and returns the module path. Luau is C++ with exceptions, so
 /// Emscripten's clang compiles it and the Emscripten sysroot supplies the C/C++ runtime; `CRATE_CC_NO_DEFAULTS`
 /// stops the `cc` crate from adding flags the bare wasm target rejects.
 fn compile(root: &Path, emsdk: &Path) -> Result<PathBuf, String> {
     let emscripten = emsdk.join("upstream/emscripten");
-    let target_dir = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target/web"));
+    let target_dir = web_target_dir(root, std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from));
     let sysroot = emscripten.join("cache/sysroot/lib/wasm32-emscripten");
     let cxxflags = "-std=c++17 -fexceptions -fwasm-exceptions -O1";
     let mut cmd = Command::new("cargo");
     cmd.current_dir(root)
-        .args(["rustc", "-p", "spark-web", "--target", "wasm32-unknown-unknown", "-j", "2"])
-        .env("CARGO_TARGET_DIR", &target_dir)
+        .args(["rustc", "--locked", "--message-format=json", "-p", "spark-web", "--target", "wasm32-unknown-unknown", "-j", "2"])
+        .env("CARGO_TARGET_DIR", target_dir)
         .env("CC_wasm32_unknown_unknown", emscripten.join(emxx()))
         .env("CXX_wasm32_unknown_unknown", emscripten.join(emxx()))
         .env("AR_wasm32_unknown_unknown", emscripten.join(emar()))
@@ -368,11 +408,12 @@ fn compile(root: &Path, emsdk: &Path) -> Result<PathBuf, String> {
         .arg(format!("-Lnative={}", sysroot.display()))
         .args(["-lstatic=c", "-lstatic=c++abi-legacyexcept", "-lstatic=unwind-legacyexcept"]);
     let output = cmd.output().map_err(|e| format!("cannot run cargo: {e}"))?;
+    let (wasm, diagnostics) = web_build_output(root, &output.stdout);
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("the engine did not compile ({})\n{}", output.status, util::tail(&stderr, 40)));
+        let detail = format!("{}\n{diagnostics}", String::from_utf8_lossy(&output.stderr));
+        return Err(format!("the engine did not compile ({})\n{}", output.status, util::tail(&detail, 40)));
     }
-    let wasm = target_dir.join("wasm32-unknown-unknown/debug/spark_web.wasm");
+    let wasm = wasm.ok_or("cargo finished without reporting the spark-web WebAssembly module")?;
     if !wasm.is_file() {
         return Err(format!("cargo finished but '{}' is missing", wasm.display()));
     }
@@ -412,6 +453,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn web_export_uses_only_the_module_cargo_reported_for_this_build() {
+        let root = std::env::temp_dir().join("Spark sources");
+        let absolute = std::env::temp_dir().join("other target");
+        assert_eq!(web_target_dir(&root, None), root.join("target/web"));
+        assert_eq!(web_target_dir(&root, Some("target".into())), root.join("target"));
+        assert_eq!(web_target_dir(&root, Some(absolute.clone())), absolute);
+        let other = br#"{"reason":"compiler-artifact","target":{"name":"other"},"filenames":["old.wasm"]}"#;
+        assert!(web_build_output(&root, other).0.is_none());
+        let log = br#"{"reason":"compiler-message","message":{"rendered":"diagnostic\n"}}
+{"reason":"compiler-artifact","target":{"name":"spark_web"},"fresh":true,"filenames":["x.rlib","cache/spark_web.wasm"]}"#;
+        let (module, diagnostics) = web_build_output(&root, log);
+        assert_eq!(module, Some(root.join("cache/spark_web.wasm")));
+        assert_eq!(diagnostics, "diagnostic\n");
+    }
+
+    #[test]
     fn the_page_escapes_the_title() {
         assert_eq!(escape_html("Tom & <Jerry>'s"), "Tom &amp; &lt;Jerry&gt;&#39;s");
     }
@@ -424,6 +481,41 @@ mod tests {
         let start = BOOTSTRAP_JS.find("await spark_web_start(").expect("start");
         assert!(begin < add && add < start, "constructors must run before the game starts");
         assert!(BOOTSTRAP_JS.contains("files.json") && BOOTSTRAP_JS.contains("spark_web_bg.wasm"));
+    }
+
+    #[test]
+    fn web_replacement_requires_the_exact_owner_and_never_targets_the_source() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let tmp = std::env::temp_dir().canonicalize().unwrap().join(format!("spark-web-owner-{}-{stamp}", std::process::id()));
+        std::fs::create_dir(&tmp).unwrap();
+        let name = "demo-web";
+        let game = tmp.join(name);
+        std::fs::create_dir(&game).unwrap();
+        std::fs::write(game.join("files.json"), "[]").unwrap();
+        assert!(check_web_target(&game, &tmp, name).is_err());
+        assert!(check_web_target(&game, &game, name).is_err());
+        let out = prepare_output_root(&game.join("dist")).unwrap();
+        let target = out.join(name);
+        check_web_target(&game, &out, name).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("files.json"), "[]").unwrap();
+        assert!(check_web_target(&game, &out, name).unwrap_err().contains("--out"));
+        mark_output(&target, WEB_OWNER).unwrap();
+        check_web_target(&game, &out, name).unwrap();
+        assert!(check_web_target(&target.join("game"), &out, name).is_err());
+        assert!(!marked_output(&target, "spark.other/1\n"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(&target, out.join("linked")).unwrap();
+            assert!(check_web_target(&game, &out, "linked").is_err());
+            assert!(prepare_output_root(&out.join("linked/child")).is_err());
+            let fake = out.join("fake");
+            std::fs::create_dir(&fake).unwrap();
+            symlink(target.join(crate::dist::OWNER_FILE), fake.join(crate::dist::OWNER_FILE)).unwrap();
+            assert!(check_web_target(&game, &out, "fake").is_err());
+        }
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]

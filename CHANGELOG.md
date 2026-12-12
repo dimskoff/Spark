@@ -1,6 +1,6 @@
 # Changelog
 
-Spark 1.0 is the first stable line: within 1.x the Luau API stays backward compatible, and a breaking change bumps the major version. After installing a new Spark version, run `spark docs .` in your game,
+Spark 1.x keeps the Luau API backward compatible. A breaking change bumps the major version. After installing a new Spark version, run `spark docs .` in your game,
 read the entries below for your old version and the new one, fix the code, then raise `spark = "..."` in `game.toml`.
 `spark check` reports a version mismatch under `notes`.
 
@@ -8,9 +8,15 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### CLI
 
+- `spark new --list-templates` lists the installed starter templates. `spark --version --json` reports the engine
+  version and the source revision embedded in release builds. `spark schema` reports its schema version and the
+  same source revision.
 - Luau games and packed players accept `--save-file PATH` for isolated persistence, including when run headless.
   The slot has its own `.storage` directory and reports write failures on exit. Save migrations reject direct
   writes inside a step to keep rollback atomic. `save.delete` now documents its existing boolean result.
+- `spark build` refuses to replace unrelated output, including folders that resemble a Web export or macOS app.
+  Keep the hidden build markers in the output directory. If an archive was edited, moved or produced by an older
+  build without a receipt, choose a fresh `--out` folder. `--no-zip` leaves the existing archive alone.
 
 ### Rendering
 

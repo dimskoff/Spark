@@ -66,15 +66,13 @@ Spark does not try to compete with Unity, Unreal or Godot. It has a different jo
 | **Events** | events with priorities, one-shot listeners, per-object events, deferred events, collision events |
 | **Physics** | rapier3d: dynamic / kinematic / static bodies, collision layers, joints, character controller, raycasts, overlap and sweep queries, collision events, picking against rendered meshes, navigation (walkable grid, paths, agents) |
 | **Ship** | `spark build` packs the game into **one executable** (+ zip). Save files, fullscreen, window icon, splash |
-| **Tools** | `spark check` (headless error report, `--json`), `spark test` (scenario tests with snapshots), `spark new --template 3d\|2d\|empty\|scene\|platformer\|topdown\|puzzle\|fps\|multiplayer\|app`, `spark screenshot / inspect / diagnose / map / logs / profile / bench / golden / diff / state-diff / replay / assets / import / schema`, `spark mcp` (tools for AI agents), `spark docs`, [Spark Editor](#spark-editor), Discord Rich Presence |
+| **Tools** | `spark check` (headless error report, `--json`), `spark test` (scenario tests with snapshots), `spark new --list-templates`, `spark screenshot / inspect / diagnose / map / logs / profile / bench / golden / diff / state-diff / replay / assets / import / schema`, `spark mcp` (tools for AI agents), `spark docs`, [Spark Editor](#spark-editor), Discord Rich Presence |
 
 ## Install
 
-Spark 1.0.0 has no published archive yet. The desktop gate builds one archive per platform and writes it, with its
-`.sha256`, into `target/release-gate/` ([docs/dev/RELEASING.md](docs/dev/RELEASING.md)); hosted CI is billing-blocked, so
-the release workflow cannot run and nothing is uploaded. The newest GitHub release still carries the 0.1.0 Windows
-archive and has no checksum. Use one of these instead: build from source ([Build from source](#build-from-source)), or
-take `spark-windows-x64.zip` from a desktop-gate run on your own machine and check it with:
+Spark is currently distributed from [source](#build-from-source). To make a Windows preview archive, run the
+[desktop gate](docs/dev/RELEASING.md) and take `spark-windows-x64.zip` and its checksum from `target/release-gate/`
+after the gate passes. Verify the archive with PowerShell.
 
 ```powershell
 Get-FileHash .\spark-windows-x64.zip -Algorithm SHA256
@@ -87,14 +85,18 @@ macOS. Linux and macOS have no verified archive yet; build from source for them 
 Extract the archive into a folder such as `%LOCALAPPDATA%\Spark\bin` (on Windows) or `~/.local/bin` once you have
 built it on Linux or macOS, and add it to your user `PATH`. Keep `spark` and `spark-editor` (both `.exe` on Windows) together in that folder.
 
-`spark update` is disabled in the preview. To update, verify and unpack the new archive into a separate folder
+The optional installers compare both versions and revisions before replacing either executable. A legacy pair without
+revisions is compared by version only. To install a CLI-only archive, set `SPARK_CLI_ONLY=1` and choose a `SPARK_BIN`
+without an installed editor.
+
+`spark update` updates project packages. Engine self-update (`spark update --self`) is disabled in the preview. To update, verify and unpack the new archive into a separate folder
 before switching your `PATH`, so the previous version stays available. The archive's `.sha256` detects corruption,
 not a compromised release. The binaries are not code-signed, and your OS may warn about an unknown publisher.
 
 Open a new terminal, then:
 
 ```
-spark new mygame          # a working game in the recommended layout (--template 3d|2d|empty)
+spark new mygame          # a working game in the recommended layout (spark new --list-templates)
 spark mygame              # run it; edit any file and it reloads
 spark check mygame        # find script errors without a window (scripts / AI agents; --json)
 spark test mygame         # scenario tests in tests/*.luau, headless
@@ -102,7 +104,8 @@ spark build mygame        # dist/mygame(.exe) - one file with everything inside
 spark editor              # open Spark Editor
 ```
 
-`spark --version` prints the exact engine version (`spark 1.0.0` for this preview). See
+`spark --version` reports the engine version and, in a desktop-gate build, the source commit.
+`spark new --list-templates` lists the templates available in that build. See
 [Spark Editor](#spark-editor) for the editing workflow.
 
 ### Platforms
@@ -131,6 +134,8 @@ XPLAT-01 in [docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks); the external bl
 ### Build from source
 
 The engine and the `spark` command line need [Rust](https://rustup.rs) 1.89+ (Spark Editor needs 1.95+, see below).
+On Windows, install the Visual Studio Build Tools Desktop development with C++ workload with the x64 MSVC
+headers and libraries and a Windows SDK. Use an x64 Developer PowerShell if Cargo cannot locate the tools.
 On Linux also the development packages for audio, gamepads and keyboard, plus the headless verification tools:
 
 ```sh
@@ -217,7 +222,7 @@ After updating the engine, `spark docs mygame` refreshes the API reference insid
 spark path/to/game [flags]              run a game (folder with main.luau, or the .luau file)
 spark editor [path/to/game]             open Spark Editor (the game, or the welcome screen)
 spark new path/to/game                  new game with the recommended layout: main.luau, src/, assets/, game.toml, AGENTS.md, docs/
-      [--template 3d|2d|empty|scene|platformer|topdown|puzzle|fps|multiplayer|app]   template (default 3d)
+      [--template NAME]   template (default 3d)
 spark docs path/to/game                 write the API docs + AGENTS.md (for AI agents) into a game
 spark serve path/to/game [--port N] [--public]   run the game as a dedicated server (no window or GPU)
 spark build path/to/game [--out DIR] [--loose] [--no-zip] [--json]   one executable with everything inside (+ .zip / .tar.gz)
@@ -270,7 +275,8 @@ spark install [--locked | --recover]      vendor the packages of game.toml, or r
 spark packages [--json]                   list the packages and whether they match spark.lock
 spark mcp                                 Model Context Protocol server on stdio (for AI agents)
 spark licenses                            print the third-party license notices
-spark update [version]                    self-update is disabled in this preview; install releases manually
+spark update [NAME]                       update project packages
+spark update --self [version]                    self-update is disabled in this preview; install releases manually
 spark --version
 ```
 
@@ -320,7 +326,7 @@ Conventions: Y-up, right-handed, 1 unit = 1 meter, objects look along -Z, radian
 
 ## Status
 
-The engine reports **1.0.0** (`spark --version`). 1.0 is the first stable line: within 1.x the Luau API stays
+The Windows preview reports engine version **1.0.0** (`spark --version`). Within 1.x the Luau API stays
 backward compatible and a breaking change bumps the major version ([CHANGELOG.md](CHANGELOG.md)). `spark docs` keeps a
 game's API reference and `AGENTS.md` in sync with the engine, and `spark check` reports a `game.toml` version mismatch
 under `notes` (`spark doctor` reports it too).

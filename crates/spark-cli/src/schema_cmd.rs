@@ -150,7 +150,9 @@ pub fn schema() -> Value {
     json!({
         "command": "schema",
         "ok": true,
+        "schema_version": 1,
         "engine": engine::VERSION,
+        "revision": engine::BUILD_REVISION,
         "components": components,
         "events": names(engine::script::BUILTIN_EVENTS),
         "callbacks": names(engine::script::CALLBACKS),

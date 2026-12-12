@@ -59,6 +59,11 @@ if [ -n "$(git status --porcelain)" ]; then
 fi
 
 sha=$(git rev-parse HEAD)
+# The harness is a separate workspace: the desktop lock check does not cover it.
+cargo +nightly metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml >/dev/null || {
+    echo "the harness lock is stale or unavailable; resolve it before recording evidence" >&2
+    exit 2
+}
 evidence="$root/target/evidence/fuzz/$sha"
 mkdir -p "$evidence"
 
@@ -86,6 +91,11 @@ for target in $targets; do
     fi
     grep -E '^Done [0-9]+ runs|stat::number_of_executed_units' "$log" | tail -n 2 || true
 done
+
+if [ "$(git rev-parse HEAD)" != "$sha" ] || [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+    echo "tracked inputs changed during the run; these logs cannot certify $sha" >&2
+    exit 1
+fi
 
 echo "fuzz: all targets ran ${seconds}s without a crash [$sha]"
 echo "logs: $evidence"

@@ -40,6 +40,10 @@ pub fn run_docs(args: &[String]) -> i32 {
 }
 
 pub fn run(args: &[String]) -> i32 {
+    if matches!(args, [flag] if flag == "--list-templates") {
+        println!("{}", Template::NAMES.join("\n"));
+        return 0;
+    }
     match create(args) {
         Ok(dir) => {
             println!("spark new: created {}", dir.display());
@@ -55,8 +59,7 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 fn create(args: &[String]) -> Result<PathBuf, String> {
-    const USAGE: &str =
-        "usage: spark new path/to/game [--template 3d|2d|empty|scene|platformer|topdown|puzzle|fps|multiplayer|app|racing|thirdperson]";
+    const USAGE: &str = "usage: spark new path/to/game [--template NAME]\n       spark new --list-templates";
     let mut kind = Template::default();
     let mut path = None;
     let mut it = args.iter();
@@ -149,20 +152,13 @@ mod tests {
 
     #[test]
     fn every_template_passes_spark_check() {
-        for (flag, extra) in [
-            ("3d", "src/player.luau"),
-            ("2d", "game.toml"),
-            ("empty", "game.toml"),
-            ("scene", "scenes/main.scene"),
-            ("platformer", "game.toml"),
-            ("topdown", "game.toml"),
-            ("puzzle", "game.toml"),
-            ("fps", "game.toml"),
-            ("multiplayer", "tests/duel.luau"),
-            ("app", "game.toml"),
-            ("racing", "game.toml"),
-            ("thirdperson", "game.toml"),
-        ] {
+        for &flag in Template::NAMES {
+            let extra = match flag {
+                "3d" => "src/player.luau",
+                "scene" => "scenes/main.scene",
+                "multiplayer" => "tests/duel.luau",
+                _ => "game.toml",
+            };
             let dir = std::env::temp_dir().join(format!("spark-new-{flag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             let args = vec!["--template".to_string(), flag.to_string(), dir.to_string_lossy().into_owned()];
