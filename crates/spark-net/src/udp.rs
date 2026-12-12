@@ -364,12 +364,16 @@ impl Udp {
         let _ = self.socket.send_to(bytes, to);
     }
 
-    fn flush_delayed(&mut self, now: Instant) {
+    fn flush_delayed(&mut self, now: Instant, closing: Option<SocketAddr>) {
         let Some((_, _, delayed)) = &mut self.conditioner else { return };
         let mut due = Vec::new();
         let mut i = 0;
         while i < delayed.len() {
-            if delayed[i].due <= now { due.push(delayed.swap_remove(i)) } else { i += 1 }
+            if delayed[i].due <= now || Some(delayed[i].to) == closing {
+                due.push(delayed.swap_remove(i));
+            } else {
+                i += 1;
+            }
         }
         due.sort_by_key(|d| d.due);
         for d in due {
@@ -734,7 +738,9 @@ impl Udp {
                 }
             }
             if let Some(reason) = dead {
-                self.conns.remove(&peer);
+                // The reverse direction can still work. Tell the other side to
+                // start its reconnect window rather than waiting another TIMEOUT.
+                self.disconnect(peer, reason);
                 self.events.push(TransportEvent::Disconnected(peer, reason.into()));
                 continue;
             }
@@ -742,7 +748,7 @@ impl Udp {
                 self.send_datagram(peer, &d, now);
             }
         }
-        self.flush_delayed(now);
+        self.flush_delayed(now, None);
     }
 }
 
@@ -796,7 +802,7 @@ impl Transport for Udp {
 
     fn disconnect(&mut self, peer: PeerId, reason: &str) {
         let now = Instant::now();
-        if self.conns.contains_key(&peer) {
+        if let Some(address) = self.conns.get(&peer).map(|c| c.addr) {
             let mut d = vec![BYE];
             d.extend_from_slice(reason.as_bytes());
             // A BYE may be lost: sent three times (the peer times out otherwise).
@@ -804,7 +810,8 @@ impl Transport for Udp {
                 self.send_datagram(peer, &d, now);
             }
             self.conns.remove(&peer);
-            self.flush_delayed(now + Duration::from_secs(60));
+            // Closing a conditioned link must not fast-forward other players.
+            self.flush_delayed(now, Some(address));
         }
     }
 

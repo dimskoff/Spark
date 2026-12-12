@@ -1,6 +1,6 @@
 # Saving, window and platform
 
-> Saving and isolated `--save-file` slots, platforms, the window, the debug overlay and remaining globals.
+> Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.
 
 Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
@@ -18,6 +18,11 @@ Changes are written once at the end of the frame, by a background thread
 (atomically, so a crash never leaves a half-written file; a slow disk does not stall the game), and on exit;
 `save.flush()` writes immediately and waits for the disk. A damaged file is backed up as `<path>.bak`,
 then `<path>.bak2`, etc., without overwriting earlier backups.
+
+A running game compares its slot with the revision it loaded or last saved. If another Spark process saves
+first, the stale writer stops replacing that slot. `save.flush()` raises a conflict; this game's edits remain
+in memory only. Reopen the game to load the winning file. Use a different `--save-file` per local player
+when testing multiplayer. This is a conflict check between Spark writers, not a way to merge two saves.
 
 - `save.set(key, value)` - numbers, strings, booleans, vectors and (nested) tables of them; `nil` deletes. Keys may be texts and
   numbers (also with gaps) and come back as what they were; NaN and infinity are errors
@@ -145,7 +150,7 @@ save.migrate(version: number, steps: { [number]: (data: { [string]: any }) -> { 
 - `has`: Whether this slot contains the key.
 - `delete`: Remove a key and return whether it was present.
 - `clear`: Remove game keys but keep the migration version.
-- `flush`: Finish outstanding writes synchronously; an I/O failure raises an error.
+- `flush`: Wait for writes. Raises on I/O failure or if another player changed this slot on disk.
 - `path`: The file backing this slot, or nil for an in-memory headless run.
 - `version`: the data version stored with the save (0 for a save that never ran save.migrate)
 - `migrate`: upgrades old saves: the function steps[v] gets the data and turns version v-1 into v (change data in place or return a new table); runs the missing steps in order, all or nothing, and stores `version`. A save from a newer game is an error and is never overwritten

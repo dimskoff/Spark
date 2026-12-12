@@ -12,6 +12,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use mlua::{Lua, Table, Value};
 use serde_json::{Map, Number, Value as Json};
+use spark_core::file_tx::{self, Revision, SaveError};
 
 use crate::convert::*;
 
@@ -45,8 +46,7 @@ struct Store {
     path: Option<PathBuf>,
     data: RefCell<Map<String, Json>>,
     migrating: Rc<Cell<bool>>,
-    /// The save file exists but could not be read, or was written by a newer version of the game: nothing is written
-    /// over it (the error of every attempt).
+    /// Unreadable, newer than this game, or changed by another writer: never overwrite it in this run.
     unreadable: RefCell<Option<String>>,
     /// Changed since the last write. `save.set` in a loop costs one write per frame, not per call.
     dirty: std::cell::Cell<bool>,
@@ -73,8 +73,10 @@ struct Shared {
     next: Option<(PathBuf, String, u64)>,
     /// Number of the last text that was written, or that failed.
     done: u64,
-    /// The error of the last failed write (taken by the game).
-    failed: Option<String>,
+    /// Exact bytes loaded or last committed by this writer. None means the slot must not exist.
+    revision: Option<Revision>,
+    /// Transient failures are taken by the game. A revision conflict permanently blocks queued jobs.
+    failed: Option<SaveError>,
     quit: bool,
 }
 
@@ -98,10 +100,7 @@ impl Writer {
         self.sent.set(n);
         if self.thread.is_none() {
             // No thread (the system refused one): write here.
-            let r = write_atomic(&path, text.as_bytes());
-            let mut s = lock(&self.shared.0);
-            s.done = n;
-            s.failed = r.err();
+            write_job(&self.shared.0, &path, &text, n);
             return n;
         }
         let (m, cv) = &*self.shared;
@@ -119,10 +118,6 @@ impl Writer {
         }
     }
 
-    fn take_error(&self) -> Option<String> {
-        lock(&self.shared.0).failed.take()
-    }
-
     fn stop(&mut self) {
         let (m, cv) = &*self.shared;
         lock(m).quit = true;
@@ -135,6 +130,29 @@ impl Writer {
 
 fn lock(m: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Only one writer runs at a time. Pick the revision when the job starts, not when it is queued:
+/// frames may be coalesced, or a previous write may still be in flight. Never hold the frame lock during I/O.
+fn write_job(m: &Mutex<Shared>, path: &Path, text: &str, n: u64) {
+    let expected = {
+        let mut s = lock(m);
+        if matches!(s.failed, Some(SaveError::Conflict { .. })) {
+            s.done = n;
+            return;
+        }
+        s.revision
+    };
+    let written = write_atomic(path, expected, text.as_bytes());
+    let mut s = lock(m);
+    s.done = n;
+    match written {
+        Ok(revision) => {
+            s.revision = Some(revision);
+            s.failed = None;
+        }
+        Err(e) => s.failed = Some(e),
+    }
 }
 
 fn write_loop(shared: &(Mutex<Shared>, Condvar)) {
@@ -152,22 +170,36 @@ fn write_loop(shared: &(Mutex<Shared>, Condvar)) {
                 s = cv.wait(s).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let r = write_atomic(&path, text.as_bytes());
-        let mut s = lock(m);
-        s.done = n;
-        s.failed = r.err();
+        write_job(m, &path, &text, n);
         cv.notify_all();
     }
 }
 
 impl Store {
-    /// End of frame: hands the changed data to the writer thread. A failed write (disk full, file locked by an
-    /// antivirus...) does not stop the game: it is logged and retried after [`RETRY`], the data stays in memory.
+    fn writer_error(&self) -> Option<String> {
+        let mut s = lock(&self.writer.shared.0);
+        if let Some(SaveError::Conflict { path, .. }) = &s.failed {
+            let msg = format!("save: conflict: '{}' changed on disk; this game's changes are kept in memory only", path.display());
+            *self.unreadable.borrow_mut() = Some(msg.clone());
+            return Some(msg);
+        }
+        s.failed.take().map(|e| format!("save: {e}"))
+    }
+
+    /// End of frame: transient failures (disk full, file locked by an antivirus...) are retried
+    /// after [`RETRY`]. A conflict never retries against another instance's progress.
     fn flush_frame(&mut self) {
-        if let Some(e) = self.writer.take_error() {
+        if self.unreadable.borrow().is_some() {
+            return;
+        }
+        if let Some(e) = self.writer_error() {
+            self.dirty.set(true);
+            if self.unreadable.borrow().is_some() {
+                log::error!("{e}");
+                return;
+            }
             log::error!("{e} (retrying in {} s; the data is kept in memory)", RETRY.as_secs());
             self.retry_at.set(Some(spark_core::clock::Instant::now() + RETRY));
-            self.dirty.set(true);
         }
         if self.retry_at.get().is_some_and(|t| spark_core::clock::Instant::now() < t) {
             return;
@@ -191,7 +223,7 @@ impl Store {
             self.writer.send(path, text);
         }
         self.writer.wait(self.writer.sent.get());
-        match self.writer.take_error() {
+        match self.writer_error() {
             Some(e) => {
                 self.dirty.set(true);
                 Err(e)
@@ -209,23 +241,25 @@ pub fn default_save_path(game: &str) -> Option<PathBuf> {
 
 /// The stored values. `Err` when the file is there but cannot be read (no permission, locked by another program): the
 /// game runs with an empty store that is never written, so the player's progress stays on disk.
-fn load(path: &Path) -> Result<Map<String, Json>, String> {
-    let mut bytes = spark_core::file_tx::read_optional(path);
+fn load_slot(path: &Path) -> Result<(Map<String, Json>, Option<Revision>), String> {
+    let mut bytes = file_tx::read_optional(path);
     // An antivirus or a cloud client holds the file for a moment.
     for _ in 0..10 {
         match &bytes {
             Err(e) if e.kind() != std::io::ErrorKind::InvalidInput => std::thread::sleep(std::time::Duration::from_millis(20)),
             _ => break,
         }
-        bytes = spark_core::file_tx::read_optional(path);
+        bytes = file_tx::read_optional(path);
     }
     let bytes = match bytes {
         Ok(Some(b)) => b,
-        Ok(None) => return Ok(Map::new()),
+        Ok(None) => return Ok((Map::new(), None)),
         Err(e) => return Err(format!("save: cannot read '{}': {e}; it is kept as it is and nothing is saved in this run", path.display())),
     };
+    // Never re-read the path for the baseline: a different instance may already have saved.
+    let revision = Some(Revision::of(&bytes));
     match serde_json::from_slice::<Json>(&bytes) {
-        Ok(Json::Object(m)) => Ok(m),
+        Ok(Json::Object(m)) => Ok((m, revision)),
         _ => {
             // Keep the damaged file for recovery instead of overwriting it with the next save.
             // Reserve the recovery copy atomically; never overwrite a sibling, even if a different
@@ -233,7 +267,7 @@ fn load(path: &Path) -> Result<Map<String, Json>, String> {
             let bak = backup(path, &bytes)
                 .map_err(|e| format!("save: '{}' is damaged and cannot be backed up: {e}; nothing is saved in this run", path.display()))?;
             log::warn!("save file '{}' is damaged; backed up to '{}', starting fresh", path.display(), bak.display());
-            Ok(Map::new())
+            Ok((Map::new(), revision))
         }
     }
 }
@@ -301,17 +335,14 @@ fn prepare(store: &Store) -> Result<Option<(PathBuf, String)>, String> {
 
 /// Atomic and durable: temp file, fsync, rename (then fsync of the folder on Unix), so a crash or power loss
 /// leaves either the old or the new save, never a torn one.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("save: cannot create '{}': {e}", dir.display()))?;
-    }
-    spark_core::file_tx::write_atomic(path, bytes).map_err(|e| format!("save: cannot write '{}': {e}", path.display()))?;
+fn write_atomic(path: &Path, expected: Option<Revision>, bytes: &[u8]) -> Result<Revision, SaveError> {
+    let revision = file_tx::save(path, expected, bytes)?;
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
         // Makes the rename itself durable.
         let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
     }
-    Ok(())
+    Ok(revision)
 }
 
 /// Most values one `save.set` may store (a table that shares sub-tables would otherwise blow up).
@@ -550,14 +581,16 @@ fn writable(lua: &Lua) -> LuaResult<mlua::AppDataRef<'_, Store>> {
 
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     let path = lua.app_data_ref::<SavePath>().map(|p| p.0.clone()).unwrap_or_default();
-    let (data, unreadable) = match path.as_deref().map(load) {
+    let (data, revision, unreadable) = match path.as_deref().map(load_slot) {
         Some(Err(e)) => {
             log::error!("{e}");
-            (Map::new(), Some(e))
+            (Map::new(), None, Some(e))
         }
-        Some(Ok(m)) => (m, None),
-        None => (lua.remove_app_data::<MemorySave>().unwrap_or_default().0, None),
+        Some(Ok((m, revision))) => (m, revision, None),
+        None => (lua.remove_app_data::<MemorySave>().unwrap_or_default().0, None, None),
     };
+    let writer = Writer::default();
+    lock(&writer.shared.0).revision = revision;
     lua.set_app_data(Store {
         path,
         data: RefCell::new(data),
@@ -565,7 +598,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         unreadable: RefCell::new(unreadable),
         dirty: Default::default(),
         retry_at: Default::default(),
-        writer: Writer::default(),
+        writer,
     });
 
     let save = lua.create_table()?;
@@ -642,6 +675,10 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
 mod tests {
     use super::*;
 
+    fn load(path: &Path) -> Result<Map<String, Json>, String> {
+        load_slot(path).map(|(data, _)| data)
+    }
+
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("spark-save-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -712,12 +749,54 @@ mod tests {
         for name in ["slot.dat", "slot.sav"] {
             let path = dir.join(name);
             std::fs::write(&path, name).unwrap();
-            assert!(load(&path).unwrap().is_empty());
+            let (data, revision) = load_slot(&path).unwrap();
+            assert!(data.is_empty());
             assert_eq!(std::fs::read_to_string(dir.join(format!("{name}.bak"))).unwrap(), name);
-            write_atomic(&path, br#"{"score":7}"#).unwrap();
+            write_atomic(&path, revision, br#"{"score":7}"#).unwrap();
             assert_eq!(load(&path).unwrap()["score"], 7);
         }
         assert_eq!(std::fs::read(&unrelated).unwrap(), b"private");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_instances_cannot_overwrite_a_created_or_migrated_slot_on_flush_or_exit() {
+        let dir = temp("shared");
+        let path = dir.join("slot.json");
+        let open = || {
+            let lua = Lua::new();
+            lua.set_app_data(SavePath(Some(path.clone())));
+            install(&lua, &lua.globals()).unwrap();
+            lua
+        };
+        let missing = open();
+        let owner = open();
+        owner.load("save.set('level', 4); save.flush()").exec().unwrap();
+        let stale = open();
+        owner.load("save.migrate(1, {function(data) data.level += 1 end}); save.flush()").exec().unwrap();
+        let winner = std::fs::read(&path).unwrap();
+        for (other, poll) in [(missing, true), (stale, false)] {
+            other.load("save.set('level', 99)").exec().unwrap();
+            flush_frame(&other);
+            // Both paths must report the conflict, even if a frame already collected the failure.
+            if poll {
+                let s = store(&other).unwrap();
+                s.writer.wait(s.writer.sent.get());
+                drop(s);
+                flush_frame(&other);
+            }
+            let error = other.load("save.flush()").exec().unwrap_err().to_string();
+            assert!(error.contains("save: conflict"), "{error}");
+            flush_frame(&other);
+            other.load("assert(save.get('level') == 99); save.set('level', 100); assert(not pcall(save.flush))").exec().unwrap();
+            drop(other);
+            assert_eq!(std::fs::read(&path).unwrap(), winner);
+        }
+        drop(owner);
+        let fresh = open();
+        fresh.load("assert(save.version() == 1 and save.get('level') == 5); save.set('level', 6); save.flush()").exec().unwrap();
+        drop(fresh);
+        assert_eq!(load(&path).unwrap()["level"], 6);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

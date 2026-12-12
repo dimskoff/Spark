@@ -2492,7 +2492,7 @@ declare save: {
     -- Remove game keys but keep the migration version.
     clear: () -> (),
     keys: () -> { string },
-    -- Finish outstanding writes synchronously; an I/O failure raises an error.
+    -- Wait for writes. Raises on I/O failure or if another player changed this slot on disk.
     flush: () -> (),
     -- The file backing this slot, or nil for an in-memory headless run.
     path: () -> string?,
@@ -2723,7 +2723,7 @@ declare function tr(key: string, params: { [string]: any }?): string
 
 -- Named messages between a host and its clients (UDP; ADR 0008, 0009). Handlers run at the start of the frame.
 declare net: {
-    -- This side's peer number (the host is 1, clients 2, 3, ...); nil when not connected
+    -- Peer number (host 1, clients 2, 3, ...); nil before welcome or after close. Unchanged during reconnect.
     id: number?,
     is_host: boolean,
     connected: boolean,

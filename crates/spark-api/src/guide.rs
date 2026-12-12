@@ -517,7 +517,7 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "networking",
         title: "Networking and Discord",
-        summary: "Host/join multiplayer, named messages, the dedicated server and Discord presence.",
+        summary: "Multiplayer join, peer identities, reconnects, messages, the dedicated server and Discord presence.",
         sections: &[
             section("Networking (net)", "Host/join, named messages, ownership, interpolation and the dedicated server."),
             section("Discord Rich Presence", "What the player is doing on Discord, over local IPC with no SDK."),
@@ -548,7 +548,7 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "save-misc",
         title: "Saving, window and platform",
-        summary: "Saving and isolated `--save-file` slots, platforms, the window, the debug overlay and remaining globals.",
+        summary: "Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.",
         sections: &[
             section("Saving", "Persistent key/value storage: isolated slots, migration, backups and flushing."),
             section("Platforms and versions", "The same API on Windows, Linux and macOS, and what `spark build` produces."),

@@ -8,6 +8,10 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### CLI
 
+- A stale process can no longer overwrite progress another Spark process has saved in the same slot.
+  `save.flush()` reports a conflict and leaves the losing edits in memory.
+- In the multiplayer starter, press L to leave and H/J to start again. `net.id` is nil until the welcome and
+  stays stable through a transient reconnect. Reliable corrections now queue alongside other reliable events.
 - `spark new --list-templates` lists the installed starter templates. `spark --version --json` reports the engine
   version and the source revision embedded in release builds. `spark schema` reports its schema version and the
   same source revision.

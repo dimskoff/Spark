@@ -144,7 +144,8 @@ impl Backlog {
                 if matches!(error, NetError::TooBig { .. }) {
                     return Err(error.to_string());
                 }
-                if self.blocked_since.get_or_insert_with(Instant::now).elapsed() >= RECONNECT {
+                let now = transport.now();
+                if now.duration_since(*self.blocked_since.get_or_insert(now)) >= RECONNECT {
                     return Err("too slow".into());
                 }
                 break;
@@ -187,9 +188,46 @@ enum Side {
         dial: Option<Dial>,
         lost_since: Option<Instant>,
         backlog: Backlog,
-        /// The host's tick, when it was heard, and its tick rate.
-        clock: Option<(f64, Instant, f64)>,
+        clock: Option<ClientClock>,
     },
+}
+
+/// Clock samples estimate host time at receipt. Varying delivery delay and RTT can
+/// move that estimate either way; the time presented to interpolation must not rewind.
+struct ClientClock {
+    /// Last raw host tick, independent of both latency and extrapolation.
+    sample: u64,
+    at: Instant,
+    rate: f64,
+    start: f64,
+    correction: f64,
+}
+
+impl ClientClock {
+    fn observe(clock: &mut Option<Self>, v: &Value, now: Instant, rtt: Duration) {
+        let (Some(sample), Some(rate)) = (v.get("tick").and_then(Value::as_u64), v.get("rate").and_then(Value::as_f64)) else {
+            return;
+        };
+        if rate < 0.0 {
+            return;
+        }
+        let target = sample as f64 + rtt.as_secs_f64() * 0.5 * rate;
+        // Samples are sequenced. Only a decrease of the host's raw tick (not
+        // a slow packet) starts a new timeline, e.g. after a scene reset.
+        let start = match clock {
+            Some(old) if sample >= old.sample => old.tick(now),
+            _ => target,
+        };
+        *clock = Some(Self { sample, at: now, rate, start, correction: target - start });
+    }
+
+    fn tick(&self, now: Instant) -> f64 {
+        // Pay off the phase error over one update interval. For a larger delay,
+        // hold until the new estimate catches up, then continue at the host rate.
+        let elapsed = now.duration_since(self.at).as_secs_f64();
+        let phase = (elapsed / CLOCK_EVERY.as_secs_f64()).min(1.0);
+        self.start + (elapsed * self.rate + phase * self.correction).max(0.0)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -310,13 +348,14 @@ impl Net {
         dial: Option<Dial>,
     ) -> Self {
         let hello = json!({ "t": "hello", "magic": MAGIC, "v": PROTOCOL, "game": game, "pw": password });
+        let started = transport.now();
         Self {
             transport,
             side: Side::Client {
                 server,
                 hello,
                 state: ClientState::Joining { said_hello: false },
-                started: Instant::now(),
+                started,
                 token: None,
                 dial,
                 lost_since: None,
@@ -382,7 +421,7 @@ impl Net {
     pub fn tick(&self) -> f64 {
         match &self.side {
             Side::Host { .. } => self.tick as f64,
-            Side::Client { clock: Some((tick, at, rate)), .. } => tick + at.elapsed().as_secs_f64() * rate,
+            Side::Client { clock: Some(clock), .. } => clock.tick(self.transport.now()),
             Side::Client { .. } => 0.0,
         }
     }
@@ -391,7 +430,7 @@ impl Net {
     pub fn tick_rate(&self) -> f64 {
         match &self.side {
             Side::Host { .. } => self.tick_rate,
-            Side::Client { clock: Some((_, _, rate)), .. } => *rate,
+            Side::Client { clock: Some(clock), .. } => clock.rate,
             Side::Client { .. } => 60.0,
         }
     }
@@ -454,8 +493,8 @@ impl Net {
         Ok(())
     }
 
-    /// Sends engine binary data (replication states): smaller than JSON. To a player whose link is lost it is dropped
-    /// (states are sent again and again).
+    /// Sends engine binary data. A lost link drops replaceable state updates, not
+    /// reliable owner corrections: they wait in the same FIFO as spawns, despawns and RPCs.
     pub fn send_raw(&mut self, to: u32, bytes: &[u8], channel: Channel) -> Result<(), String> {
         if self.closed || self.is_joining() {
             return Err("not connected".into());
@@ -468,17 +507,16 @@ impl Net {
                 let player = players.get_mut(&to).ok_or_else(|| format!("no player {to}"))?;
                 (player.link, &mut player.backlog)
             }
-            Side::Client { server, state: ClientState::Joined, backlog, .. } if to == HOST => (Some(*server), backlog),
+            Side::Client { server, state, backlog, .. } if to == HOST => ((*state == ClientState::Joined).then_some(*server), backlog),
             Side::Client { .. } => return Ok(()),
         };
-        let Some(link) = link else { return Ok(()) };
+        if link.is_none() && channel != Channel::Reliable {
+            return Ok(());
+        }
         let mut packet = Vec::with_capacity(bytes.len() + 1);
         packet.push(RAW);
         packet.extend_from_slice(bytes);
-        if channel == Channel::Reliable && !backlog.queue.is_empty() {
-            return backlog.enqueue(&packet).map_err(|e| e.to_string());
-        }
-        self.transport.send(link, channel, &packet).map_err(|e| e.to_string())
+        backlog.send(self.transport.as_mut(), link, channel, &packet).map_err(|e| e.to_string())
     }
 
     /// Disconnects one client (host only); it hears `"kicked"`.
@@ -516,6 +554,14 @@ impl Net {
     pub fn poll(&mut self) -> Vec<Event> {
         let mut out: Vec<Event> = self.left.drain(..).map(|(p, r)| Event::Leave(p, r)).collect();
         if self.closed {
+            return out;
+        }
+        // A delayed welcome must not revive an expired session just because polling
+        // was paused. Retrying an overlapping connection never extends this deadline.
+        if let Side::Client { lost_since: Some(since), .. } = &self.side
+            && self.transport.now().duration_since(*since) > RECONNECT
+        {
+            self.end("timeout".into(), &mut out);
             return out;
         }
         let mut events = Vec::new();
@@ -581,7 +627,7 @@ impl Net {
         match e {
             TransportEvent::Connected(link) => {
                 if let Side::Host { pending, .. } = &mut self.side {
-                    pending.insert(link, Instant::now());
+                    pending.insert(link, self.transport.now());
                 }
             }
             TransportEvent::Disconnected(link, reason) => {
@@ -595,7 +641,7 @@ impl Net {
                         && let Some(p) = players.get_mut(&player)
                     {
                         p.link = None;
-                        p.lost_since = Some(Instant::now());
+                        p.lost_since = Some(self.transport.now());
                     }
                 } else {
                     if let Side::Host { players, .. } = &mut self.side {
@@ -630,7 +676,7 @@ impl Net {
     }
 
     fn host_timers(&mut self, out: &mut Vec<Event>) {
-        let now = Instant::now();
+        let now = self.transport.now();
         let Side::Host { pending, players, last_clock, .. } = &mut self.side else { return };
         // A connection that never says hello is dropped.
         let late: Vec<PeerId> = pending.iter().filter(|(_, t)| now.duration_since(**t) > HANDSHAKE).map(|(p, _)| *p).collect();
@@ -688,7 +734,17 @@ impl Net {
         } else if password.as_deref() != field("pw") {
             Some("wrong password".into())
         } else if let Some(t) = resume {
-            (!players.values().any(|p| p.token == t && p.link.is_none())).then(|| "the session expired".to_string())
+            // One direction can die first: the new connection may reach us before
+            // the old one's timeout. Never evict a live link or add a second player.
+            let now = self.transport.now();
+            match players.values().find(|p| p.token == t) {
+                Some(p) if p.link.is_some() => {
+                    self.transport.disconnect(link, "timeout");
+                    return;
+                }
+                Some(p) if p.lost_since.is_some_and(|at| now.duration_since(at) <= RECONNECT) => None,
+                _ => Some("the session expired".into()),
+            }
         } else if players.len() as u32 >= *max_players {
             Some(format!("the game is full ({max_players} players)"))
         } else {
@@ -698,7 +754,7 @@ impl Net {
             reply["reason"] = json!(reason);
             let _ = self.transport.send(link, Channel::Reliable, &encode(&reply));
             // The refusal must arrive before the disconnect; the client closes when it reads it.
-            self.refused.push((link, Instant::now()));
+            self.refused.push((link, self.transport.now()));
             return;
         }
         let (id, token) = match resume {
@@ -732,7 +788,7 @@ impl Net {
     }
 
     fn client_event(&mut self, e: TransportEvent, out: &mut Vec<Event>) {
-        let Side::Client { server, hello, state, token, .. } = &mut self.side else { return };
+        let Side::Client { server, hello, state, token, clock, .. } = &mut self.side else { return };
         match e {
             TransportEvent::Connected(p) if p == *server => {
                 if let ClientState::Joining { said_hello } | ClientState::Resuming { said_hello } = state
@@ -746,7 +802,7 @@ impl Net {
                     if let Err(error) = self.transport.send(p, Channel::Reliable, &encode(&h)) {
                         if matches!(state, ClientState::Resuming { .. }) {
                             self.transport.disconnect(p, "timeout");
-                            *state = ClientState::Redial(Instant::now() + REDIAL_DELAY);
+                            *state = ClientState::Redial(self.transport.now() + REDIAL_DELAY);
                         } else {
                             self.end(error.to_string(), out);
                         }
@@ -771,22 +827,18 @@ impl Net {
             TransportEvent::Packet(p, channel, bytes) if p == *server => {
                 let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
                 match v.get("t").and_then(Value::as_str) {
-                    Some("welcome") => self.welcomed(&v, out),
+                    Some("welcome") if channel == Channel::Reliable && !matches!(state, ClientState::Joined) => self.welcomed(&v, out),
                     Some("refuse") => {
                         let reason = v.get("reason").and_then(Value::as_str).unwrap_or("no reason");
                         let why =
                             if reason == "the session expired" { "timeout".to_string() } else { format!("the host refused: {reason}") };
                         self.end(why, out);
                     }
-                    Some("clock") => {
+                    Some("clock") if channel == Channel::Sequenced && matches!(state, ClientState::Joined) => {
                         let rtt = self.transport.stats(p).map(|s| s.rtt).unwrap_or_default();
-                        if let (Some(tick), Some(rate)) = (v.get("tick").and_then(Value::as_f64), v.get("rate").and_then(Value::as_f64))
-                            && let Side::Client { clock, .. } = &mut self.side
-                        {
-                            *clock = Some((tick + rtt.as_secs_f64() / 2.0 * rate, Instant::now(), rate));
-                        }
+                        ClientClock::observe(clock, &v, self.transport.now(), rtt);
                     }
-                    Some("msg") if matches!(self.side, Side::Client { state: ClientState::Joined, .. }) => {
+                    Some("msg") if matches!(state, ClientState::Joined) => {
                         if self.flooded(p, bytes.len()) {
                             self.end("flood".into(), out);
                             return;
@@ -808,14 +860,13 @@ impl Net {
             self.end("a welcome without an id".into(), out);
             return;
         };
-        let Side::Client { state, token, lost_since, backlog, clock, .. } = &mut self.side else { return };
+        let Side::Client { server, state, token, lost_since, backlog, clock, .. } = &mut self.side else { return };
         let first = matches!(state, ClientState::Joining { .. });
         *state = ClientState::Joined;
         *token = v.get("token").and_then(Value::as_u64);
         *lost_since = None;
-        if let (Some(tick), Some(rate)) = (v.get("tick").and_then(Value::as_f64), v.get("rate").and_then(Value::as_f64)) {
-            *clock = Some((tick, Instant::now(), rate));
-        }
+        let rtt = self.transport.stats(*server).map(|s| s.rtt).unwrap_or_default();
+        ClientClock::observe(clock, v, self.transport.now(), rtt);
         self.id = id as u32;
         backlog.blocked_since = None;
         if first {
@@ -826,9 +877,12 @@ impl Net {
     /// The link to the host timed out: dial again until [`RECONNECT`] is over.
     fn lose_link(&mut self) {
         let Side::Client { state, lost_since, .. } = &mut self.side else { return };
-        let now = Instant::now();
+        let now = self.transport.now();
+        // The first attempt is immediate. A failed resume waits just like a
+        // failed dial, measured against the original loss, not the last attempt.
+        let delay = if lost_since.is_some() { REDIAL_DELAY } else { Duration::ZERO };
         lost_since.get_or_insert(now);
-        *state = ClientState::Redial(now);
+        *state = ClientState::Redial(now + delay);
     }
 
     fn redial(&mut self, out: &mut Vec<Event>) {
@@ -843,20 +897,18 @@ impl Net {
                 *server = s;
                 *state = ClientState::Resuming { said_hello: false };
             }
-            Err(_) => *state = ClientState::Redial(Instant::now() + REDIAL_DELAY),
+            Err(_) => *state = ClientState::Redial(self.transport.now() + REDIAL_DELAY),
         }
     }
 
     fn client_timers(&mut self, out: &mut Vec<Event>) {
-        let Side::Client { state, started, lost_since, .. } = &self.side else { return };
+        let Side::Client { state, started, .. } = &self.side else { return };
+        let now = self.transport.now();
         match state {
-            ClientState::Joining { .. } if started.elapsed() > HANDSHAKE => {
+            ClientState::Joining { .. } if now.duration_since(*started) > HANDSHAKE => {
                 self.end("the host did not answer (is a Spark game hosting there?)".into(), out);
             }
-            ClientState::Resuming { .. } | ClientState::Redial(_) if lost_since.is_some_and(|t| t.elapsed() > RECONNECT) => {
-                self.end("timeout".into(), out)
-            }
-            ClientState::Redial(at) if *at <= Instant::now() => self.redial(out),
+            ClientState::Redial(at) if *at <= now => self.redial(out),
             _ => {}
         }
     }
@@ -951,6 +1003,129 @@ mod tests {
     }
 
     #[test]
+    fn a_late_clock_corrects_the_client_without_rewinding_or_accumulating_drift() {
+        let lab = NetLab::new(LinkConditioner::default());
+        lab.pause_clock();
+        let cfg = HostConfig { port: 7777, max_players: 1, public: false, game: "test".into(), password: None };
+        let mut host = lab.host(cfg).unwrap();
+        let mut client = lab.join("7777", "test", None).unwrap();
+        host.set_tick(30, 60.0);
+        assert!(client.poll().is_empty());
+        assert_eq!(host.poll(), [Event::Join(2)]);
+        assert_eq!(client.poll(), [Event::Join(HOST)]);
+
+        lab.advance(CLOCK_EVERY);
+        host.set_tick(45, 60.0);
+        assert!(host.poll().is_empty());
+        // Three extra ticks of delivery delay, not reflected in the RTT.
+        lab.advance(Duration::from_millis(50));
+        let before = client.tick();
+        assert!((before - 48.0).abs() < 1e-6);
+        assert!(client.poll().is_empty());
+        assert!(client.tick() >= before);
+        lab.advance(CLOCK_EVERY / 2);
+        assert!((client.tick() - 54.0).abs() < 1e-6);
+        lab.advance(CLOCK_EVERY / 2);
+        assert!((client.tick() - 60.0).abs() < 1e-6);
+
+        // A prompt sample is ahead again. Its correction also converges, without a jump.
+        host.set_tick(63, 60.0);
+        assert!(host.poll().is_empty() && client.poll().is_empty());
+        assert!((client.tick() - 60.0).abs() < 1e-6);
+        lab.advance(CLOCK_EVERY);
+        assert!((client.tick() - 78.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn lab_clock_drives_join_deadlines_sync_tick_reset_and_reconnect() {
+        let lab = NetLab::new(LinkConditioner::default());
+        lab.pause_clock();
+        let mut missing = lab.join("7777", "test", None).unwrap();
+        lab.advance(HANDSHAKE - Duration::from_millis(1));
+        assert!(missing.poll().is_empty() && missing.is_joining());
+        lab.advance(Duration::from_millis(2));
+        assert!(matches!(missing.poll().as_slice(), [Event::Leave(HOST, why)] if why.contains("did not answer")));
+        assert!(missing.is_closed() && missing.poll().is_empty());
+
+        let cfg = HostConfig { port: 7777, max_players: 1, public: false, game: "test".into(), password: None };
+        let mut host = lab.host(cfg).unwrap();
+        let mut client = lab.join("7777", "test", None).unwrap();
+        host.set_tick(42, 60.0);
+        assert!(client.poll().is_empty());
+        assert_eq!(host.poll(), [Event::Join(2)]);
+        assert_eq!(client.poll(), [Event::Join(HOST)]);
+        lab.advance(Duration::from_millis(100));
+        lab.pause_clock(); // already virtual: must not rewind the session
+        assert!((client.tick() - 48.0).abs() < 1e-6);
+        host.set_tick(0, 30.0);
+        lab.advance(CLOCK_EVERY);
+        assert!(host.poll().is_empty() && client.poll().is_empty());
+        assert!(client.tick().abs() < 1e-6);
+        lab.advance(Duration::from_millis(100));
+        assert!((client.tick() - 3.0).abs() < 1e-6);
+
+        let cut = |host: &mut Net, client: &mut Net| {
+            lab.loopback().cut(client.transport.peers()[0], host.transport.peers()[0], "timeout");
+            assert!(host.poll().is_empty() && client.poll().is_empty());
+            assert!(client.is_reconnecting());
+        };
+        cut(&mut host, &mut client);
+        lab.advance(Duration::from_secs(1));
+        assert!(client.poll().is_empty() && host.poll().is_empty() && client.poll().is_empty());
+        assert!(!client.is_reconnecting());
+        assert_eq!(client.id(), 2);
+
+        cut(&mut host, &mut client);
+        assert!(client.poll().is_empty()); // resume queued, but not processed before the deadline
+        lab.advance(RECONNECT + Duration::from_millis(1));
+        assert_eq!(host.poll(), [Event::Leave(2, "timeout".into())]);
+        assert_eq!(client.poll(), [Event::Leave(HOST, "timeout".into())]);
+        assert!(host.peers().is_empty() && client.is_closed());
+    }
+
+    #[test]
+    fn an_early_resume_waits_for_the_old_link_and_keeps_one_player_and_one_queue() {
+        let lab = NetLab::new(LinkConditioner::default());
+        lab.pause_clock();
+        let cfg = HostConfig { port: 7777, max_players: 1, public: false, game: "test".into(), password: None };
+        let mut host = lab.host(cfg).unwrap();
+        let mut client = lab.join("7777", "test", None).unwrap();
+        assert!(client.poll().is_empty());
+        assert_eq!(host.poll(), [Event::Join(2)]);
+        assert_eq!(client.poll(), [Event::Join(HOST)]);
+
+        // Delay just the host's normal loss notification. Its session still sees
+        // the first link while the client is already trying to reconnect.
+        let old = host.transport.peers()[0];
+        lab.loopback().cut(client.transport.peers()[0], old, "timeout");
+        let mut delayed = Vec::new();
+        host.transport.poll(&mut delayed);
+        assert_eq!(delayed, [TransportEvent::Disconnected(old, "timeout".into())]);
+        assert!(client.poll().is_empty());
+        client.send(Target::All, "score", &json!(5), Channel::Reliable).unwrap();
+        assert!(client.poll().is_empty()); // resume request
+        assert!(host.poll().is_empty()); // temporary overlap, not a second join
+        assert!(client.poll().is_empty()); // back off, keep the same session
+        assert!(client.is_reconnecting() && host.transport.peers().is_empty());
+        assert_eq!(host.peers(), [2]);
+
+        let mut events = Vec::new();
+        host.host_event(delayed.remove(0), &mut events);
+        assert!(events.is_empty());
+        host.send(Target::All, "level", &json!(3), Channel::Reliable).unwrap();
+        lab.advance(REDIAL_DELAY);
+        assert!(client.poll().is_empty()); // dial again
+        assert!(client.poll().is_empty()); // resume request
+        assert!(host.poll().is_empty()); // accepted, no Join event
+        let message = |from, name: &str, data| Event::Message { from, name: name.into(), data, channel: Channel::Reliable };
+        assert_eq!(client.poll(), [message(HOST, "level", json!(3))]);
+        assert_eq!(host.poll(), [message(2, "score", json!(5))]);
+        assert!(!client.is_reconnecting() && client.id() == 2);
+        assert_eq!(host.peers(), [2]);
+        assert!(host.poll().is_empty() && client.poll().is_empty());
+    }
+
+    #[test]
     fn rejected_reliable_sends_do_not_consume_backlog_space() {
         let lab = LoopbackNet::new(LinkConditioner::default());
         let data = Value::String("x".repeat(MAX_MESSAGE - 128));
@@ -1004,6 +1179,8 @@ mod tests {
 
         let send = |net: &mut Net, value: u32| net.send(Target::All, "step", &json!(value), Channel::Reliable).unwrap();
         // The link is gone before either poll reports it.
+        // A reliable correction can be the first message after the link fails.
+        host.send_raw(2, b"before poll", Channel::Reliable).unwrap();
         send(&mut host, 0);
         send(&mut client, 0);
         assert!(host.poll().is_empty());
@@ -1013,6 +1190,9 @@ mod tests {
             send(&mut host, i);
             send(&mut client, i);
         }
+        host.send_raw(2, b"correction", Channel::Reliable).unwrap();
+        host.send_raw(2, b"stale state", Channel::Unreliable).unwrap();
+        client.send_raw(HOST, b"waiting", Channel::Reliable).unwrap();
         // Make the scheduled retry due without sleeping or making a real connection.
         let Side::Client { state: ClientState::Redial(at), .. } = &mut client.side else { panic!("failed dial must schedule a retry") };
         *at = Instant::now();
@@ -1034,8 +1214,12 @@ mod tests {
         let expected = |from| {
             (0..5).map(|i| Event::Message { from, name: "step".into(), data: json!(i), channel: Channel::Reliable }).collect::<Vec<_>>()
         };
-        assert_eq!(to_client, expected(HOST));
+        let mut received = expected(HOST);
+        received.insert(0, Event::Raw { from: HOST, bytes: b"before poll".to_vec(), channel: Channel::Reliable });
+        received.insert(5, Event::Raw { from: HOST, bytes: b"correction".to_vec(), channel: Channel::Reliable });
+        assert_eq!(to_client, received);
         let mut sent = expected(2);
+        sent.insert(4, Event::Raw { from: 2, bytes: b"waiting".to_vec(), channel: Channel::Reliable });
         sent.push(Event::Raw { from: 2, bytes: b"last".to_vec(), channel: Channel::Reliable });
         assert_eq!(to_host, sent);
     }

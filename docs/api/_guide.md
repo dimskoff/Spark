@@ -2718,6 +2718,11 @@ Changes are written once at the end of the frame, by a background thread
 `save.flush()` writes immediately and waits for the disk. A damaged file is backed up as `<path>.bak`,
 then `<path>.bak2`, etc., without overwriting earlier backups.
 
+A running game compares its slot with the revision it loaded or last saved. If another Spark process saves
+first, the stale writer stops replacing that slot. `save.flush()` raises a conflict; this game's edits remain
+in memory only. Reopen the game to load the winning file. Use a different `--save-file` per local player
+when testing multiplayer. This is a conflict check between Spark writers, not a way to merge two saves.
+
 - `save.set(key, value)` - numbers, strings, booleans, vectors and (nested) tables of them; `nil` deletes. Keys may be texts and
   numbers (also with gaps) and come back as what they were; NaN and infinity are errors
 - `save.get(key, default)` -> value or `default`; `save.has(key)`, `save.delete(key)`, `save.clear()`, `save.keys()`, `save.path()`.
@@ -2798,6 +2803,11 @@ end
   `net.stats(peer)` (`rtt` in seconds, `loss` 0..1, `bytes_sent`, `bytes_received`).
   `net.peers()` lists the other side only: on the host its clients, on a client just `{ 1 }` (the host); it is empty while
   joining or closed and never includes `net.id`.
+  `net.id` is nil until the welcome and after close. During a transient reconnect it stays the same: the host
+  keeps the player's slot for up to 10 seconds. New reliable corrections and messages wait in order during recovery;
+  a replaceable state update is dropped. A deliberate leave and rejoin gets a new number. Remove the old character
+  in `net.on("leave", ...)`. For local host/client processes with the same game title use a different `--save-file`
+  path for each process if both write saves: two players should not overwrite each other's progress.
 - `max_players` counts **clients**, not the host: `net.host({ max_players = 8 })` seats 8 clients plus the host, and the
   host is always `1`.
 - **Channels** (`net.send(to, name, data, { channel = ... })`): `"reliable"` (default: arrives once, in order, resent

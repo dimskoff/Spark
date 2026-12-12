@@ -366,7 +366,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 
 ## Networking and Discord
 
-[Networking and Discord](api/networking.md) - Host/join multiplayer, named messages, the dedicated server and Discord presence.
+[Networking and Discord](api/networking.md) - Multiplayer join, peer identities, reconnects, messages, the dedicated server and Discord presence.
 
 - `net` (table) - Named messages between a host and its clients (UDP; ADR 0008, 0009). Handlers run at the start of the frame.
 - `discord` (table)
@@ -393,7 +393,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 
 ## Saving, window and platform
 
-[Saving, window and platform](api/save-misc.md) - Saving and isolated `--save-file` slots, platforms, the window, the debug overlay and remaining globals.
+[Saving, window and platform](api/save-misc.md) - Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.
 
 - `save` (table)
 - `window` (table)

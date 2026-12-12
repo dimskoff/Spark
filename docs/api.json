@@ -12484,7 +12484,7 @@
             "generics": "",
             "params": [],
             "ret": "()",
-            "doc": "Finish outstanding writes synchronously; an I/O failure raises an error."
+            "doc": "Wait for writes. Raises on I/O failure or if another player changed this slot on disk."
           }
         },
         {
@@ -13117,7 +13117,7 @@
           "Field": {
             "name": "id",
             "ty": "number?",
-            "doc": "This side's peer number (the host is 1, clients 2, 3, ...); nil when not connected"
+            "doc": "Peer number (host 1, clients 2, 3, ...); nil before welcome or after close. Unchanged during reconnect."
           }
         },
         {

@@ -1,6 +1,6 @@
 # Networking and Discord
 
-> Host/join multiplayer, named messages, the dedicated server and Discord presence.
+> Multiplayer join, peer identities, reconnects, messages, the dedicated server and Discord presence.
 
 Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
@@ -38,6 +38,11 @@ end
   `net.stats(peer)` (`rtt` in seconds, `loss` 0..1, `bytes_sent`, `bytes_received`).
   `net.peers()` lists the other side only: on the host its clients, on a client just `{ 1 }` (the host); it is empty while
   joining or closed and never includes `net.id`.
+  `net.id` is nil until the welcome and after close. During a transient reconnect it stays the same: the host
+  keeps the player's slot for up to 10 seconds. New reliable corrections and messages wait in order during recovery;
+  a replaceable state update is dropped. A deliberate leave and rejoin gets a new number. Remove the old character
+  in `net.on("leave", ...)`. For local host/client processes with the same game title use a different `--save-file`
+  path for each process if both write saves: two players should not overwrite each other's progress.
 - `max_players` counts **clients**, not the host: `net.host({ max_players = 8 })` seats 8 clients plus the host, and the
   host is always `1`.
 - **Channels** (`net.send(to, name, data, { channel = ... })`): `"reliable"` (default: arrives once, in order, resent
@@ -188,7 +193,7 @@ net.replicated(obj: Object) -> boolean
 net.stats(peer: number) -> { rtt: number, loss: number, bytes_sent: number, bytes_received: number }?
 ```
 
-- `id`: This side's peer number (the host is 1, clients 2, 3, ...); nil when not connected
+- `id`: Peer number (host 1, clients 2, 3, ...); nil before welcome or after close. Unchanged during reconnect.
 - `joining`: A client that sent its hello and waits for the host's answer
 - `reconnecting`: A client whose link was lost and that dials the host again (up to 10 s; reliable messages wait)
 - `tick`: Host: its fixed-step tick; client: the host's tick now (estimated); nil when not connected

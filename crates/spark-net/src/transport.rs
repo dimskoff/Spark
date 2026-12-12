@@ -91,6 +91,11 @@ pub const MAX_PAYLOAD: usize = 64 * 1024 + 1024;
 
 /// Moves packets. Implementations: [`Loopback`] (tests, one process), UDP (default), WebSocket (web), Steam (optional crate).
 pub trait Transport: Send {
+    /// Monotonic time for both packet delivery and the session using this transport.
+    /// A redial must stay in the same time domain. Real transports use wall time.
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
     fn send(&mut self, peer: PeerId, channel: Channel, bytes: &[u8]) -> Result<(), NetError>;
     /// Everything that happened since the last call, in order.
     fn poll(&mut self, out: &mut Vec<TransportEvent>);
@@ -230,8 +235,9 @@ impl LoopbackNet {
     /// delivers exactly 6 frames later, run after run.
     pub fn pause_clock(&self) {
         let mut h = self.hub.lock().unwrap_or_else(|e| e.into_inner());
-        let elapsed = h.started.elapsed();
-        h.clock = Some(elapsed);
+        if h.clock.is_none() {
+            h.clock = Some(h.started.elapsed());
+        }
     }
 
     /// Moves the paused clock forward by `d`; packets whose due time has passed arrive on the next [`Transport::poll`].
@@ -296,6 +302,11 @@ impl Loopback {
 }
 
 impl Transport for Loopback {
+    fn now(&self) -> Instant {
+        let h = self.hub.lock().unwrap_or_else(|e| e.into_inner());
+        h.started + h.now()
+    }
+
     fn send(&mut self, peer: PeerId, channel: Channel, bytes: &[u8]) -> Result<(), NetError> {
         if bytes.len() > MAX_PAYLOAD {
             return Err(NetError::TooBig { bytes: bytes.len(), max: MAX_PAYLOAD });
@@ -324,11 +335,13 @@ impl Transport for Loopback {
                 tally.0 += 1;
             }
         }
+        // Duplication delays another copy of the same sequence, not a new update.
+        // Otherwise a delayed clock can be sampled twice, unlike on UDP.
+        h.order += 1;
+        let order = h.order;
         for _ in 0..copies {
             // Reliable packets keep their order: they share the latency without jitter.
             let jitter = if reliable { Duration::ZERO } else { self.cond.jitter.mul_f32(self.rng.next()) };
-            h.order += 1;
-            let order = h.order;
             let packet = InFlight { due: now + self.cond.latency + jitter, order, from: self.id, channel, bytes: bytes.to_vec() };
             h.boxes.entry(peer).or_default().push(packet);
         }
@@ -434,6 +447,21 @@ mod tests {
         drop(b);
         assert_eq!(drain(&mut a), vec![TransportEvent::Disconnected(bid, "closed".into())]);
         assert!(a.peers().is_empty());
+    }
+
+    #[test]
+    fn duplicate_copies_share_the_same_sequence_number() {
+        let net = LoopbackNet::new(LinkConditioner { duplicate: 1.0, ..Default::default() });
+        net.pause_clock();
+        let (mut a, mut b) = (net.endpoint(), net.endpoint());
+        net.connect(&a, &b);
+        drain(&mut b);
+        a.send(b.id(), Channel::Sequenced, b"clock").unwrap();
+        a.send(b.id(), Channel::Unreliable, b"update").unwrap();
+        let events = drain(&mut b);
+        let once = TransportEvent::Packet(a.id(), Channel::Sequenced, b"clock".to_vec());
+        let twice = TransportEvent::Packet(a.id(), Channel::Unreliable, b"update".to_vec());
+        assert_eq!(events, [once, twice.clone(), twice]);
     }
 
     /// Under loss, latency and jitter: reliable packets all arrive in order; unreliable ones are lost about as often as

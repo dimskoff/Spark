@@ -659,20 +659,28 @@ test.expect(score == 1, "the centre target should be hit")
 "##########;
 
 const MULTIPLAYER: &str = r##########"-- {TITLE}: a multiplayer starter. The host owns the world; every player moves their own replicated cube.
--- Controls: H - host a game on this machine, J - join 127.0.0.1, WASD - move your cube.
+-- Controls: H - host a game on this machine, J - join 127.0.0.1, L - leave, WASD - move your cube.
 -- Run:   spark .          (start two instances: press H in one and J in the other)
 -- Test:  spark test .     (tests/duel.luau runs a host and a client on an in-process network)
 
 local PORT = 7777
 local SPEED = 5
+local players = {} -- the host's cubes; client copies are removed by net.close()
 
 local function add_player(peer)
     local cube = spawn(Mesh.cube(), peer == 1 and "#5ad1ff" or "#ffb347", {
         name = "player" .. peer,
         position = vec3((peer - 1) * 2, 0.5, 0),
     })
+    players[peer] = cube
     -- The owner moves it; the host checks the moves (the validate callback may refuse them).
     net.replicate(cube, { owner = peer, validate = function(who, position, rotation) return math.abs(position.x) < 50 and math.abs(position.z) < 50 end })
+end
+
+local function remove_player(peer)
+    local cube = players[peer]
+    players[peer] = nil
+    if cube and cube:exists() then cube:destroy() end
 end
 
 -- Global so that tests can call them too.
@@ -680,10 +688,20 @@ function host_game()
     net.host({ port = PORT })
     add_player(1)
     net.on("join", add_player)
+    net.on("leave", remove_player)
 end
 
 function join_game(address)
     net.join(address or ("127.0.0.1:" .. PORT))
+end
+
+function leave_game()
+    if net.is_host then
+        net.on("join", nil)
+        net.on("leave", nil)
+        for peer in players do remove_player(peer) end
+    end
+    net.close()
 end
 
 function start()
@@ -696,9 +714,12 @@ function start()
 end
 
 function update(dt)
-    if not net.connected and not net.joining then
-        if input.pressed("h") then host_game() end
-        if input.pressed("j") then join_game() end
+    if net.connected or net.joining then
+        if input.pressed("l") then leave_game() end
+    elseif input.pressed("h") then
+        host_game()
+    elseif input.pressed("j") then
+        join_game()
     end
     local me = net.id and find("player" .. net.id)
     if me then
@@ -712,7 +733,12 @@ function update(dt)
 end
 
 function render()
-    local status = if net.is_host then "hosting" elseif net.connected then "connected as player " .. tostring(net.id) elseif net.joining then "joining..." else "H - host, J - join"
+    local status = if net.is_host then "hosting"
+        elseif net.reconnecting then "reconnecting..."
+        elseif net.connected then "connected as player " .. tostring(net.id)
+        elseif net.joining then "joining..."
+        else "H - host, J - join"
+    if net.connected or net.joining then status ..= "   L - leave" end
     draw.text(status, 20, 20, { size = 28, shadow = true })
     draw.text("peers: " .. #net.peers(), 20, 56, { size = 20, color = "#ffffffaa" })
 end
@@ -739,6 +765,35 @@ end
 if test.player == 1 then
     test.wait_until(function() return find("player2").position.x > 3 end, 5, "the host sees the client's move")
 end
+test.sync("moved")
+
+test.step("leaving removes the client's cube; a new join gets a new owner")
+if test.player == 2 then
+    leave_game()
+    test.expect(not net.connected and net.id == nil and find("player1") == nil, "client copies removed")
+end
+test.wait_until(function() return find("player2") == nil and #net.peers() == 0 end, 5, "old player removed")
+test.sync("left")
+if test.player == 2 then
+    join_game()
+    test.expect(net.joining and net.id == nil, "no player number before welcome")
+end
+test.wait_until(function() return find("player3") ~= nil end, 5, "new player")
+test.eq(net.owner(find("player3")), 3)
+test.expect(find("player2") == nil, "old player did not come back")
+test.sync("rejoined")
+
+test.step("the host can start the next round immediately after a kick")
+if test.player == 1 then
+    net.kick(3)
+    local marker = spawn(Mesh.cube(), "white", { name = "nextRound" })
+    net.replicate(marker)
+    marker:destroy()
+end
+test.wait_until(function() return find("player3") == nil end, 5, "kicked player removed")
+test.sync("kicked")
+if test.player == 1 then leave_game() end
+test.expect(not net.connected and find("player1") == nil, "session closed")
 test.sync("done")
 "##########;
 

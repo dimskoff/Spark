@@ -347,10 +347,10 @@ pub(crate) fn client_send_owned(lua: &Lua, rep: &mut Replication, net: &mut spar
     Ok(())
 }
 
-/// Host: the moves of an owner. Objects it does not own are ignored; `validate` may refuse a move, and the owner then
-/// gets a correction (the host's pose).
+/// Smooth owner corrections locally and sample the other objects on the delayed host clock.
 pub(crate) fn client_frame(lua: &Lua, rep: &mut Replication, host_tick: f64, rate: f64) -> LuaResult<()> {
     let at = host_tick - rep.interpolation * rate;
+    let interval = rate / rep.send_rate.max(0.5);
     let speed = rep.correction_speed as f32;
     with(lua, |w| {
         rep.received.retain(|_, r| w.scene.contains(r.oid));
@@ -371,7 +371,7 @@ pub(crate) fn client_frame(lua: &Lua, rep: &mut Replication, host_tick: f64, rat
             }
         }
         for r in rep.received.values().filter(|r| !r.owned) {
-            let Some(pose) = sample(&r.history, at) else { continue };
+            let Some(pose) = displayed_pose(&r.history, at, interval) else { continue };
             if let Some(o) = w.scene.get_mut(r.oid) {
                 o.transform.position = pose.pos;
                 o.transform.rotation = pose.rot;
@@ -380,6 +380,16 @@ pub(crate) fn client_frame(lua: &Lua, rep: &mut Replication, host_tick: f64, rat
         }
         Ok(())
     })
+}
+
+/// Stop the display clock at the extrapolation horizon while waiting for the next packet.
+/// Sampling raw time past that horizon would snap back to the last authoritative pose on
+/// the first late frame. A lost packet must not double the distance we can predict either.
+pub(super) fn displayed_pose(h: &VecDeque<(f64, Pose)>, at: f64, interval: f64) -> Option<Pose> {
+    let newest = h.back()?.0;
+    let previous = h.iter().rev().nth(1).map_or(newest, |(tick, _)| *tick);
+    let lead = (newest - previous).min(interval).max(0.0);
+    sample(h, at.min(newest + lead))
 }
 
 /// The pose at host tick `at`: between the two states around it, extrapolated for at most one send interval past the

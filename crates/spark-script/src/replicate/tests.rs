@@ -39,6 +39,12 @@ fn sampling_interpolates_extrapolates_and_clamps() {
     assert!((sample(&h, 8.0).unwrap().pos.x - 8.0).abs() < 1e-4);
     assert_eq!(sample(&h, 20.0).unwrap().pos.x, 6.0);
     assert!(sample(&VecDeque::new(), 1.0).is_none());
+    // The presentation clock freezes at the predicted position instead of rewinding
+    // once the requested tick leaves the valid window of the stateless sampler.
+    let shown = [8.0, 9.0, 10.0, 20.0].map(|at| displayed_pose(&h, at, 3.0).unwrap().pos.x);
+    assert_eq!(shown, [8.0, 9.0, 9.0, 9.0]);
+    let gap = VecDeque::from([(0.0, pose(0.0)), (6.0, pose(6.0))]);
+    assert_eq!(displayed_pose(&gap, 20.0, 3.0).unwrap().pos.x, 9.0);
 }
 
 /// 10 % of the states lost: the shown position still moves smoothly (no step bigger than a frame's worth of motion
