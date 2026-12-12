@@ -96,23 +96,42 @@ impl Video {
     /// Changes looping on a running clip. Turning it off while the clip is at its end leaves it ended.
     pub fn set_looping(&mut self, on: bool) {
         self.player.set_looping(on);
-        if on {
-            self.reported_ended = false;
-        }
     }
 
     /// Starts or resumes playback; an ended clip starts again from the first frame.
     pub fn play(&mut self, audio: &mut Audio) -> Result<(), String> {
-        let restart = self.player.ended() || self.player.time() >= self.player.info().duration;
+        let resume = !self.player.playing() || self.player.time() >= self.player.info().duration;
         self.player.play().map_err(|e| e.to_string())?;
         self.reported_ended = false;
-        if let Some(sound) = self.sound {
-            if restart {
-                audio.seek(sound, 0.0);
-            }
-            audio.pause(sound, false, 0.0);
+        if resume {
+            self.resume_soundtrack(audio);
         }
         Ok(())
+    }
+
+    /// A finished WAV is no longer a seekable backend handle. Recreate it from the shared
+    /// clip only when needed; pausing and seeking a live sound do not decode it again.
+    fn resume_soundtrack(&mut self, audio: &mut Audio) {
+        if !audio.has_backend() {
+            return;
+        }
+        let sound = match self.sound {
+            Some(id) if audio.is_playing(id) => id,
+            _ => {
+                let Some(wav) = self.player.audio_wav() else { return };
+                let id = audio.play_bytes(wav.to_vec(), PlayParams { volume: self.volume, ..Default::default() });
+                self.sound = Some(id);
+                id
+            }
+        };
+        audio.seek(sound, self.player.time());
+        audio.pause(sound, false, 0.0);
+    }
+
+    fn stop_soundtrack(&mut self, audio: &mut Audio) {
+        if let Some(sound) = self.sound.take() {
+            audio.stop(sound, 0.0);
+        }
     }
 
     /// Freezes the clock and the soundtrack where they are.
@@ -125,9 +144,18 @@ impl Video {
 
     /// Jumps to `seconds` and waits for that exact frame. The soundtrack follows.
     pub fn seek(&mut self, audio: &mut Audio, seconds: f32) -> Result<(), String> {
-        self.player.seek(seconds).map_err(|e| e.to_string())?;
+        if let Err(error) = self.player.seek(seconds) {
+            self.stop_soundtrack(audio);
+            return Err(error.to_string());
+        }
+        if self.player.ended() {
+            self.stop_soundtrack(audio);
+            return Ok(());
+        }
         self.reported_ended = false;
-        if let Some(sound) = self.sound {
+        if self.player.playing() {
+            self.resume_soundtrack(audio);
+        } else if let Some(sound) = self.sound {
             audio.seek(sound, self.player.time());
         }
         Ok(())
@@ -156,14 +184,17 @@ impl Video {
 
     /// Advances the clock, uploads a decoded frame and notes the soundtrack looping.
     fn update(&mut self, assets: &mut Assets, audio: &mut Audio, dt: f32) {
-        let before = self.player.time();
+        // A long step can wrap more than once and even end later than where it started.
+        let wrapped = self.player.playing()
+            && self.player.looping()
+            && dt.is_finite()
+            && dt > 0.0
+            && self.player.time() + dt >= self.player.info().duration;
         self.player.update(dt);
-        // A loop wrap moves the clock backwards; the soundtrack must follow, or it would drift one clip behind.
-        if self.player.time() < before
-            && let Some(sound) = self.sound
-        {
-            audio.seek(sound, 0.0);
-            audio.pause(sound, false, 0.0);
+        if self.player.ended() || self.player.error().is_some() {
+            self.stop_soundtrack(audio);
+        } else if wrapped {
+            self.resume_soundtrack(audio);
         }
         if let Some(frame) = self.player.take_frame() {
             assets.update_texture(self.texture, ImageData { width: frame.width, height: frame.height, pixels: frame.rgba });
@@ -171,10 +202,8 @@ impl Video {
     }
 
     /// Stops the soundtrack and drops the texture. The id is not reused while another clip lives.
-    fn destroy(self, assets: &mut Assets, audio: &mut Audio) {
-        if let Some(sound) = self.sound {
-            audio.stop(sound, 0.0);
-        }
+    fn destroy(mut self, assets: &mut Assets, audio: &mut Audio) {
+        self.stop_soundtrack(audio);
         assets.free_texture(self.texture);
         assets.unpin_texture(self.texture);
     }
@@ -209,6 +238,7 @@ impl Videos {
     /// Removes a clip; `false` when it is already gone. The caller has to destroy the pixels and the sound.
     pub fn remove(&mut self, id: VideoId) -> Option<Video> {
         let at = self.list.iter().position(|(i, _)| *i == id)?;
+        self.ended.retain(|&ended| ended != id);
         Some(self.list.remove(at).1)
     }
 
@@ -255,7 +285,6 @@ pub fn load(world: &mut World, path: &str, options: VideoOptions) -> Result<Vide
     let bytes = crate::vfs::read(&resolved)?;
     let decoder = Decoder::from_bytes(bytes).map_err(|e| format!("'{path}': {e}"))?;
     let first = decoder.frame(0).map_err(|e| format!("'{path}': {e}"))?;
-    let wav = decoder.audio_wav().map(<[u8]>::to_vec);
     let mut player = Player::new(decoder).map_err(|e| format!("'{path}': {e}"))?;
     player.set_looping(options.looping);
 
@@ -263,8 +292,8 @@ pub fn load(world: &mut World, path: &str, options: VideoOptions) -> Result<Vide
     world.assets.pin_texture(texture);
 
     let volume = if options.volume.is_finite() { options.volume.clamp(0.0, MAX_VOLUME) } else { 1.0 };
-    let sound = wav.map(|wav| {
-        let sound = world.audio.play_bytes(wav, PlayParams { volume, ..Default::default() });
+    let sound = player.audio_wav().filter(|_| world.audio.has_backend()).map(|wav| {
+        let sound = world.audio.play_bytes(wav.to_vec(), PlayParams { volume, ..Default::default() });
         // The handle exists now so that seek/pause work before the first play, but the soundtrack waits.
         world.audio.pause(sound, true, 0.0);
         sound
@@ -310,7 +339,7 @@ pub fn destroy(world: &mut World, id: VideoId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Color;
+    use crate::{AudioBackend, AudioCommand, Color};
     use spark_video::Encoder;
 
     fn clip_bytes(width: u32, height: u32, frames: usize) -> Vec<u8> {
@@ -322,12 +351,15 @@ mod tests {
     }
 
     fn world_with_clip(frames: usize) -> (World, VideoId) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let mut world = World::new();
         let dir = std::env::temp_dir().join(format!("spark-video-core-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join(format!("clip-{frames}-{}.spv", world.resets()));
+        let path = dir.join(format!("clip-{frames}-{}.spv", NEXT.fetch_add(1, Ordering::Relaxed)));
         std::fs::write(&path, clip_bytes(8, 8, frames)).expect("write the clip");
         let id = load(&mut world, path.to_str().expect("utf-8 path"), VideoOptions::default()).expect("load");
+        let _ = std::fs::remove_file(path);
         (world, id)
     }
 
@@ -392,6 +424,65 @@ mod tests {
         let video = world.video.get(id).expect("the clip");
         assert!(video.playing() && !video.ended());
         assert!(video.time() < 0.5);
+        assert!(world.video.take_ended().is_empty());
+    }
+
+    #[test]
+    fn replay_and_loop_replace_expired_sound_handles_and_follow_the_clip_clock() {
+        // A short soundtrack has finished by the next frame, as on a backend which
+        // prunes stopped sounds before it applies seek and resume commands.
+        struct ExpiringAudio;
+        impl AudioBackend for ExpiringAudio {
+            fn apply(&mut self, _: Vec<AudioCommand>) {}
+            fn is_playing(&self, _: SoundId) -> bool {
+                false
+            }
+        }
+
+        let mut world = World::new();
+        world.audio.set_backend(Box::new(ExpiringAudio));
+        let wav = b"RIFF\x04\x00\x00\x00WAVE";
+        let mut encoder = Encoder::new(1, 1, 10, 1).unwrap();
+        for _ in 0..5 {
+            encoder.add_frame(&[10, 20, 30, 255]).unwrap();
+        }
+        encoder.set_audio_wav(wav.to_vec());
+        let player = Player::new(Decoder::from_bytes(encoder.finish().unwrap()).unwrap()).unwrap();
+        let texture = world.assets.add_texture(ImageData::solid(Color::WHITE));
+        let mut video = Video { player, texture, volume: 0.25, sound: None, reported_ended: false };
+        video.set_looping(true);
+        video.play(&mut world.audio).unwrap();
+        let first = video.sound.unwrap();
+        world.audio.flush();
+
+        video.update(&mut world.assets, &mut world.audio, 1.2);
+        let looped = video.sound.unwrap();
+        assert_ne!(first, looped);
+        assert!(world.audio.pending().iter().any(|cmd| matches!(cmd,
+            AudioCommand::PlayBytes { id, bytes, params } if *id == looped && bytes.as_slice() == wav && params.volume == 0.25
+        )));
+        assert!(world.audio.pending().iter().any(|cmd| matches!(cmd,
+            AudioCommand::Seek { id, position } if *id == looped && (*position - 0.2).abs() < 1e-5
+        )));
+        world.audio.flush();
+
+        video.set_looping(false);
+        video.update(&mut world.assets, &mut world.audio, 0.5);
+        assert!(video.ended() && video.sound.is_none());
+        assert!(world.audio.pending().iter().any(|cmd| matches!(cmd, AudioCommand::Stop { id, .. } if *id == looped)));
+        video.play(&mut world.audio).unwrap();
+        let replayed = video.sound.unwrap();
+        assert_ne!(replayed, looped);
+        assert!(world.audio.pending().iter().any(|cmd| matches!(cmd, AudioCommand::PlayBytes { id, .. } if *id == replayed)));
+    }
+
+    #[test]
+    fn a_destroyed_clip_does_not_deliver_a_queued_end_event() {
+        let (mut world, id) = world_with_clip(3);
+        world.video.get_mut(id).unwrap().play(&mut world.audio).unwrap();
+        update(&mut world, 0.5);
+        assert!(world.video.get(id).unwrap().ended());
+        assert!(destroy(&mut world, id));
         assert!(world.video.take_ended().is_empty());
     }
 

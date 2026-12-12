@@ -17,11 +17,19 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 /// Feeds a window event into `input`. Returns true if it was an input event.
 pub fn handle_input_event(input: &mut Input, event: &WindowEvent) -> bool {
     match event {
-        WindowEvent::KeyboardInput { event, .. } => {
+        WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
             let pressed = event.state == ElementState::Pressed;
+            // Some platforms replay held keys on focus gain. Only a fresh physical press
+            // should activate a shortcut or start typing in a newly focused game.
+            if pressed && *is_synthetic {
+                return true;
+            }
             if let PhysicalKey::Code(code) = event.physical_key
                 && let Some(key) = map_key(code)
             {
+                if event.repeat && !input.down(key) {
+                    return true;
+                }
                 input.key_event(key, pressed);
             }
             if pressed && let Some(text) = &event.text {
@@ -29,6 +37,7 @@ pub fn handle_input_event(input: &mut Input, event: &WindowEvent) -> bool {
             }
             true
         }
+        WindowEvent::Ime(_) if input.suspended() => true,
         WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
             input.ime_preedit.clone_from(text);
             input.ime_cursor = cursor.map(|(_, end)| end);
@@ -73,8 +82,8 @@ pub fn handle_input_event(input: &mut Input, event: &WindowEvent) -> bool {
             });
             true
         }
-        WindowEvent::Focused(false) => {
-            input.release_all();
+        WindowEvent::Focused(focused) => {
+            input.set_suspended(!*focused);
             true
         }
         _ => false,
@@ -345,6 +354,25 @@ mod tests {
         }
         assert_eq!(map_key(C::NumpadEnter), Some(Key::Enter), "numpad enter stays 'enter' (backward compatible)");
         assert_eq!(map_mouse_button(winit::event::MouseButton::Back), Some(MouseButton::Back));
+    }
+
+    #[test]
+    fn focus_transitions_cancel_composition_without_replaying_background_input() {
+        let mut input = Input::default();
+        let preedit = WindowEvent::Ime(Ime::Preedit("文".into(), Some((0, 3))));
+        assert!(handle_input_event(&mut input, &preedit));
+        assert_eq!(input.ime_cursor, Some(3));
+        assert!(handle_input_event(&mut input, &WindowEvent::Focused(false)));
+        assert!(input.suspended());
+        assert!(handle_input_event(&mut input, &preedit));
+        assert!(handle_input_event(&mut input, &WindowEvent::Ime(Ime::Commit("文".into()))));
+        assert!(input.ime_preedit.is_empty() && input.ime_cursor.is_none());
+        assert!(!input.ime_committed && input.text().is_empty());
+        assert!(!handle_input_event(&mut input, &WindowEvent::CloseRequested));
+        assert!(handle_input_event(&mut input, &WindowEvent::Focused(true)));
+        assert!(!input.suspended());
+        assert!(handle_input_event(&mut input, &WindowEvent::Ime(Ime::Commit("字".into()))));
+        assert_eq!(input.text(), "字");
     }
 
     #[test]

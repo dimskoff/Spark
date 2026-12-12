@@ -1194,6 +1194,11 @@ impl Scene {
 
     /// Machine readable dump (JSON) of the camera and every object: for tests, CI and AI tools.
     pub fn dump_json(&self) -> String {
+        self.dump_json_for_aspect(16.0 / 9.0)
+    }
+
+    /// Player diagnostics use the requested output size rather than a fixed widescreen projection.
+    pub(crate) fn dump_json_for_aspect(&self, aspect: f32) -> String {
         fn esc(s: &str) -> String {
             let mut o = String::with_capacity(s.len() + 2);
             for ch in s.chars() {
@@ -1220,7 +1225,7 @@ impl Scene {
         );
         let (mut mats, mut vis) = (Vec::new(), Vec::new());
         self.compute_world_transforms(1.0, &mut mats, &mut vis);
-        let view_proj = c.projection(16.0 / 9.0) * c.view();
+        let view_proj = c.projection(aspect) * c.view();
         for (n, (id, o)) in self.objects().enumerate() {
             let i = id.index() as usize;
             let b = o.local_bounds.transform(&mats[i]);

@@ -452,11 +452,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             let text = to_text(&text, "draw.text")?;
             let (p, shadow) = text_params(&opts, "draw.text")?;
             with(lua, |w| {
-                if let Some(sc) = shadow {
-                    let off = (p.size / 16.0).max(1.0);
-                    w.canvas.text(&text, Vec2::new(x + off, y + off), &TextParams { color: sc, ..p });
-                }
-                let s = w.canvas.text(&text, Vec2::new(x, y), &p);
+                let s = w.canvas.text_with_shadow(&text, Vec2::new(x, y), &p, shadow);
                 Ok((s.x, s.y))
             })
         })?,
@@ -659,6 +655,27 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
 mod tests {
     use super::*;
     use spark_core::{Body2d, Quat, Shape2d, Vec3};
+
+    #[test]
+    fn scenario_texts_count_real_labels_not_their_shadows() {
+        let lua = Lua::new();
+        let world = std::rc::Rc::new(std::cell::RefCell::new(World::new()));
+        lua.set_app_data(Shared(world.clone()));
+        install(&lua, &lua.globals()).unwrap();
+        crate::testing::install(&lua, Default::default()).unwrap();
+        lua.load(
+            r#"
+            draw.text("Reset", 30, 20, { shadow = true })
+            draw.text("Reset", 30, 70, { shadow = "blue" })
+            draw.text("Beacon", 30, 120)
+            "#,
+        )
+        .exec()
+        .unwrap();
+        world.borrow_mut().canvas.begin_frame((1280, 720));
+        let labels: Vec<String> = lua.load("return test.texts()").eval().unwrap();
+        assert_eq!(labels, ["Reset", "Reset", "Beacon"]);
+    }
 
     #[test]
     fn body_occluder_boxes_turn_with_the_body() {

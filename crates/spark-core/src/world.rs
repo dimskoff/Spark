@@ -265,7 +265,7 @@ impl World {
     }
 
     /// Everything an agent can read without a window (`spark inspect`): the scene dump of [`Scene::dump_json`] plus
-    /// `time`, `ui` (the named widgets of the last frame), `physics` (gravity, bodies, recent collisions) and
+    /// `time`, `ui` (the named widgets of the last frame), `texts` (drawn labels), `physics` (gravity, bodies, recent collisions) and
     /// `resources` (how many meshes, textures, cubemaps and shaders are loaded).
     pub fn inspect_json(&self) -> String {
         use std::fmt::Write;
@@ -284,7 +284,8 @@ impl World {
             Some(o) => format!("{{\"id\":{},\"name\":\"{}\"}}", id.index(), esc(&o.name)),
             None => "null".to_string(),
         };
-        let mut scene = self.scene.dump_json();
+        let (width, height) = self.canvas.output_size();
+        let mut scene = self.scene.dump_json_for_aspect(width.max(1) as f32 / height.max(1) as f32);
         scene.pop(); // the closing brace: more members follow
         let t = &self.time;
         let _ = write!(
@@ -297,10 +298,11 @@ impl World {
             num(t.fixed_dt)
         );
         scene.push_str(",\"ui\":[");
-        for (i, w) in self.ui.last_widgets().iter().enumerate() {
+        // Inspect runs after render; last_widgets belongs to the previous input phase.
+        for (i, w) in self.ui.visible_widgets().iter().enumerate() {
             let _ = write!(
                 scene,
-                "{}{{\"id\":\"{}\",\"kind\":\"{}\",\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"text\":\"{}\"}}",
+                "{}{{\"id\":\"{}\",\"kind\":\"{}\",\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"text\":\"{}\"",
                 if i > 0 { "," } else { "" },
                 esc(&w.name),
                 w.kind,
@@ -310,6 +312,15 @@ impl World {
                 num(w.rect.h),
                 esc(&w.text)
             );
+            if let Some((value, min, max)) = w.range {
+                let _ = write!(scene, ",\"value\":{},\"min\":{},\"max\":{}", num(value), num(min), num(max));
+            }
+            scene.push('}');
+        }
+        scene.push_str("],\"texts\":[");
+        // Match test.texts(): two different HUD elements can have the same label.
+        for (i, text) in self.canvas.visible_texts().iter().enumerate() {
+            let _ = write!(scene, "{}\"{}\"", if i > 0 { "," } else { "" }, esc(text));
         }
         let g = self.physics.gravity;
         let bodies = self.scene.objects().filter(|(_, o)| o.body.is_some()).count();
@@ -467,19 +478,61 @@ mod tests {
         w.physics.events.push(crate::physics::Collision { a, b, started: true, sensor: false, speed: 2.5 });
         w.time.frame = 7;
         w.physics.end_frame_events(6);
+        w.ui.note_widget(0, "old".into(), "button", crate::ui::Rect::new(1.0, 2.0, 3.0, 4.0), "Old screen");
+        w.ui.begin(&w.canvas, &w.input);
         w.ui.note_widget(1, "save".into(), "button", crate::ui::Rect::new(1.0, 2.0, 3.0, 4.0), "Save");
-        w.ui.begin(&w.canvas, &w.input); // the widgets of the frame that just ended become readable
+        w.ui.note_widget(2, "volume".into(), "slider", crate::ui::Rect::new(5.0, 6.0, 30.0, 4.0), "Volume");
+        w.ui.note_range(2, 0.75, -1.0, 1.0);
         let json: serde_json::Value = serde_json::from_str(&w.inspect_json()).expect("valid JSON");
         assert_eq!(json["objects"].as_array().unwrap().len(), 2);
         assert_eq!(json["time"]["frame"], 7);
         assert_eq!(json["ui"][0]["id"], "save");
         assert_eq!(json["ui"][0]["kind"], "button");
+        assert!(json["ui"][0].get("value").is_none());
+        let slider = &json["ui"][1];
+        assert_eq!(slider["value"], 0.75);
+        assert_eq!(slider["min"], -1.0);
+        assert_eq!(slider["max"], 1.0);
         let c = &json["physics"]["recent_collisions"][0];
         assert_eq!((c["frame"].as_u64(), c["started"].as_bool()), (Some(6), Some(true)));
         assert_eq!(c["a"]["name"], "ball \"1\"");
         assert!(json["resources"]["texture_bytes"].is_number() && json["resources"]["assets"].is_array());
         assert!(json["resources"]["meshes"].is_number() && json["physics"]["gravity"][1].as_f64().unwrap() < 0.0);
         assert!(w.physics.events.is_empty());
+    }
+
+    #[test]
+    fn inspect_json_reports_all_hud_text_in_draw_order() {
+        let mut w = World::new();
+        let label = "Score: \"12\"\nBonus";
+        w.canvas.begin_frame((1280, 720));
+        for text in [label, label, "Ready", label] {
+            w.canvas.text(text, glam::Vec2::ZERO, &crate::TextParams::default());
+        }
+        let json: serde_json::Value = serde_json::from_str(&w.inspect_json()).unwrap();
+        assert_eq!(json["texts"], serde_json::json!([label, label, "Ready", label]));
+        assert_eq!(json["ui"], serde_json::json!([]));
+        w.canvas.begin_frame((1280, 720));
+        assert_eq!(w.canvas.drawn_texts(), [label, label, "Ready", label]);
+        let empty: serde_json::Value = serde_json::from_str(&w.inspect_json()).unwrap();
+        assert_eq!(empty["texts"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn inspect_json_uses_the_canvas_aspect_for_visibility() {
+        use glam::{Quat, Vec3};
+        let mut w = World::new();
+        w.scene.camera.position = Vec3::ZERO;
+        w.scene.camera.rotation = Quat::IDENTITY;
+        w.scene.camera.ortho = Some(10.0);
+        let id = w.spawn_empty();
+        w.scene[id].transform.position = Vec3::new(7.0, 0.0, -5.0);
+        w.scene[id].local_bounds = crate::mesh::Aabb { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) };
+        for (width, expected) in [(1600, true), (900, false)] {
+            w.canvas.set_output_size(width, 900);
+            let json: serde_json::Value = serde_json::from_str(&w.inspect_json()).unwrap();
+            assert_eq!(json["objects"][0]["in_view"], expected);
+        }
     }
 
     #[test]

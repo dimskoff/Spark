@@ -335,7 +335,7 @@ impl App {
         if spark_core::vfs::is_packed() && args.devtools.take().is_some() {
             log::debug!("--devtools ignored: this is a packed game");
         }
-        install_panic_hook();
+        install_panic_hook(!args.headless && !args.serve);
         Self {
             title: title.into(),
             width: 1280,
@@ -410,6 +410,7 @@ impl App {
         if spark_core::paths::game_name().is_none() {
             spark_core::paths::set_game_name(&self.title);
         }
+        let interactive = !self.args.headless && !self.args.serve;
         let result = if self.args.serve {
             run_server(self, game)
         } else if self.args.headless {
@@ -419,18 +420,18 @@ impl App {
         };
         if let Err(e) = result {
             log::error!("{e}");
-            report_fatal(&e.to_string());
+            report_fatal(&e.to_string(), interactive);
             std::process::exit(1);
         }
     }
 }
 
-/// Writes `spark-crash.log` and, on Windows, shows a message box naming it
-/// (shipped games have no console, so errors would otherwise be invisible).
+/// Writes `spark-crash.log`. Windowed Windows players without a console also show
+/// the error, but headless runs and servers must never wait for a dialog.
 /// Not packed: next to the executable first (the exe folder may be read-only, e.g. Program Files);
 /// packed games, and when that fails: the per-user logs folder (`spark_core::paths::log_dir`).
 #[allow(unsafe_code)] // Win32 GetConsoleWindow / MessageBoxW, see the SAFETY comments
-fn report_fatal(msg: &str) {
+fn report_fatal(msg: &str, interactive: bool) {
     let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf()));
     let logs = spark_core::paths::log_dir(&spark_core::paths::game_name().unwrap_or_else(|| "Spark".into()));
     let dirs = spark_core::paths::log_candidates(exe_dir.as_deref(), spark_core::vfs::is_packed(), logs.as_deref());
@@ -442,14 +443,14 @@ fn report_fatal(msg: &str) {
         None => text,
     };
     #[cfg(not(windows))]
-    let _ = written;
+    let _ = (written, interactive);
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Console::GetConsoleWindow;
         use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
         // Started from a terminal: the log already shows the error.
         // SAFETY: plain Win32 query without arguments.
-        if !unsafe { GetConsoleWindow() }.is_null() {
+        if !interactive || !unsafe { GetConsoleWindow() }.is_null() {
             return;
         }
         let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
@@ -461,7 +462,7 @@ fn report_fatal(msg: &str) {
     }
 }
 
-fn install_panic_hook() {
+fn install_panic_hook(interactive: bool) {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         default(info);
@@ -471,7 +472,7 @@ fn install_panic_hook() {
         };
         let at = info.location().map(|l| format!(" ({}:{})", l.file(), l.line())).unwrap_or_default();
         if is_fatal(spark_core::panics::is_caught(), std::thread::current().name()) {
-            report_fatal(&format!("internal error: {msg}{at}"));
+            report_fatal(&format!("internal error: {msg}{at}"), interactive);
         } else {
             log::error!("internal error (the game goes on): {msg}{at}");
         }
@@ -1000,6 +1001,14 @@ fn start_game<G: Game>(game: &mut G, world: &mut World, args: &RunArgs) -> Resul
     Ok(())
 }
 
+/// Use the live clock, not the pre-start CLI default: a restore can replace the fixed step.
+/// Return the interval used by this frame for the debug overlay, even if the game changed it.
+fn headless_step<G: Game>(game: &mut G, world: &mut World, real: f32) -> f32 {
+    let fixed_dt = world.time.fixed_dt;
+    run_frame_fixed(game, world, real, fixed_dt);
+    fixed_dt
+}
+
 fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     let _watchdog = Watchdog::start(app.args.timeout);
     let started = Instant::now();
@@ -1009,7 +1018,6 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     let mut world = new_world(&app.args);
     renderer.as_mut().expect("renderer").configure_skinning(&mut world);
     world.canvas.set_output_size(w, h);
-    let fixed_dt = world.time.fixed_dt;
     let mut game = Some(game);
     let game_mut = game.as_mut().expect("the game is alive until shutdown");
     // Headless runs are for checks: the game's splash setting is ignored, only `--splash` plays it. `--frames`
@@ -1044,7 +1052,8 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
         }
         // The splash comes first: scripted input belongs to the game, not to the splash (RT-02).
         if let Some(s) = &mut splash {
-            if splash_frame(&mut world, s, fixed_dt) {
+            let splash_dt = world.time.fixed_dt;
+            if splash_frame(&mut world, s, splash_dt) {
                 last = Instant::now();
                 continue;
             }
@@ -1054,6 +1063,8 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
                 break;
             }
             last = Instant::now();
+            // A restored frame may already meet the --frames limit.
+            continue;
         }
         // Events for the frame about to run (frame numbers start at 1, like time.frame).
         let frame = world.time.frame + 1;
@@ -1069,7 +1080,7 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
         let real = frame_start.duration_since(last).as_secs_f32();
         last = frame_start;
         // One simulated step per frame, deterministic, while `time.unscaled_*` keeps the wall clock.
-        run_frame_fixed(game_mut, &mut world, real, fixed_dt);
+        let fixed_dt = headless_step(game_mut, &mut world, real);
         if let Some(view) = app.args.debug_view {
             world.render.debug_view = view;
         }
@@ -1257,7 +1268,47 @@ struct Runner<G: Game> {
     launched: Instant,
 }
 
+/// Suspend controls, not simulation: music, timers and networking keep ticking. On
+/// resume drain the last queued device events while controls are still muted.
+fn set_input_activity(
+    input: &mut spark_core::Input,
+    focused: bool,
+    minimized: bool,
+    paused: bool,
+    drain: impl FnOnce(&mut spark_core::Input),
+) -> bool {
+    let suspend = !focused || minimized || paused;
+    if input.suspended() == suspend {
+        return false;
+    }
+    if !suspend {
+        drain(input);
+    }
+    input.set_suspended(suspend);
+    true
+}
+
 impl<G: Game> Runner<G> {
+    fn window_minimized(&self) -> bool {
+        self.minimized || self.window.as_ref().is_some_and(|window| window.is_minimized() == Some(true))
+    }
+
+    fn sync_window_input(&mut self, minimized: bool) {
+        let paused = self.devtools.as_ref().is_some_and(Devtools::paused);
+        if set_input_activity(&mut self.world.input, self.focused, minimized, paused, |input| self.gamepads.poll(input)) {
+            self.apply_cursor_lock();
+        }
+    }
+
+    fn begin_window_frame(&mut self, minimized: bool) -> bool {
+        // A debugger Step can run logic while paused. It must not replay controls.
+        let run = self.splash.is_some() || self.devtools.as_mut().is_none_or(|d| d.begin_frame(&mut self.world));
+        self.sync_window_input(minimized);
+        // Keep consuming hotplug events even in the background.
+        self.gamepads.poll(&mut self.world.input);
+        run
+    }
+
     fn update_accessibility(&mut self, initial: bool) {
         if let Some(adapter) = &mut self.accessibility {
             let title = self.world.window.title.as_deref().unwrap_or(&self.app.title);
@@ -1273,6 +1324,7 @@ impl<G: Game> Runner<G> {
         let now = Instant::now();
         let real = (now - self.last).as_secs_f32();
         self.last = now;
+        let ran = self.begin_window_frame(true);
         if let Some(splash) = &mut self.splash {
             // A minimized splash still advances (it only draws to the CPU canvas), so the game starts and
             // `--frames` can finish instead of waiting for a window that may never be restored.
@@ -1288,9 +1340,7 @@ impl<G: Game> Runner<G> {
             self.check_end(event_loop);
             return;
         }
-        self.gamepads.poll(&mut self.world.input);
         self.world.debug.record_frame(real);
-        let ran = self.devtools.as_mut().is_none_or(|d| d.begin_frame(&mut self.world));
         if ran && let Some(game) = self.game.as_mut() {
             run_frame(game, &mut self.world, real);
             // Minimized logic counts for `--frames` (it really ran) but is never a drawn frame.
@@ -1315,9 +1365,7 @@ impl<G: Game> Runner<G> {
 
     /// Hides + captures the cursor while the game asks for it (`input.lock_mouse`) and the window has focus.
     fn apply_cursor_lock(&mut self) {
-        // Paused from the editor: give the mouse back so the editor can be used.
-        let paused = self.devtools.as_ref().is_some_and(Devtools::paused);
-        let want = self.world.input.lock_mouse && self.focused && !paused;
+        let want = self.world.input.lock_mouse && !self.world.input.suspended();
         if want == self.cursor_locked {
             return;
         }
@@ -1373,6 +1421,7 @@ impl<G: Game> Runner<G> {
 
     fn resize_renderer(&mut self, size: winit::dpi::PhysicalSize<u32>) {
         self.minimized = size.width == 0 || size.height == 0;
+        self.sync_window_input(self.window_minimized());
         if let Some(renderer) = self.renderer.as_mut().filter(|_| !self.minimized) {
             renderer.resize(size.width, size.height);
         }
@@ -1385,7 +1434,7 @@ impl<G: Game> Runner<G> {
         let now = Instant::now();
         let real = (now - self.last).as_secs_f32();
         self.last = now;
-        self.gamepads.poll(&mut self.world.input);
+        let run = self.begin_window_frame(self.window_minimized());
         self.world.debug.record_frame(real);
 
         if let Some(r) = &self.renderer {
@@ -1405,7 +1454,7 @@ impl<G: Game> Runner<G> {
                 return;
             }
             ran_splash = true;
-        } else if self.devtools.as_mut().is_none_or(|d| d.begin_frame(&mut self.world)) {
+        } else if run {
             if self.world.ui.wants_clipboard_paste(&self.world.input)
                 && let Some(clipboard) = &mut self.clipboard
             {
@@ -1617,6 +1666,8 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
         }
         window.set_ime_allowed(true); // text input via IME (CJK etc.) -> input.text()
         self.window = Some(window.clone());
+        self.focused = window.has_focus();
+        self.sync_window_input(self.window_minimized());
         self.world.canvas.set_output_size(size.width.max(1), size.height.max(1));
         if !self.started {
             self.started = true;
@@ -1639,7 +1690,14 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
         if let (Some(adapter), Some(window)) = (&mut self.accessibility, &self.window) {
             adapter.process_event(window, &event);
         }
-        if let WindowEvent::KeyboardInput { event: key, .. } = &event {
+        if let WindowEvent::Focused(focused) = &event {
+            self.focused = *focused;
+            self.sync_window_input(self.window_minimized());
+            return;
+        }
+        if let WindowEvent::KeyboardInput { event: key, is_synthetic: false, .. } = &event
+            && !self.world.input.suspended()
+        {
             if key.state.is_pressed() && !key.repeat && key.physical_key == PhysicalKey::Code(KeyCode::F12) {
                 self.screenshot_requested = true;
             }
@@ -1660,9 +1718,6 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
                 self.apply_window();
             }
         }
-        if let WindowEvent::Focused(f) = &event {
-            self.focused = *f;
-        }
         if spark_window::handle_input_event(&mut self.world.input, &event) {
             return;
         }
@@ -1682,7 +1737,9 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
         }
         match event.window_event {
             accesskit_winit::WindowEvent::InitialTreeRequested => self.update_accessibility(true),
-            accesskit_winit::WindowEvent::ActionRequested(request) if request.target_tree == accesskit::TreeId::ROOT => {
+            accesskit_winit::WindowEvent::ActionRequested(request)
+                if request.target_tree == accesskit::TreeId::ROOT && !self.world.input.suspended() =>
+            {
                 let id = request.target_node.0;
                 match (request.action, request.data) {
                     (accesskit::Action::Focus, _) => self.world.ui.semantic_focus(id, false),
@@ -1714,7 +1771,7 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
             return;
         }
         let Some(w) = &self.window else { return };
-        let minimized = self.minimized || w.is_minimized() == Some(true);
+        let minimized = self.window_minimized();
         // Minimized: ~20 updates per second, no rendering (saves battery / GPU).
         let max_fps = if minimized { Some(20.0) } else { self.app.args.max_fps.or(self.app.max_fps) };
         let now = Instant::now();
@@ -1810,6 +1867,29 @@ mod input_script_tests {
     }
 
     #[test]
+    fn headless_uses_the_restored_clock_for_each_step() {
+        struct Count(Vec<f32>);
+        impl Game for Count {
+            fn fixed_update(&mut self, _: &mut World, dt: f32) {
+                self.0.push(dt);
+            }
+        }
+
+        for dt in [1.0 / 30.0, 1.0 / 120.0] {
+            let mut saved = World::new();
+            saved.time.fixed_dt = dt;
+            saved.time.frame = 17;
+            let mut world = World::new();
+            assert_ne!(world.time.fixed_dt, dt);
+            world.restore(&saved.snapshot()).unwrap();
+            let mut game = Count(Vec::new());
+            assert_eq!(headless_step(&mut game, &mut world, 0.125), dt);
+            assert_eq!(game.0, [dt]);
+            assert_eq!((world.time.frame, world.time.dt, world.time.unscaled_dt), (18, dt, 0.125));
+        }
+    }
+
+    #[test]
     fn skipped_frames_are_not_counted_as_rendered() {
         let mut c = FrameCounters::default();
         c.splash(); // a splash frame is not game logic
@@ -1818,6 +1898,29 @@ mod input_script_tests {
         c.logic(); // minimized: logic ran, nothing was drawn
         // A paused frame calls neither: it renders the previous canvas.
         assert_eq!(c, FrameCounters { logic: 2, drawn: 1, splash: 1 });
+    }
+
+    #[test]
+    fn background_controls_wait_for_focus_restore_and_debugger_resume() {
+        use spark_core::{Input, PadAxis, PadButton};
+        let mut input = Input::default();
+        input.pad_connected(1, "pad");
+        input.pad_button_event(1, PadButton::A, true);
+        let drain = |input: &mut Input| {
+            assert!(input.suspended());
+            input.pad_axis_event(1, PadAxis::LeftX, 1.0);
+            input.pad_button_event(1, PadButton::B, true);
+        };
+        assert!(set_input_activity(&mut input, false, false, false, drain));
+        assert!(!input.pad(1).unwrap().down(PadButton::A));
+        // Gaining focus should not override either of the other reasons to suspend.
+        assert!(!set_input_activity(&mut input, true, true, false, drain));
+        assert!(!set_input_activity(&mut input, true, false, true, drain));
+        assert!(set_input_activity(&mut input, true, false, false, drain));
+        assert!(!input.suspended() && !input.any_pressed());
+        assert_eq!(input.pad(1).unwrap().axis(PadAxis::LeftX), 0.0);
+        input.pad_button_event(1, PadButton::B, true);
+        assert!(input.pad(1).unwrap().pressed(PadButton::B));
     }
 
     #[test]

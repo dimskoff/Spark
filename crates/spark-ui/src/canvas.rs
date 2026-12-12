@@ -314,6 +314,11 @@ impl Canvas {
         &self.last_texts
     }
 
+    /// Text of this frame after drawing. Inspection and a screenshot must describe the same frame.
+    pub fn visible_texts(&self) -> &[String] {
+        &self.texts
+    }
+
     /// Settings back to defaults (hot reload). Keeps loaded fonts.
     pub fn reset(&mut self) {
         self.virtual_height = DEFAULT_VIRTUAL_HEIGHT;
@@ -729,7 +734,20 @@ impl Canvas {
 
     /// Draws text and returns the size of the block in virtual pixels.
     pub fn text(&mut self, text: &str, pos: Vec2, p: &TextParams) -> Vec2 {
+        self.text_with_shadow(text, pos, p, None)
+    }
+
+    /// The shadow is a second glyph pass, not a second label for scenario tests or scene inspection.
+    pub fn text_with_shadow(&mut self, text: &str, pos: Vec2, p: &TextParams, shadow: Option<Color>) -> Vec2 {
         self.texts.push(text.to_string());
+        if let Some(color) = shadow {
+            let offset = Vec2::splat((p.size / 16.0).max(1.0));
+            self.paint_text(text, pos + offset, &TextParams { color, ..*p });
+        }
+        self.paint_text(text, pos, p)
+    }
+
+    fn paint_text(&mut self, text: &str, pos: Vec2, p: &TextParams) -> Vec2 {
         let (lines, block, px, k) = self.layout(text, p);
         let m = self.fonts.line_metrics(p.font, px);
         let line_h = m.line_height / k * p.line_height;
@@ -959,6 +977,23 @@ mod tests {
         assert!(!c.pop());
         let v = &c.layer_data(Layer::Ui).vertices;
         assert_eq!(v[2].pos, [120.0, 20.0]);
+    }
+
+    #[test]
+    fn text_shadow_keeps_both_passes_but_records_one_label_per_call() {
+        let mut c = canvas();
+        let p = TextParams { size: 32.0, ..Default::default() };
+        let pos = Vec2::new(100.0, 100.0);
+        let size = c.text("Reset", pos, &p);
+        let count = c.layer_data(Layer::Ui).vertices.len();
+        assert!(count > 0);
+        assert_eq!(c.text_with_shadow("Reset", pos, &p, Some(Color::BLACK)), size);
+        let vertices = &c.layer_data(Layer::Ui).vertices;
+        assert_eq!(vertices.len(), count * 3);
+        assert_ne!(vertices[count].color, vertices[count * 2].color);
+        assert_eq!(vertices[count * 2].pos, vertices[0].pos);
+        c.begin_frame((1280, 720));
+        assert_eq!(c.drawn_texts(), ["Reset", "Reset"]);
     }
 
     #[test]

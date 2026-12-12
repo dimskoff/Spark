@@ -284,6 +284,8 @@ impl Default for DeadZone {
 pub struct Input {
     /// Named actions and what they are bound to.
     pub actions: crate::actions::Actions,
+    /// Window input is muted while the window is inactive or its debugger is paused.
+    suspended: bool,
     /// Radial dead zone applied to the sticks before bindings see them.
     dead_zone: DeadZone,
     /// Connected gamepads in connection order (pad 1 = `pads[0]`).
@@ -333,6 +335,14 @@ struct Edges {
 }
 
 impl Edges {
+    fn cancel_presses(&mut self) {
+        self.pressed.clear();
+        self.mouse_pressed.fill(false);
+        for (_, pressed, _) in &mut self.pads {
+            pressed.fill(false);
+        }
+    }
+
     fn merge(&mut self, o: &Edges) {
         self.pressed.extend(o.pressed.iter().copied());
         self.released.extend(o.released.iter().copied());
@@ -354,6 +364,21 @@ impl Edges {
 }
 
 impl Input {
+    /// Whether device input is suspended. This is separate from the simulation time
+    /// scale: an in-game pause menu still needs to receive input.
+    pub fn suspended(&self) -> bool {
+        self.suspended
+    }
+
+    /// Release controls on the transition into the background. Backends keep polling
+    /// while suspended, so connections stay current but buffered controls cannot replay.
+    pub fn set_suspended(&mut self, suspended: bool) {
+        if suspended && !self.suspended {
+            self.release_all();
+        }
+        self.suspended = suspended;
+    }
+
     /// Held down right now.
     pub fn down(&self, key: Key) -> bool {
         self.down.contains(&key)
@@ -411,6 +436,12 @@ impl Input {
 
     pub fn pad_disconnected(&mut self, id: usize) {
         self.pads.retain(|p| p.id != id);
+        // A backend may reuse the same slot on the next connection. The old
+        // device's carried/stashed edges must never reach its replacement.
+        self.carry.pads.retain(|entry| entry.0 != id);
+        if let Some(frame) = &mut self.stash {
+            frame.pads.retain(|entry| entry.0 != id);
+        }
     }
 
     /// Sets the radial dead zone of the sticks, 0..[`MAX_DEAD_ZONE`], for this and every later pad. Inside the zone an
@@ -429,14 +460,18 @@ impl Input {
     }
 
     pub fn pad_button_event(&mut self, id: usize, button: PadButton, is_down: bool) {
-        if let Some(p) = self.pads.iter_mut().find(|p| p.id == id) {
+        if !self.suspended
+            && let Some(p) = self.pads.iter_mut().find(|p| p.id == id)
+        {
             p.button(button, is_down);
         }
     }
 
     /// Raw axis value: sticks -1..1 (Y up = +1), triggers 0..1. Triggers also act as `lt` / `rt` buttons.
     pub fn pad_axis_event(&mut self, id: usize, axis: PadAxis, value: f32) {
-        if let Some(p) = self.pads.iter_mut().find(|p| p.id == id) {
+        if !self.suspended
+            && let Some(p) = self.pads.iter_mut().find(|p| p.id == id)
+        {
             p.axes[axis.index()] = value;
             match axis {
                 PadAxis::LT => p.button(PadButton::LT, value > 0.5),
@@ -449,6 +484,9 @@ impl Input {
     // ---- Feeding events (window backend / tests) ----
 
     pub fn key_event(&mut self, key: Key, is_down: bool) {
+        if self.suspended {
+            return;
+        }
         if is_down {
             if self.down.insert(key) {
                 self.pressed.insert(key);
@@ -462,10 +500,15 @@ impl Input {
 
     /// Typed text (winit `KeyboardInput.text`, IME commit). Control characters (Enter, Backspace, ...) are dropped.
     pub fn text_event(&mut self, text: &str) {
-        self.text.extend(text.chars().filter(|c| !c.is_control()));
+        if !self.suspended {
+            self.text.extend(text.chars().filter(|c| !c.is_control()));
+        }
     }
 
     pub fn mouse_button_event(&mut self, button: MouseButton, is_down: bool) {
+        if self.suspended {
+            return;
+        }
         let is_down = if button == MouseButton::Left {
             self.left_mouse_down = is_down;
             is_down || self.touch_pointer.is_some()
@@ -487,7 +530,7 @@ impl Input {
 
     /// The first active touch controls the UI pointer. Other fingers leave it alone.
     pub fn touch_start(&mut self, id: u64, position: Vec2) {
-        if self.touch_pointer.is_none() && !self.left_mouse_down && !self.lock_mouse {
+        if !self.suspended && self.touch_pointer.is_none() && !self.left_mouse_down && !self.lock_mouse {
             self.touch_pointer = Some(id);
             self.mouse_moved(position);
             self.set_mouse_button(MouseButton::Left, true);
@@ -510,12 +553,15 @@ impl Input {
 
     /// Raw mouse movement (not limited by the window edge). Used while `lock_mouse` is on.
     pub fn mouse_motion(&mut self, delta: Vec2) {
-        if self.lock_mouse {
+        if self.lock_mouse && !self.suspended {
             self.mouse_delta += delta;
         }
     }
 
     pub fn mouse_moved(&mut self, position: Vec2) {
+        if self.suspended {
+            return;
+        }
         if self.has_mouse_position && !self.lock_mouse {
             self.mouse_delta += position - self.mouse_position;
         }
@@ -524,7 +570,9 @@ impl Input {
     }
 
     pub fn wheel_event(&mut self, amount: f32) {
-        self.wheel += amount;
+        if !self.suspended {
+            self.wheel += amount;
+        }
     }
 
     fn take_edges(&mut self) -> Edges {
@@ -628,6 +676,21 @@ impl Input {
 
     /// Releases everything (e.g. window lost focus).
     pub fn release_all(&mut self) {
+        // A press that has not reached a fixed step yet must not activate a control
+        // on returning to the game. Keep releases for consumers that track held keys.
+        self.carry.cancel_presses();
+        if let Some(frame) = &mut self.stash {
+            frame.cancel_presses();
+        }
+        self.pressed.clear();
+        self.repeated.clear();
+        self.text.clear();
+        self.wheel = 0.0;
+        self.mouse_pressed.fill(false);
+        self.mouse_delta = Vec2::ZERO;
+        // A cancelled drag is not a click, and the next cursor position is a new origin.
+        self.mouse_position = Vec2::splat(-1.0);
+        self.has_mouse_position = false;
         self.touch_pointer = None;
         self.ime_preedit.clear();
         self.ime_cursor = None;
@@ -641,6 +704,7 @@ impl Input {
         }
         // Gamepads too: a held stick or button would keep the player running while the window has no focus.
         for p in &mut self.pads {
+            p.pressed.fill(false);
             for &b in PadButton::ALL {
                 p.button(b, false);
             }
@@ -664,6 +728,76 @@ mod tests {
         let p = i.pad(1).unwrap();
         assert!(!p.down(PadButton::A) && p.released(PadButton::A));
         assert_eq!(p.axes[PadAxis::LeftX.index()], 0.0);
+    }
+
+    #[test]
+    fn suspension_cancels_pending_presses_but_keeps_releases() {
+        let mut input = Input::default();
+        input.pad_connected(7, "first");
+        input.pad_button_event(7, PadButton::A, true);
+        input.pad_axis_event(7, PadAxis::LeftX, 1.0);
+        input.key_event(Key::Space, true);
+        input.end_frame(); // no fixed step has seen these presses yet
+        input.mouse_button_event(MouseButton::Left, true);
+        input.mouse_moved(Vec2::new(10.0, 20.0));
+        input.mouse_moved(Vec2::new(11.0, 23.0));
+        input.wheel_event(3.0);
+        input.text_event("before");
+        input.set_suspended(true);
+        input.set_suspended(true);
+        assert!(input.suspended() && !input.any_pressed());
+        assert!(input.mouse_released(MouseButton::Left));
+        assert_eq!(input.mouse_position, Vec2::splat(-1.0));
+        assert_eq!(input.mouse_delta, Vec2::ZERO);
+        assert_eq!(input.wheel, 0.0);
+        assert_eq!(input.text(), "");
+        input.begin_fixed_step(true);
+        assert!(!input.any_pressed());
+        assert!(input.released(Key::Space));
+        assert!(input.pad(1).unwrap().released(PadButton::A));
+        assert_eq!(input.pad(1).unwrap().axis(PadAxis::LeftX), 0.0);
+        input.end_fixed_steps();
+        input.end_frame();
+        assert!(!input.released(Key::Space) && !input.pad(1).unwrap().released(PadButton::A));
+    }
+
+    #[test]
+    fn suspension_keeps_hotplug_but_ignores_background_controls() {
+        let mut input = Input::default();
+        input.pad_connected(8, "old");
+        input.pad_button_event(8, PadButton::A, true);
+        input.set_suspended(true);
+        input.end_frame(); // the old release is pending for a fixed step
+        input.pad_disconnected(8);
+        input.pad_connected(8, "replacement");
+        input.pad_button_event(8, PadButton::A, true);
+        input.pad_axis_event(8, PadAxis::RT, 1.0);
+        input.pad_axis_event(8, PadAxis::LeftX, 1.0);
+        input.key_event(Key::Space, true);
+        input.text_event("background");
+        input.touch_start(1, Vec2::ONE);
+        input.mouse_button_event(MouseButton::Right, true);
+        input.mouse_moved(Vec2::ONE);
+        input.wheel_event(1.0);
+        input.lock_mouse = true;
+        input.mouse_motion(Vec2::ONE);
+        input.lock_mouse = false;
+        input.set_suspended(false);
+        assert_eq!(input.pad(1).unwrap().name, "replacement");
+        input.begin_fixed_step(true);
+        assert!(!input.pad(1).unwrap().released(PadButton::A));
+        input.end_fixed_steps();
+        assert_eq!(input.pad(1).unwrap().axis(PadAxis::RT), 0.0);
+        assert_eq!(input.pad(1).unwrap().axis(PadAxis::LeftX), 0.0);
+        assert!(!input.any_pressed() && !input.down(Key::Space));
+        assert!(!input.mouse_down(MouseButton::Left) && !input.mouse_down(MouseButton::Right));
+        assert_eq!(input.mouse_position, Vec2::splat(-1.0));
+        assert_eq!(input.wheel, 0.0);
+        assert_eq!(input.text(), "");
+        input.mouse_moved(Vec2::splat(500.0));
+        assert_eq!(input.mouse_delta, Vec2::ZERO);
+        input.pad_button_event(8, PadButton::A, true);
+        assert!(input.pad(1).unwrap().pressed(PadButton::A));
     }
 
     #[test]

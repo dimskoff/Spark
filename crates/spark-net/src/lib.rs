@@ -15,11 +15,12 @@ pub mod udp;
 
 pub use lab::NetLab;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use transport::NetError;
 pub use transport::{Channel, LinkConditioner, LinkStats, PeerId, Transport, TransportEvent};
 
 /// Version of the session protocol; both sides must have the same.
@@ -37,8 +38,12 @@ pub const MAX_QUEUED_BYTES: usize = 1 << 20;
 const HANDSHAKE: Duration = Duration::from_secs(5);
 /// A peer whose link timed out may come back this long with the same number.
 pub const RECONNECT: Duration = Duration::from_secs(10);
+/// A failed attempt to create a new transport should neither spin nor end the session.
+const REDIAL_DELAY: Duration = Duration::from_millis(250);
 /// Reliable messages kept for a peer whose link is lost, until it is back (more: it leaves with `"too slow"`).
 const MAX_BACKLOG_BYTES: usize = 1 << 20;
+/// Limit catch-up work per peer and poll, leaving room for new traffic.
+const BACKLOG_BURST: usize = 64;
 /// How often the host tells its clients its tick.
 const CLOCK_EVERY: Duration = Duration::from_millis(250);
 /// Most players a host accepts.
@@ -95,6 +100,63 @@ pub enum Target {
 /// A new transport to the host, for a client that reconnects.
 pub type Dial = Box<dyn FnMut() -> Result<(Box<dyn Transport>, PeerId), String> + Send>;
 
+/// Reliable messages accepted by the session but not yet by its transport.
+#[derive(Default)]
+struct Backlog {
+    queue: VecDeque<Vec<u8>>,
+    bytes: usize,
+    blocked_since: Option<Instant>,
+}
+
+impl Backlog {
+    fn enqueue(&mut self, body: &[u8]) -> Result<(), NetError> {
+        if self.queue.len() >= MAX_QUEUED || body.len() > MAX_BACKLOG_BYTES - self.bytes {
+            return Err(NetError::TooSlow { messages: self.queue.len(), bytes: self.bytes });
+        }
+        self.bytes += body.len();
+        self.queue.push_back(body.to_vec());
+        Ok(())
+    }
+
+    fn send(&mut self, transport: &mut dyn Transport, link: Option<PeerId>, channel: Channel, body: &[u8]) -> Result<(), NetError> {
+        if let Some(peer) = link
+            && (channel != Channel::Reliable || self.queue.is_empty())
+        {
+            match transport.send(peer, channel, body) {
+                // The link may already be gone, just before poll reports the disconnect.
+                Err(NetError::UnknownPeer(_) | NetError::Closed | NetError::Io(_)) => {}
+                result => return result,
+            }
+        }
+        // A new reliable message must not overtake the unsent tail of a reconnect.
+        if channel == Channel::Reliable {
+            self.enqueue(body)?;
+        }
+        Ok(())
+    }
+
+    /// Keep a refused packet at the head for the next poll. A permanently stalled
+    /// transport ends the session explicitly rather than silently losing its tail.
+    fn flush(&mut self, transport: &mut dyn Transport, peer: PeerId) -> Result<(), String> {
+        for _ in 0..BACKLOG_BURST {
+            let Some(body) = self.queue.front() else { break };
+            if let Err(error) = transport.send(peer, Channel::Reliable, body) {
+                if matches!(error, NetError::TooBig { .. }) {
+                    return Err(error.to_string());
+                }
+                if self.blocked_since.get_or_insert_with(Instant::now).elapsed() >= RECONNECT {
+                    return Err("too slow".into());
+                }
+                break;
+            }
+            self.blocked_since = None;
+            self.bytes -= body.len();
+            self.queue.pop_front();
+        }
+        Ok(())
+    }
+}
+
 /// One player as the host sees it.
 struct Player {
     /// The transport connection now; `None` while lost.
@@ -102,8 +164,7 @@ struct Player {
     token: u64,
     lost_since: Option<Instant>,
     /// Reliable messages sent while the link was lost.
-    backlog: Vec<Vec<u8>>,
-    backlog_bytes: usize,
+    backlog: Backlog,
 }
 
 enum Side {
@@ -125,8 +186,7 @@ enum Side {
         token: Option<u64>,
         dial: Option<Dial>,
         lost_since: Option<Instant>,
-        backlog: Vec<Vec<u8>>,
-        backlog_bytes: usize,
+        backlog: Backlog,
         /// The host's tick, when it was heard, and its tick rate.
         clock: Option<(f64, Instant, f64)>,
     },
@@ -139,6 +199,8 @@ enum ClientState {
         said_hello: bool,
     },
     Joined,
+    /// Do not consume any more events from the previous transport.
+    Redial(Instant),
     /// The link was lost; waiting for the new one, then for the welcome.
     Resuming {
         said_hello: bool,
@@ -258,8 +320,7 @@ impl Net {
                 token: None,
                 dial,
                 lost_since: None,
-                backlog: Vec::new(),
-                backlog_bytes: 0,
+                backlog: Backlog::default(),
                 clock: None,
             },
             id: 0,
@@ -289,7 +350,7 @@ impl Net {
 
     /// A client whose link was lost and that is dialing the host again (messages wait meanwhile).
     pub fn is_reconnecting(&self) -> bool {
-        !self.closed && matches!(self.side, Side::Client { state: ClientState::Resuming { .. }, .. })
+        !self.closed && matches!(self.side, Side::Client { state: ClientState::Redial(_) | ClientState::Resuming { .. }, .. })
     }
 
     /// Port the host listens on (a client: the port of the host).
@@ -365,57 +426,26 @@ impl Net {
         if self.is_joining() {
             return Err("not connected yet: wait for net.on(\"join\")".into());
         }
+        let is_host = self.is_host();
         let mut slow = Vec::new();
         for id in ids {
-            match &mut self.side {
+            let (link, backlog) = match &mut self.side {
                 Side::Host { players, .. } => {
                     let Some(p) = players.get_mut(&id) else { continue };
-                    let sent = match p.link {
-                        Some(link) => self.transport.send(link, channel, &body),
-                        None => Err(transport::NetError::UnknownPeer(id)),
-                    };
-                    match sent {
-                        Ok(()) => {}
-                        // The transport refuses what it will not buffer: this player is not reading. Fatal, because
-                        // waiting would only move the unbounded queue one layer up.
-                        Err(transport::NetError::TooSlow { .. }) => slow.push(id),
-                        // A link that died a moment ago and is not known as lost yet refuses: the message waits too.
-                        Err(_) if channel == Channel::Reliable => {
-                            p.backlog_bytes += body.len();
-                            p.backlog.push(body.clone());
-                            if p.backlog_bytes > MAX_BACKLOG_BYTES {
-                                slow.push(id);
-                            }
-                        }
-                        Err(_) => {}
-                    }
+                    (p.link, &mut p.backlog)
                 }
-                Side::Client { server, state, backlog, backlog_bytes, .. } => match state {
-                    ClientState::Joined => match self.transport.send(*server, channel, &body) {
-                        Ok(()) => {}
-                        Err(transport::NetError::TooSlow { messages, bytes }) => {
-                            return Err(format!(
-                                "the link to the host is too slow: {messages} messages ({bytes} bytes) are waiting; send less"
-                            ));
-                        }
-                        Err(_) if channel == Channel::Reliable => {
-                            *backlog_bytes += body.len();
-                            backlog.push(body.clone());
-                            if *backlog_bytes > MAX_BACKLOG_BYTES {
-                                return Err("the link to the host is lost and too much is waiting".into());
-                            }
-                        }
-                        Err(_) => {}
-                    },
-                    _ if channel == Channel::Reliable => {
-                        *backlog_bytes += body.len();
-                        backlog.push(body.clone());
-                        if *backlog_bytes > MAX_BACKLOG_BYTES {
-                            return Err("the link to the host is lost and too much is waiting".into());
-                        }
-                    }
-                    _ => {}
-                },
+                Side::Client { server, state, backlog, .. } => ((*state == ClientState::Joined).then_some(*server), backlog),
+            };
+            match backlog.send(self.transport.as_mut(), link, channel, &body) {
+                Ok(()) => {}
+                Err(NetError::TooSlow { .. }) if is_host => slow.push(id),
+                Err(NetError::TooSlow { .. }) if !backlog.queue.is_empty() => {
+                    return Err("the link to the host is lost and too much is waiting".into());
+                }
+                Err(NetError::TooSlow { messages, bytes }) => {
+                    return Err(format!("the link to the host is too slow: {messages} messages ({bytes} bytes) are waiting; send less"));
+                }
+                Err(error) => return Err(error.to_string()),
             }
         }
         for id in slow {
@@ -433,15 +463,21 @@ impl Net {
         if bytes.len() > MAX_MESSAGE {
             return Err(format!("{} bytes of engine data; at most {MAX_MESSAGE}", bytes.len()));
         }
-        let link = match &self.side {
-            Side::Host { players, .. } => players.get(&to).ok_or_else(|| format!("no player {to}"))?.link,
-            Side::Client { server, state: ClientState::Joined, .. } if to == HOST => Some(*server),
-            Side::Client { .. } => None,
+        let (link, backlog) = match &mut self.side {
+            Side::Host { players, .. } => {
+                let player = players.get_mut(&to).ok_or_else(|| format!("no player {to}"))?;
+                (player.link, &mut player.backlog)
+            }
+            Side::Client { server, state: ClientState::Joined, backlog, .. } if to == HOST => (Some(*server), backlog),
+            Side::Client { .. } => return Ok(()),
         };
         let Some(link) = link else { return Ok(()) };
         let mut packet = Vec::with_capacity(bytes.len() + 1);
         packet.push(RAW);
         packet.extend_from_slice(bytes);
+        if channel == Channel::Reliable && !backlog.queue.is_empty() {
+            return backlog.enqueue(&packet).map_err(|e| e.to_string());
+        }
         self.transport.send(link, channel, &packet).map_err(|e| e.to_string())
     }
 
@@ -488,6 +524,8 @@ impl Net {
         for e in events {
             if self.is_host() {
                 self.host_event(e, &mut out);
+            } else if matches!(self.side, Side::Client { state: ClientState::Redial(_), .. }) {
+                break;
             } else {
                 self.client_event(e, &mut out);
             }
@@ -500,7 +538,35 @@ impl Net {
         } else {
             self.client_timers(&mut out);
         }
+        if !self.closed {
+            self.flush_backlogs(&mut out);
+        }
         out
+    }
+
+    fn flush_backlogs(&mut self, out: &mut Vec<Event>) {
+        match &mut self.side {
+            Side::Host { players, .. } => {
+                let mut failed = Vec::new();
+                for (&id, player) in players {
+                    if let Some(link) = player.link
+                        && let Err(reason) = player.backlog.flush(self.transport.as_mut(), link)
+                    {
+                        failed.push((id, reason));
+                    }
+                }
+                for (id, reason) in failed {
+                    self.drop_player(id, &reason);
+                }
+                out.extend(self.left.drain(..).map(|(id, reason)| Event::Leave(id, reason)));
+            }
+            Side::Client { server, state: ClientState::Joined, backlog, .. } => {
+                if let Err(reason) = backlog.flush(self.transport.as_mut(), *server) {
+                    self.end(reason, out);
+                }
+            }
+            Side::Client { .. } => {}
+        }
     }
 
     /// Counts a packet of a connection; true when it went over the flood limit.
@@ -635,31 +701,33 @@ impl Net {
             self.refused.push((link, Instant::now()));
             return;
         }
-        let (id, token, backlog, fresh) = match resume {
+        let (id, token) = match resume {
             Some(t) => {
-                let Some((id, p)) = players.iter_mut().find(|(_, p)| p.token == t) else {
+                let Some((&id, _)) = players.iter().find(|(_, p)| p.token == t) else {
                     return;
                 };
-                p.link = Some(link);
-                p.lost_since = None;
-                p.backlog_bytes = 0;
-                (*id, t, std::mem::take(&mut p.backlog), false)
+                (id, t)
             }
-            None => {
-                let id = *next_player;
-                *next_player += 1;
-                let t = token();
-                players.insert(id, Player { link: Some(link), token: t, lost_since: None, backlog: Vec::new(), backlog_bytes: 0 });
-                (id, t, Vec::new(), true)
-            }
+            None => (*next_player, token()),
         };
         let welcome = json!({ "t": "welcome", "id": id, "token": token, "tick": tick, "rate": rate });
-        let _ = self.transport.send(link, Channel::Reliable, &encode(&welcome));
-        for b in backlog {
-            let _ = self.transport.send(link, Channel::Reliable, &b);
+        // Never announce a join or release queued messages ahead of a refused welcome.
+        if self.transport.send(link, Channel::Reliable, &encode(&welcome)).is_err() {
+            self.transport.disconnect(link, "timeout");
+            return;
         }
-        if fresh {
-            out.push(Event::Join(id));
+        match players.entry(id) {
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                let player = entry.into_mut();
+                player.link = Some(link);
+                player.lost_since = None;
+                player.backlog.blocked_since = None;
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                *next_player += 1;
+                entry.insert(Player { link: Some(link), token, lost_since: None, backlog: Backlog::default() });
+                out.push(Event::Join(id));
+            }
         }
     }
 
@@ -675,12 +743,20 @@ impl Net {
                     if let (ClientState::Resuming { .. }, Some(t)) = (*state, *token) {
                         h["resume"] = json!(t);
                     }
-                    let _ = self.transport.send(p, Channel::Reliable, &encode(&h));
+                    if let Err(error) = self.transport.send(p, Channel::Reliable, &encode(&h)) {
+                        if matches!(state, ClientState::Resuming { .. }) {
+                            self.transport.disconnect(p, "timeout");
+                            *state = ClientState::Redial(Instant::now() + REDIAL_DELAY);
+                        } else {
+                            self.end(error.to_string(), out);
+                        }
+                    }
                 }
             }
             TransportEvent::Disconnected(p, reason) if p == *server => match *state {
-                ClientState::Joined if reason == "timeout" => self.lose_link(out),
-                ClientState::Resuming { .. } => self.lose_link(out),
+                ClientState::Joined if reason == "timeout" => self.lose_link(),
+                ClientState::Resuming { .. } => self.lose_link(),
+                ClientState::Redial(_) => {}
                 ClientState::Joined => self.end(reason, out),
                 ClientState::Joining { .. } => {
                     let reason = reason.strip_prefix("refused: ").map(|r| format!("the host refused: {r}")).unwrap_or(reason);
@@ -732,7 +808,7 @@ impl Net {
             self.end("a welcome without an id".into(), out);
             return;
         };
-        let Side::Client { server, state, token, lost_since, backlog, backlog_bytes, clock, .. } = &mut self.side else { return };
+        let Side::Client { state, token, lost_since, backlog, clock, .. } = &mut self.side else { return };
         let first = matches!(state, ClientState::Joining { .. });
         *state = ClientState::Joined;
         *token = v.get("token").and_then(Value::as_u64);
@@ -741,25 +817,23 @@ impl Net {
             *clock = Some((tick, Instant::now(), rate));
         }
         self.id = id as u32;
-        let server = *server;
-        *backlog_bytes = 0;
-        for b in std::mem::take(backlog) {
-            let _ = self.transport.send(server, Channel::Reliable, &b);
-        }
+        backlog.blocked_since = None;
         if first {
             out.push(Event::Join(HOST));
         }
     }
 
     /// The link to the host timed out: dial again until [`RECONNECT`] is over.
-    fn lose_link(&mut self, out: &mut Vec<Event>) {
-        let Side::Client { state, lost_since, dial, server, token, .. } = &mut self.side else { return };
-        let since = *lost_since.get_or_insert_with(Instant::now);
-        if since.elapsed() > RECONNECT || token.is_none() {
-            self.end("timeout".into(), out);
-            return;
-        }
-        let Some(dial) = dial else {
+    fn lose_link(&mut self) {
+        let Side::Client { state, lost_since, .. } = &mut self.side else { return };
+        let now = Instant::now();
+        lost_since.get_or_insert(now);
+        *state = ClientState::Redial(now);
+    }
+
+    fn redial(&mut self, out: &mut Vec<Event>) {
+        let Side::Client { state, dial, server, token, .. } = &mut self.side else { return };
+        let (Some(dial), Some(_)) = (dial, token) else {
             self.end("timeout".into(), out);
             return;
         };
@@ -769,7 +843,7 @@ impl Net {
                 *server = s;
                 *state = ClientState::Resuming { said_hello: false };
             }
-            Err(_) => *state = ClientState::Resuming { said_hello: true },
+            Err(_) => *state = ClientState::Redial(Instant::now() + REDIAL_DELAY),
         }
     }
 
@@ -779,7 +853,10 @@ impl Net {
             ClientState::Joining { .. } if started.elapsed() > HANDSHAKE => {
                 self.end("the host did not answer (is a Spark game hosting there?)".into(), out);
             }
-            ClientState::Resuming { .. } if lost_since.is_some_and(|t| t.elapsed() > RECONNECT) => self.end("timeout".into(), out),
+            ClientState::Resuming { .. } | ClientState::Redial(_) if lost_since.is_some_and(|t| t.elapsed() > RECONNECT) => {
+                self.end("timeout".into(), out)
+            }
+            ClientState::Redial(at) if *at <= Instant::now() => self.redial(out),
             _ => {}
         }
     }
@@ -799,8 +876,9 @@ impl Net {
         for p in self.transport.peers() {
             self.transport.disconnect(p, "closed");
         }
-        if let Side::Host { players, .. } = &mut self.side {
-            players.clear();
+        match &mut self.side {
+            Side::Host { players, .. } => players.clear(),
+            Side::Client { backlog, .. } => *backlog = Backlog::default(),
         }
     }
 
@@ -825,5 +903,140 @@ impl std::fmt::Debug for Net {
 impl Drop for Net {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::{Loopback, LoopbackNet};
+
+    /// Simulate a transport that can accept just two reliable packets per poll.
+    struct Limited {
+        inner: Loopback,
+        remaining: usize,
+    }
+
+    fn limited(inner: Loopback) -> Box<dyn Transport> {
+        Box::new(Limited { inner, remaining: 2 })
+    }
+
+    impl Transport for Limited {
+        fn send(&mut self, peer: PeerId, channel: Channel, bytes: &[u8]) -> Result<(), NetError> {
+            if channel == Channel::Reliable {
+                if self.remaining == 0 {
+                    return Err(NetError::TooSlow { messages: 2, bytes: 0 });
+                }
+                self.remaining -= 1;
+            }
+            self.inner.send(peer, channel, bytes)
+        }
+
+        fn poll(&mut self, out: &mut Vec<TransportEvent>) {
+            self.remaining = 2;
+            self.inner.poll(out);
+        }
+
+        fn disconnect(&mut self, peer: PeerId, reason: &str) {
+            self.inner.disconnect(peer, reason);
+        }
+
+        fn stats(&self, peer: PeerId) -> Option<LinkStats> {
+            self.inner.stats(peer)
+        }
+
+        fn peers(&self) -> Vec<PeerId> {
+            self.inner.peers()
+        }
+    }
+
+    #[test]
+    fn rejected_reliable_sends_do_not_consume_backlog_space() {
+        let lab = LoopbackNet::new(LinkConditioner::default());
+        let data = Value::String("x".repeat(MAX_MESSAGE - 128));
+        for state in [ClientState::Joined, ClientState::Redial(Instant::now()), ClientState::Resuming { said_hello: true }] {
+            let mut client = Net::join_on(Box::new(lab.endpoint()), PeerId::MAX, "test", None, 0, None);
+            let Side::Client { state: current, .. } = &mut client.side else { unreachable!() };
+            *current = state;
+            let queued = |net: &Net| {
+                let Side::Client { backlog, .. } = &net.side else { unreachable!() };
+                (backlog.queue.len(), backlog.bytes)
+            };
+            for _ in 0..MAX_BACKLOG_BYTES / MAX_MESSAGE {
+                client.send(Target::All, "save", &data, Channel::Reliable).unwrap();
+            }
+            let accepted = queued(&client);
+            assert!(accepted.1 <= MAX_BACKLOG_BYTES);
+            for _ in 0..3 {
+                assert!(client.send(Target::All, "save", &data, Channel::Reliable).is_err());
+                assert_eq!(queued(&client), accepted);
+            }
+            client.close();
+            assert_eq!(queued(&client), (0, 0));
+        }
+    }
+
+    #[test]
+    fn reconnect_retries_only_the_unsent_tail_in_order_on_both_sides() {
+        let lab = LoopbackNet::new(LinkConditioner::default());
+        lab.pause_clock();
+        let server = lab.endpoint();
+        let server_id = server.id();
+        let cfg = HostConfig { port: 0, max_players: 1, public: false, game: "test".into(), password: None };
+        let mut host = Net::host_on(limited(server), cfg, 0).unwrap();
+        let network = lab.clone();
+        let mut attempts = 0;
+        let mut dial: Dial = Box::new(move || {
+            attempts += 1;
+            if attempts == 2 {
+                return Err("temporary transport failure".into());
+            }
+            let endpoint = network.endpoint();
+            network.connect_ids(server_id, endpoint.id());
+            Ok((limited(endpoint), server_id))
+        });
+        let (first, server) = dial().unwrap();
+        let mut client = Net::join_on(first, server, "test", None, 0, Some(dial));
+        assert!(client.poll().is_empty());
+        assert_eq!(host.poll(), [Event::Join(2)]);
+        assert_eq!(client.poll(), [Event::Join(HOST)]);
+        lab.cut(server, host.transport.peers()[0], "timeout");
+
+        let send = |net: &mut Net, value: u32| net.send(Target::All, "step", &json!(value), Channel::Reliable).unwrap();
+        // The link is gone before either poll reports it.
+        send(&mut host, 0);
+        send(&mut client, 0);
+        assert!(host.poll().is_empty());
+        assert!(client.poll().is_empty());
+        assert!(client.is_reconnecting());
+        for i in 1..4 {
+            send(&mut host, i);
+            send(&mut client, i);
+        }
+        // Make the scheduled retry due without sleeping or making a real connection.
+        let Side::Client { state: ClientState::Redial(at), .. } = &mut client.side else { panic!("failed dial must schedule a retry") };
+        *at = Instant::now();
+        assert!(client.poll().is_empty());
+        assert!(client.poll().is_empty()); // new link sends hello
+        assert!(host.poll().is_empty()); // welcome takes one of the two slots
+        let mut to_client = client.poll();
+        assert_eq!(to_client.len(), 1);
+        assert!(!client.is_reconnecting());
+        // New traffic must wait behind the partially drained queues too.
+        send(&mut host, 4);
+        send(&mut client, 4);
+        client.send_raw(HOST, b"last", Channel::Reliable).unwrap();
+        let mut to_host = Vec::new();
+        for _ in 0..5 {
+            to_host.extend(host.poll());
+            to_client.extend(client.poll());
+        }
+        let expected = |from| {
+            (0..5).map(|i| Event::Message { from, name: "step".into(), data: json!(i), channel: Channel::Reliable }).collect::<Vec<_>>()
+        };
+        assert_eq!(to_client, expected(HOST));
+        let mut sent = expected(2);
+        sent.push(Event::Raw { from: 2, bytes: b"last".to_vec(), channel: Channel::Reliable });
+        assert_eq!(to_host, sent);
     }
 }
