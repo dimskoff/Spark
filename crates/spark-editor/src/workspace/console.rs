@@ -1,4 +1,4 @@
-//! The output of the game, `spark check` and `spark build`: level filters, search, clickable `file:line`.
+//! Output from the game and project jobs: level filters, search and clickable `file:line`.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -163,6 +163,7 @@ fn job_tag(job: JobKind) -> &'static str {
         JobKind::Run => "game ",
         JobKind::Check => "check",
         JobKind::Build => "build",
+        JobKind::Import => "import",
     }
 }
 

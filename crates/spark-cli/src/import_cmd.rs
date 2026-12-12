@@ -28,9 +28,10 @@ use serde_json::json;
 use spark_project::assets::Entry;
 use spark_project::import_profile::{self, ImportProfile, TextureRole as Role, TextureRule};
 
-use crate::util::{EXIT_FAILED, EXIT_OK, EXIT_USAGE, print_json, take_flag};
+use crate::util::{EXIT_FAILED, EXIT_OK, EXIT_USAGE, print_json, take_flag, take_value};
 
-const USAGE: &str = "usage: spark import [path/to/game] [--bc3 | --bc7] [--bc5 | --no-bc5] [--lod] [--force | --check] [--json]\n\
+const USAGE: &str = "usage: spark import [path/to/game] [--asset PATH] [--bc3 | --bc7] [--bc5 | --no-bc5] [--lod] [--force | --check] [--json]\n\
+     --asset selects one game-relative texture or glTF path (exact case). Other caches are left untouched.\n\
      Colour textures: BC3 with --bc3, BC7 with --bc7 (both uncompressed without). Normal maps (the file name ends in\n\
      _normal, -normal, .normal, _nrm, _norm or _n): BC5 whenever the import compresses, unless --no-bc5; --bc5\n\
      compresses them on their own. --lod simplifies meshes, --check writes nothing, --force rebuilds, --json one object.\n\
@@ -360,13 +361,25 @@ fn cached_details(artifact: &[u8], contents: &[u8]) -> serde_json::Value {
     }
 }
 
-fn validated_profile(root: &Path, entries: &[Entry], no_bc5: bool) -> Result<ImportProfile, String> {
+fn plan(root: &Path, selected: Option<&str>, no_bc5: bool) -> Result<(ImportProfile, Vec<Entry>), String> {
     let profile = ImportProfile::load(root)?;
-    profile.validate_paths(entries)?;
+    let entries = profile.import_entries(root, selected)?;
     if no_bc5 && let Some((path, _)) = profile.textures().find(|(_, rule)| rule.codec == Some(Format::Bc5)) {
         return Err(format!("{}: {path:?} pins bc5; remove --no-bc5 or change its codec to none", import_profile::FILE));
     }
-    Ok(profile)
+    Ok((profile, entries))
+}
+
+fn fail(json_output: bool, code: i32, error: &str) -> i32 {
+    if json_output {
+        let mut report = crate::util::json_error("import", error);
+        report["exit_code"] = code.into();
+        report["assets"] = json!([]);
+        print_json(&report);
+    } else {
+        eprintln!("spark import: {error}");
+    }
+    code
 }
 
 pub fn run(mut args: Vec<String>) -> i32 {
@@ -375,6 +388,14 @@ pub fn run(mut args: Vec<String>) -> i32 {
         return EXIT_OK;
     }
     let json_output = take_flag(&mut args, "--json");
+    let selected = match take_value(&mut args, "--asset") {
+        Ok(Some(key)) if key.is_empty() || key.starts_with('-') => {
+            return fail(json_output, EXIT_USAGE, "--asset needs a game-relative path; prefix a leading dash with ./");
+        }
+        Ok(key) => key.map(|s| s.replace('\\', "/")),
+        Err(error) => return fail(json_output, EXIT_USAGE, &error),
+    };
+    let selected = selected.as_deref().map(|s| s.strip_prefix("./").unwrap_or(s));
     let (bc3, bc7) = (take_flag(&mut args, "--bc3"), take_flag(&mut args, "--bc7"));
     let (bc5, no_bc5) = (take_flag(&mut args, "--bc5"), take_flag(&mut args, "--no-bc5"));
     let lod = take_flag(&mut args, "--lod");
@@ -382,53 +403,25 @@ pub fn run(mut args: Vec<String>) -> i32 {
     let check = take_flag(&mut args, "--check");
     let codecs = match Codecs::from_flags(bc3, bc7, bc5, no_bc5) {
         Ok(codecs) => codecs,
-        Err(message) => {
-            eprintln!("spark import: {message}\n{USAGE}");
-            return EXIT_USAGE;
-        }
+        Err(message) => return fail(json_output, EXIT_USAGE, message),
     };
     if args.len() > 1 || args.first().is_some_and(|arg| arg.starts_with('-')) || (force && check) {
-        eprintln!("{USAGE}");
-        return EXIT_USAGE;
+        return fail(json_output, EXIT_USAGE, USAGE);
     }
     let path = args.first().map_or_else(|| PathBuf::from("."), PathBuf::from);
     let root =
         match path.canonicalize().and_then(|p| if p.is_dir() { Ok(p) } else { Err(std::io::Error::other("expected a game directory")) }) {
             Ok(root) => root,
-            Err(error) => {
-                eprintln!("spark import: {}: {error}", path.display());
-                return EXIT_FAILED;
-            }
+            Err(error) => return fail(json_output, EXIT_FAILED, &format!("{}: {error}", path.display())),
         };
-    let entries = match spark_project::assets::scan(&root) {
-        Ok(entries) => entries,
-        Err(error) => {
-            eprintln!("spark import: {error}");
-            return EXIT_FAILED;
-        }
-    };
-    let profile = match validated_profile(&root, &entries, no_bc5) {
-        Ok(profile) => profile,
-        Err(error) => {
-            if json_output {
-                let mut report = crate::util::json_error("import", &error);
-                report["exit_code"] = EXIT_FAILED.into();
-                report["assets"] = json!([]);
-                print_json(&report);
-            } else {
-                eprintln!("spark import: {error}");
-            }
-            return EXIT_FAILED;
-        }
+    let (profile, entries) = match plan(&root, selected, no_bc5) {
+        Ok(plan) => plan,
+        Err(error) => return fail(json_output, EXIT_FAILED, &error),
     };
     let settings = Import { root: &root, profile, codecs, lod, force, check, json: json_output };
     let mut results = Vec::new();
     let mut ok = true;
     for entry in &entries {
-        let source = root.join(&entry.path);
-        if !model_import::supported(&source) && !engine::ImageData::is_source(&source) {
-            continue;
-        }
         let report = settings.report(entry);
         if report.error.is_some() {
             ok = false;
@@ -499,9 +492,17 @@ mod tests {
                      'deck.png' = { role = 'normal' }";
         fs::write(&config, rules.replace("sign_n.png", "Sign_n.png")).unwrap();
         assert_eq!(import(&[]), EXIT_FAILED, "case drift is a configuration error, even on Windows");
+        assert_eq!(import(&["--asset", "hull.png"]), EXIT_FAILED, "selection must not bypass preflight");
         fs::write(&config, rules).unwrap();
         assert_eq!(import(&["--no-bc5"]), EXIT_FAILED);
         assert!(!root.join(texture_import::DIRECTORY).exists(), "no partial cache on invalid settings");
+        assert_eq!(import(&["--asset", "Hull.png"]), EXIT_FAILED);
+        assert_eq!(import(&["--asset", "../hull.png"]), EXIT_FAILED);
+        assert_eq!(import(&["--asset"]), EXIT_USAGE);
+        assert_eq!(import(&["--asset", "./hull.png"]), EXIT_OK);
+        assert!(cache("hull.png").is_file() && !cache("sign_n.png").exists());
+        assert_eq!(import(&["--asset", "hull.png", "--check"]), EXIT_OK);
+        assert_eq!(import(&["--asset", "sign_n.png", "--check"]), EXIT_FAILED);
         assert_eq!(import(&[]), EXIT_OK);
         assert_eq!(import(&["--check"]), EXIT_OK);
         let before = fs::read(cache("hull.png")).unwrap();

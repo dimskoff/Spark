@@ -3,12 +3,13 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
+    io::Read,
     path::{Path, PathBuf},
 };
 
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use serde::Deserialize;
-use serde_json::value::RawValue;
+use serde_json::{Value, value::RawValue};
 
 use crate::{i18n::t, theme};
 
@@ -16,9 +17,14 @@ pub(super) fn is_map(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tmj"))
 }
 
+fn is_tileset(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tsj"))
+}
+
 const ID: u32 = 0x0fff_ffff;
 const CELL_LIMIT: usize = 262_144;
 const HISTORY_LIMIT: usize = 64;
+const MAX_TILESET_BYTES: u64 = 8 << 20;
 
 #[derive(Deserialize)]
 struct Source<'a> {
@@ -29,7 +35,7 @@ struct Source<'a> {
     height: usize,
     tilewidth: u32,
     tileheight: u32,
-    tilesets: Vec<Atlas>,
+    tilesets: Vec<Value>,
     #[serde(borrow)]
     layers: Vec<SourceLayer<'a>>,
 }
@@ -64,6 +70,9 @@ struct SourceLayer<'a> {
 #[derive(Clone, Deserialize)]
 struct Atlas {
     firstgid: u32,
+    /// Path as seen by the watcher. Images are relative to this file, not to the map.
+    #[serde(skip)]
+    external: Option<PathBuf>,
     columns: u32,
     tilecount: u32,
     tilewidth: u32,
@@ -78,7 +87,9 @@ struct Atlas {
 
 #[derive(Clone, Deserialize)]
 struct TileOffset {
+    #[serde(default)]
     x: f32,
+    #[serde(default)]
     y: f32,
 }
 
@@ -159,28 +170,16 @@ struct Board {
 }
 
 impl Board {
-    fn parse(text: &str) -> Result<Self, String> {
+    fn parse(text: &str, path: &Path, root: &Path) -> Result<Self, String> {
         let map: Source<'_> = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let unsupported = t("tiles.unsupported");
-        let [atlas] = <[Atlas; 1]>::try_from(map.tilesets).map_err(|_| unsupported)?;
+        let [set] = <[Value; 1]>::try_from(map.tilesets).map_err(|_| unsupported)?;
         let count = map.width.saturating_mul(map.height);
-        if map.orientation != "orthogonal"
-            || map.infinite
-            || !(1..=CELL_LIMIT).contains(&count)
-            || atlas.firstgid == 0
-            || atlas.columns == 0
-            || atlas.tilecount == 0
-            || atlas.firstgid.saturating_add(atlas.tilecount - 1) > ID
-            || atlas.tilewidth != map.tilewidth
-            || atlas.tileheight != map.tileheight
-            || atlas.tilewidth == 0
-            || atlas.tileheight == 0
-            || atlas.margin != 0
-            || atlas.spacing != 0
-            || atlas.tileoffset.as_ref().is_some_and(|offset| offset.x != 0.0 || offset.y != 0.0)
-        {
+        if map.orientation != "orthogonal" || map.infinite || !(1..=CELL_LIMIT).contains(&count) {
             return Err(unsupported.into());
         }
+        let atlas = Atlas::read(set, path, root)?;
+        atlas.validate(map.tilewidth, map.tileheight)?;
         let mut layers = Vec::new();
         for layer in map.layers {
             if layer.kind == "group" {
@@ -207,11 +206,7 @@ impl Board {
             let offset = data.as_ptr() as usize - text.as_ptr() as usize;
             for token in data[1..data.len() - 1].split(',').map(str::trim) {
                 let gid: u32 = token.parse().map_err(|_| unsupported)?;
-                let id = gid & ID;
-                if cells.len() >= count
-                    || (id != 0 && !(atlas.firstgid..atlas.firstgid + atlas.tilecount).contains(&id))
-                    || (gid & 0x2000_0000 != 0 && atlas.tilewidth != atlas.tileheight)
-                {
+                if cells.len() >= count || !atlas.contains(gid) || (gid & 0x2000_0000 != 0 && atlas.tilewidth != atlas.tileheight) {
                     return Err(unsupported.into());
                 }
                 let start = offset + (token.as_ptr() as usize - data.as_ptr() as usize);
@@ -237,6 +232,14 @@ impl Board {
             redo: Vec::new(),
             stroke: Vec::new(),
         })
+    }
+
+    /// A smaller replacement set must still represent every GID the user can
+    /// restore. Do not silently drop undo or redo to make a new set fit.
+    fn fits(&self, atlas: &Atlas) -> bool {
+        atlas.tilecount >= self.atlas.tilecount
+            || self.layers.iter().all(|l| l.cells.iter().all(|&gid| atlas.contains(gid)))
+                && self.undo.iter().chain(&self.redo).flatten().all(|edit| atlas.contains(edit.old) && atlas.contains(edit.new))
     }
 
     fn set(&mut self, edit: Edit, value: u32) {
@@ -352,19 +355,92 @@ impl Board {
     }
 }
 
+// Use the runtime's path rules. Keep this spelling for watcher events:
+// canonicalize() can add a verbatim prefix on Windows.
+fn dependency(owner: &Path, name: &str, root: &Path) -> Result<PathBuf, String> {
+    let owner = owner.strip_prefix(root).ok().and_then(Path::to_str).ok_or(t("tiles.atlas_error"))?;
+    let relative = engine::vfs::asset_relative(owner, name)?;
+    let mut path = root.to_path_buf();
+    path.extend(relative.split('/'));
+    Ok(path)
+}
+
+fn project_file(path: &Path, root: &Path) -> Result<PathBuf, String> {
+    let file = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+    if !file.starts_with(root.canonicalize().map_err(|e| e.to_string())?) || !file.is_file() {
+        return Err(format!("{}: {}", t("tiles.atlas_error"), path.display()));
+    }
+    Ok(file)
+}
+
 impl Atlas {
-    fn decode(&self, path: &Path, root: &Path) -> Result<(PathBuf, egui::ColorImage), String> {
-        let bad = t("tiles.atlas_error");
-        // Match the runtime's relative paths and retain the watcher's spelling even
-        // on Windows, where canonicalize() can add a verbatim prefix.
-        let owner = path.strip_prefix(root).ok().and_then(Path::to_str).ok_or(bad)?;
-        let relative = engine::vfs::asset_relative(owner, &self.image)?;
-        let mut source = root.to_path_buf();
-        source.extend(relative.split('/'));
-        let image = source.canonicalize().map_err(|e| e.to_string())?;
-        if !image.starts_with(root.canonicalize().map_err(|e| e.to_string())?) {
+    fn read(set: Value, path: &Path, root: &Path) -> Result<Self, String> {
+        let Some(source) = set.get("source") else {
+            return serde_json::from_value(set).map_err(|e| format!("{}: {e}", t("tiles.unsupported")));
+        };
+        let bad = t("tiles.set_error");
+        let external = dependency(path, source.as_str().ok_or(bad)?, root)?;
+        let first = set.get("firstgid").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).ok_or(bad)?;
+        Self::read_external(&external, first, root)
+    }
+
+    fn read_external(path: &Path, first: u32, root: &Path) -> Result<Self, String> {
+        let bad = t("tiles.set_error");
+        if !is_tileset(path) {
             return Err(bad.into());
         }
+        let file = std::fs::File::open(project_file(path, root)?).map_err(|e| e.to_string())?;
+        let mut text = String::new();
+        let len = file.take(MAX_TILESET_BYTES + 1).read_to_string(&mut text).map_err(|e| e.to_string())?;
+        if len as u64 > MAX_TILESET_BYTES {
+            return Err(bad.into());
+        }
+        let detail = |e| format!("{bad} ({}): {e}", path.display());
+        let mut set: Value = serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(&text)).map_err(detail)?;
+        let object = set.as_object_mut().ok_or(bad)?;
+        if object.contains_key("source") {
+            return Err(bad.into());
+        }
+        // Tilemap.load owns the GID range at the reference, not in the shared file.
+        object.insert("firstgid".into(), first.into());
+        let mut atlas: Self = serde_json::from_value(set).map_err(detail)?;
+        atlas.external = Some(path.to_owned());
+        Ok(atlas)
+    }
+
+    fn validate(&self, width: u32, height: u32) -> Result<(), String> {
+        if self.firstgid == 0
+            || self.columns == 0
+            || self.tilecount == 0
+            || self.firstgid.saturating_add(self.tilecount - 1) > ID
+            || self.tilewidth != width
+            || self.tileheight != height
+            || width == 0
+            || height == 0
+            || self.tileoffset.as_ref().is_some_and(|offset| offset.x != 0.0 || offset.y != 0.0)
+        {
+            return Err(t("tiles.unsupported").into());
+        }
+        Ok(())
+    }
+
+    fn contains(&self, gid: u32) -> bool {
+        let id = gid & ID;
+        id == 0 || (self.firstgid..self.firstgid + self.tilecount).contains(&id)
+    }
+
+    fn tile_hint(&self, gid: u32) -> String {
+        let id = gid & ID;
+        if id == 0 {
+            return t("tiles.erase").into();
+        }
+        format!("Tiled GID: {id}  ·  Tilemap:get → {}", id - self.firstgid + 1)
+    }
+
+    fn decode(&self, path: &Path, root: &Path) -> Result<(PathBuf, egui::ColorImage), String> {
+        let bad = t("tiles.atlas_error");
+        let source = dependency(self.external.as_deref().unwrap_or(path), &self.image, root)?;
+        let image = project_file(&source, root)?;
         let mut reader = image::ImageReader::open(image).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string())?;
         if !reader.format().is_some_and(engine::ImageData::supports_format) {
             return Err(bad.into());
@@ -376,7 +452,15 @@ impl Atlas {
         reader.limits(limits);
         let bitmap = reader.decode().map_err(|e| e.to_string())?.to_rgba8();
         let (w, h) = bitmap.dimensions();
-        if self.columns.saturating_mul(self.tilewidth) > w || self.tilecount.div_ceil(self.columns).saturating_mul(self.tileheight) > h {
+        // Tiled leaves margin on both edges but spacing only between cells.
+        let slots = |pixels, tile| {
+            let inner = u64::from(pixels).saturating_sub(2 * u64::from(self.margin));
+            let spacing = u64::from(self.spacing);
+            (inner + spacing) / (u64::from(tile) + spacing)
+        };
+        if u64::from(self.columns) > slots(w, self.tilewidth)
+            || u64::from(self.tilecount.div_ceil(self.columns)) > slots(h, self.tileheight)
+        {
             return Err(bad.into());
         }
         Ok((source, egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], bitmap.as_raw())))
@@ -388,7 +472,8 @@ impl Atlas {
         }
         let id = (gid & ID) - self.firstgid;
         let offset = egui::vec2((id % self.columns) as f32, (id / self.columns) as f32);
-        let uv_size = egui::vec2(self.tilewidth as f32, self.tileheight as f32) / size;
+        let tile = egui::vec2(self.tilewidth as f32, self.tileheight as f32);
+        let origin = Vec2::splat(self.margin as f32) + offset * (tile + Vec2::splat(self.spacing as f32));
         let first = mesh.vertices.len() as u32;
         for mut p in [Vec2::ZERO, Vec2::X, Vec2::splat(1.0), Vec2::Y] {
             let pos = cell.min + p * cell.size();
@@ -401,7 +486,7 @@ impl Atlas {
             if gid & 0x2000_0000 != 0 {
                 std::mem::swap(&mut p.x, &mut p.y);
             }
-            let uv = ((offset + p) * uv_size).to_pos2();
+            let uv = ((origin + p * tile) / size).to_pos2();
             mesh.vertices.push(egui::epaint::Vertex { pos, uv, color });
         }
         mesh.indices.extend([first, first + 1, first + 2, first, first + 2, first + 3]);
@@ -430,6 +515,7 @@ enum Load {
 
 struct Decoded {
     board: Option<Board>,
+    atlas: Atlas,
     source: PathBuf,
     bitmap: egui::ColorImage,
 }
@@ -438,14 +524,22 @@ impl Load {
     fn decode(self, path: &Path, root: &Path) -> Result<Decoded, String> {
         let (board, atlas) = match self {
             Self::Map(text) => {
-                let board = Board::parse(&text)?;
+                let board = Board::parse(&text, path, root)?;
                 let atlas = board.atlas.clone();
                 (Some(board), atlas)
             }
-            Self::Texture(atlas) => (None, atlas),
+            Self::Texture(atlas) => {
+                if let Some(set) = &atlas.external {
+                    let updated = Atlas::read_external(set, atlas.firstgid, root)?;
+                    updated.validate(atlas.tilewidth, atlas.tileheight)?;
+                    (None, updated)
+                } else {
+                    (None, atlas)
+                }
+            }
         };
         let (source, bitmap) = atlas.decode(path, root)?;
-        Ok(Decoded { board, source, bitmap })
+        Ok(Decoded { board, atlas, source, bitmap })
     }
 }
 
@@ -463,16 +557,24 @@ pub(super) struct TileEditor {
 
 impl TileEditor {
     pub fn files_changed(&mut self, changes: &HashSet<PathBuf>) {
+        let image_changed = || changes.iter().any(|p| matches!(super::assets::kind(p), Some(super::assets::Kind::Image)));
         if let Some(canvas) = &mut self.canvas {
-            let affected = changes.contains(&canvas.source)
-                || cfg!(windows) && changes.iter().any(|p| p.as_os_str().eq_ignore_ascii_case(canvas.source.as_os_str()));
-            if !affected {
+            let changed = |path: &Path| {
+                changes.contains(path) || cfg!(windows) && changes.iter().any(|p| p.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+            };
+            // While a new descriptor is loading (or its image is still missing),
+            // the old canvas may not yet know the new image's name.
+            let external = canvas.board.atlas.external.as_deref();
+            if !(changed(&canvas.source)
+                || external.is_some_and(changed)
+                || external.is_some() && (self.job.is_some() || self.error.is_some()) && image_changed())
+            {
                 return;
             }
             canvas.board.finish();
             canvas.last = None;
-        } else if self.job.is_none() || !changes.iter().any(|p| matches!(super::assets::kind(p), Some(super::assets::Kind::Image))) {
-            // Until the first parse finishes we don't know the image name.
+        } else if self.job.is_none() || !(image_changed() || changes.iter().any(|p| is_tileset(p))) {
+            // Until the first parse finishes we don't know either dependency.
             return;
         }
         self.refresh = true;
@@ -492,12 +594,21 @@ impl TileEditor {
             return;
         }
         match result {
-            Ok(Decoded { board: Some(board), source, bitmap }) => {
+            Ok(Decoded { board: Some(board), source, bitmap, .. }) => {
                 let image = ctx.load_texture(source.to_string_lossy(), bitmap, egui::TextureOptions::NEAREST);
                 self.canvas = Some(Canvas::new(board, source, image));
             }
-            Ok(Decoded { board: None, bitmap, .. }) => {
+            Ok(Decoded { board: None, atlas, source, bitmap }) => {
                 if let Some(canvas) = &mut self.canvas {
+                    if !canvas.board.fits(&atlas) {
+                        self.error = Some(t("tiles.set_shrunk").into());
+                        return;
+                    }
+                    if !atlas.contains(canvas.brush) {
+                        canvas.brush = atlas.firstgid;
+                    }
+                    canvas.board.atlas = atlas;
+                    canvas.source = source;
                     canvas.image.set(bitmap, egui::TextureOptions::NEAREST);
                 }
             }
@@ -651,9 +762,20 @@ impl Canvas {
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.fill, false, t("tiles.brush"));
             ui.selectable_value(&mut self.fill, true, t("tiles.fill"));
+            if let Some(set) = &atlas.external {
+                // Reuse the tool row, not another full line in the short inspector.
+                let name = set.file_name().unwrap_or_default().to_string_lossy();
+                let label = egui::Label::new(egui::RichText::new(name).small().weak()).truncate();
+                ui.add_sized([ui.available_size_before_wrap().x.max(28.0), 20.0], label).on_hover_ui(|ui| {
+                    ui.label(t("tiles.external"));
+                    ui.monospace(set.display().to_string());
+                    ui.monospace(&atlas.image);
+                });
+            }
         });
         ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(35.0), egui::Sense::hover());
+            let (rect, preview) = ui.allocate_exact_size(Vec2::splat(35.0), egui::Sense::hover());
+            preview.on_hover_text(atlas.tile_hint(self.brush));
             ui.painter().rect_filled(rect, 3.0, theme::SURFACE);
             let mut mesh = egui::Mesh::with_texture(self.image.id());
             atlas.tile(&mut mesh, self.image.size_vec2(), rect.shrink(2.0), self.brush, Color32::WHITE);
@@ -730,7 +852,9 @@ impl Canvas {
                 for i in start..end {
                     let gid = atlas.firstgid + i;
                     let r = Rect::from_min_size(bounds.min + egui::vec2(i as f32 * 34.0, 0.0), Vec2::splat(32.0));
-                    let response = ui.interact(r, ui.id().with(gid), egui::Sense::click()).on_hover_text(format!("#{gid}"));
+                    let response = ui.interact(r, ui.id().with(gid), egui::Sense::click()).on_hover_ui(|ui| {
+                        ui.label(atlas.tile_hint(gid));
+                    });
                     if response.clicked() {
                         self.brush = gid;
                     }
@@ -858,7 +982,7 @@ mod tests {
         let path = root.join("assets/terrain/valley.tmj");
         let mut doc = Document::load(&path).unwrap();
         let original = doc.text.clone();
-        let board = Board::parse(&doc.text).unwrap();
+        let board = Board::parse(&doc.text, &path, &root).unwrap();
         let ctx = egui::Context::default();
         let (source, bitmap) = board.atlas.decode(&path, &root).unwrap();
         let image = ctx.load_texture("valley", bitmap, egui::TextureOptions::NEAREST);
@@ -979,12 +1103,107 @@ mod tests {
     }
 
     #[test]
+    fn shared_tileset_loads_relative_to_its_owner_and_preserves_gids_history_and_play() {
+        let root = std::env::temp_dir().join(format!(
+            "spark-shared-tileset-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let map = root.join("maps/shore.tmj");
+        let set = root.join("sets/terrain.tsj");
+        let png = root.join("art/sand.png");
+        for path in [&map, &set, &png] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        }
+        let original = r#"{"orientation":"orthogonal","width":2,"height":1,"tilewidth":8,"tileheight":8,
+            "tilesets":[{"firstgid":7,"source":"../sets/terrain.tsj"}],
+            "layers":[{"type":"tilelayer","width":2,"height":1,"data":[2147483655,   0]}],"custom":1.00}"#;
+        let descriptor = r#"{"tilewidth":8,"tileheight":8,"columns":2,"tilecount":2,"margin":1,"spacing":2,
+            "image":"../art/sand.png","tiles":[{"id":1,"properties":[{"name":"solid","value":true}]}]}"#;
+        std::fs::write(&map, original).unwrap();
+        std::fs::write(&set, format!("\u{feff}{descriptor}")).unwrap();
+        image::RgbaImage::new(20, 10).save(&png).unwrap();
+        let mut doc = Document::load(&map).unwrap();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, 1.5);
+        let mut editor = TileEditor::default();
+        let initial = editor.request(&doc.text).decode(&map, &root).unwrap();
+        assert_eq!(initial.source, png);
+        editor.accept(&ctx, Ok(initial));
+        let canvas = editor.canvas.as_mut().unwrap();
+        assert_eq!(canvas.brush, 7);
+        let mut mesh = egui::Mesh::default();
+        let cell = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0));
+        canvas.board.atlas.tile(&mut mesh, canvas.image.size_vec2(), cell, 8, Color32::WHITE);
+        assert_eq!(mesh.vertices[0].uv, egui::pos2(11.0 / 20.0, 1.0 / 10.0));
+        assert_eq!(mesh.vertices[2].uv, egui::pos2(19.0 / 20.0, 9.0 / 10.0));
+        let dock = Rect::from_min_size(Pos2::ZERO, egui::vec2(260.0, 148.0));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(dock));
+            child.set_clip_rect(dock);
+            canvas.inspector_ui(&mut child);
+        });
+        out.textures_delta.clear();
+        for label in ["terrain.tsj", t("tiles.fill"), t("tiles.controls")] {
+            assert!(
+                out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(text)
+                if text.galley.text() == label && dock.contains_rect(text.visual_bounding_rect()))),
+                "clipped: {label}"
+            );
+        }
+        assert!(canvas.board.paint(0, (1, 0), (1, 0), 8));
+        editor.history(false, &mut doc.text);
+        assert_eq!(doc.text, original);
+        // Even a tile used only by redo must not become an invalid UV or GID.
+        std::fs::write(&set, descriptor.replace("\"tilecount\":2", "\"tilecount\":1")).unwrap();
+        let changed = HashSet::from([set.clone()]);
+        editor.files_changed(&changed);
+        let smaller = editor.request(&doc.text).decode(&map, &root);
+        editor.accept(&ctx, smaller);
+        assert_eq!(editor.error.as_deref(), Some(t("tiles.set_shrunk")));
+        let snow = root.join("sets/snow.png");
+        let moved = descriptor.replace("../art/sand.png", "snow.png");
+        std::fs::write(&set, &moved).unwrap();
+        image::RgbaImage::new(20, 10).save(&snow).unwrap();
+        editor.files_changed(&changed);
+        let replacement = editor.request(&doc.text).decode(&map, &root);
+        editor.accept(&ctx, replacement);
+        assert!(editor.error.is_none());
+        editor.files_changed(&HashSet::from([png]));
+        assert!(!editor.loading());
+        editor.files_changed(&HashSet::from([snow]));
+        assert!(editor.loading());
+        let refreshed = editor.request(&doc.text).decode(&map, &root);
+        editor.accept(&ctx, refreshed);
+        editor.history(true, &mut doc.text);
+        doc.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&map).unwrap(), original.replace("   0]", "   8]"));
+        assert_eq!(std::fs::read_to_string(&set).unwrap(), moved);
+
+        let entry = root.join("main.luau");
+        std::fs::write(
+            &entry,
+            r#"function start()
+            local map = Tilemap.load("maps/shore.tmj")
+            assert(map:get(1,1) == 1 and map:get(2,1) == 2 and map:solid(2,1))
+        end"#,
+        )
+        .unwrap();
+        let mut game = ScriptGame::new(entry).hot_reload(false);
+        game.start(&mut World::new());
+        assert!(game.error().is_none(), "{:?}", game.error());
+        drop(game);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn painting_preserves_flips_unknown_fields_and_other_layers() {
         let source = r#"{"orientation":"orthogonal","width":2,"height":1,"tilewidth":8,"tileheight":8,
             "tilesets":[{"firstgid":1,"tilewidth":8,"tileheight":8,"columns":12,"tilecount":12,"image":"tiles.png"}],
             "layers":[{"type":"tilelayer","width":2,"height":1,"data":[2147483650,   0]},
                       {"type":"tilelayer","width":2,"height":1,"data":[2,1]}],"custom":1.00}"#;
-        let mut board = Board::parse(source).unwrap();
+        let parse = |text: &str| Board::parse(text, Path::new("level.tmj"), Path::new("."));
+        let mut board = parse(source).unwrap();
         board.paint(0, (1, 0), (1, 0), 12);
         board.finish();
         board.paint(1, (0, 0), (0, 0), 0);
@@ -999,10 +1218,10 @@ mod tests {
         board.history(false, &mut text);
         assert_eq!(board.layers[1].cells, [1, 1]);
         assert_eq!(board.layers[0].cells, [2147483650, 12]);
-        let mut locked = Board::parse(&source.replace(r#""data":[2,1]"#, r#""locked":true,"data":[2,1]"#)).unwrap();
+        let mut locked = parse(&source.replace(r#""data":[2,1]"#, r#""locked":true,"data":[2,1]"#)).unwrap();
         assert!(!locked.paint(1, (0, 0), (1, 0), 0));
         assert!(!locked.fill(1, (1, 0), 2));
         assert_eq!(locked.layers[1].cells, [2, 1]);
-        assert!(Board::parse(&source.replace("orthogonal", "isometric")).is_err());
+        assert!(parse(&source.replace("orthogonal", "isometric")).is_err());
     }
 }

@@ -120,6 +120,11 @@ pub fn cache_path(root: &Path, source: &Path) -> Option<PathBuf> {
     Some(root.join(DIRECTORY).join(relative.with_file_name(name)))
 }
 
+/// A runtime load may only consume a mip chain supplied alongside its source.
+pub fn runtime_cache_path(root: &Path, source: &Path) -> Option<PathBuf> {
+    cache_path(root, source).filter(|cache| spark_types::vfs::same_layer(source, cache))
+}
+
 pub fn levels(width: u32, height: u32) -> impl Iterator<Item = (u32, u32)> {
     (0..width.max(height).max(1).ilog2() + 1).map(move |level| ((width >> level).max(1), (height >> level).max(1)))
 }
@@ -168,7 +173,7 @@ pub fn decode(cache: &[u8], source: &[u8]) -> Option<(ImageData, TextureMips)> {
 
 /// Loads prebuilt mips when their source still matches. Original bytes remain the fallback.
 pub fn load(root: &Path, path: &Path, source: &[u8]) -> Result<(ImageData, Option<TextureMips>), String> {
-    if let Some(cache) = cache_path(root, path)
+    if let Some(cache) = runtime_cache_path(root, path)
         && let Ok(bytes) = spark_types::vfs::read(&cache)
         && let Some((image, mips)) = decode(&bytes, source)
     {

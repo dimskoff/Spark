@@ -366,6 +366,8 @@ fn narrow_image_preview_pins_an_inferred_role_and_ctrl_s_only_saves_the_profile(
     let image = root.join("Wall_N.PNG");
     image::RgbaImage::new(8, 8).save(&image).unwrap();
     ws.handle(Action::OpenFile(image.clone()), &mut settings, &mut toasts);
+    assert_eq!(ws.work_area(), chrome::WorkArea::Asset);
+    assert_eq!(ws.visible_asset(), Some(image.as_path()));
     let ctx = egui::Context::default();
     crate::theme::apply(&ctx, 1.5);
     let frame = |ws: &mut Workspace, events| {
@@ -408,6 +410,11 @@ fn narrow_image_preview_pins_an_inferred_role_and_ctrl_s_only_saves_the_profile(
     ws.handle(Action::TextureImport { image: image.clone(), expected: Some(auto), rule: Some(bc5) }, &mut settings, &mut toasts);
     assert!(!profile.exists());
     ws.docs.get_mut(&root.join("main.luau")).unwrap().text = "-- still typing".into();
+    ws.handle(Action::Locate(image.clone()), &mut settings, &mut toasts);
+    assert_eq!(ws.explorer.selected.as_deref(), Some(image.as_path()));
+    let panel = ws.dock.find_tab(&Tab::Inspector).unwrap();
+    ws.dock.set_focused_node_and_surface(panel.node_path());
+    assert_eq!(ws.visible_asset(), Some(image.as_path()));
     ws.handle(Action::SaveActive, &mut settings, &mut toasts);
     assert_eq!(ImportProfile::load(&root).unwrap().get("Wall_N.PNG"), Some(bc5));
     assert_eq!(std::fs::read_to_string(root.join("main.luau")).unwrap(), "-- one\n");
@@ -415,6 +422,100 @@ fn narrow_image_preview_pins_an_inferred_role_and_ctrl_s_only_saves_the_profile(
     let doc = ws.docs.get(&profile).unwrap();
     assert!(ImportProfile::parse(&doc.text).unwrap().get("Wall_N.PNG").is_none());
     assert_eq!(ImportProfile::load(&root).unwrap().get("Wall_N.PNG"), Some(bc5));
+    drop(ws);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn inspector_refresh_targets_one_texture_and_never_uses_an_unreviewed_profile() {
+    use spark_project::import_profile::{self, ImportProfile};
+
+    let (root, mut ws, mut settings, mut toasts) = workspace("texture-refresh");
+    let image = root.join("-set one").join("A & B.PNG");
+    let profile = root.join(import_profile::FILE);
+    std::fs::create_dir(image.parent().unwrap()).unwrap();
+    image::RgbaImage::new(8, 8).save(&image).unwrap();
+    ws.handle(Action::OpenFile(image.clone()), &mut settings, &mut toasts);
+    let ctx = egui::Context::default();
+    crate::theme::apply(&ctx, 1.5);
+    let frame = |ws: &mut Workspace, events, blocked| {
+        let dock = egui::Rect::from_min_size(egui::pos2(640.0, 0.0), egui::vec2(260.0, 148.0));
+        let mut actions = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(620.0, 280.0));
+            let mut preview = ui.new_child(egui::UiBuilder::new().id_salt("preview").max_rect(rect));
+            preview.set_clip_rect(rect);
+            ws.assets.ui(&mut preview, &root, &image, &ws.docs, &mut actions);
+            let mut side = ui.new_child(egui::UiBuilder::new().id_salt("inspector").max_rect(dock));
+            side.set_clip_rect(dock);
+            ws.assets.inspect(&mut side, &root, &image, &ws.docs, blocked, &mut actions);
+        });
+        out.textures_delta.clear();
+        let locate = |key| {
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(text)
+                    if text.galley.text() == t(key) && s.clip_rect.intersect(dock).contains_rect(text.visual_bounding_rect()) =>
+                {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+        };
+        (actions, locate("asset.cache_refresh"), locate("asset.cache_auto"), locate("asset.cache_save"))
+    };
+    // Let the same asynchronous preview as the real dock finish decoding.
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    let pos = loop {
+        let (_, button, auto, _) = frame(&mut ws, vec![], None);
+        if let Some(pos) = button {
+            assert!(auto.is_some(), "Auto must explain the effective default before the click");
+            break pos;
+        }
+        assert!(Instant::now() < deadline, "cache button never became visible");
+        std::thread::yield_now();
+    };
+    let click = |ws: &mut Workspace, blocked| {
+        let button =
+            |pressed| egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default() };
+        // Register the new enabled state before egui hit-tests the next press.
+        assert!(frame(ws, vec![], blocked).0.is_empty());
+        assert!(frame(ws, vec![egui::Event::PointerMoved(pos), button(true)], blocked).0.is_empty());
+        frame(ws, vec![button(false)], blocked)
+    };
+    assert!(click(&mut ws, Some(t("game.build_running"))).0.is_empty());
+    let (mut actions, ..) = click(&mut ws, None);
+    assert_eq!(actions.len(), 1);
+    let Action::RefreshTexture { image: target, expected } = actions.pop().unwrap() else { panic!("expected a targeted import") };
+    assert_eq!(target, image);
+    let source = ws.prepare_texture_refresh(&target, expected, &mut toasts).unwrap();
+    assert_eq!(source.args(), ["import", ".", "--asset", "./-set one/A & B.PNG"]);
+    assert!(!profile.exists() && ws.docs.get(&profile).is_none());
+    let model = root.join("scene.glb");
+    std::fs::write(&model, b"model source").unwrap();
+    assert!(assets::TextureSource::checked(&root, &model).is_err());
+    assert!(assets::texture_path(&root, &root.join("../other.png")).is_none());
+
+    // A queued click must still fail if a new draft or conflict appeared after drawing.
+    ws.docs.open(&profile).unwrap().text.push_str("# typing\n");
+    let (actions, _, _, save) = click(&mut ws, None);
+    assert!(actions.is_empty() && save.is_some());
+    assert_eq!(ws.prepare_texture_refresh(&target, expected, &mut toasts).unwrap_err(), t("asset.cache_save"));
+    let doc = ws.docs.get_mut(&profile).unwrap();
+    assert!(doc.text.contains("# typing") && !profile.exists());
+    doc.text = "format_version = 1\n".into();
+    doc.conflict = true;
+    assert!(ws.prepare_texture_refresh(&target, expected, &mut toasts).is_err());
+    ws.docs.close(&profile);
+    let saved = "format_version = 1\n[textures]\n\"-set one/A & B.PNG\" = { role = \"color\", codec = \"bc7\" }\n";
+    std::fs::write(&profile, saved).unwrap();
+    assert!(ws.prepare_texture_refresh(&target, expected, &mut toasts).is_err());
+    let pinned = ImportProfile::load(&root).unwrap().get(source.key());
+    assert!(pinned.is_some() && ws.prepare_texture_refresh(&target, pinned, &mut toasts).is_ok());
+    ws.drafts.write_scene(&profile, SceneDraftKind::Text, "# another edit\nformat_version = 1\n", None, true).unwrap();
+    assert!(ws.prepare_texture_refresh(&target, pinned, &mut toasts).is_err());
+    assert!(ws.docs.get(&profile).unwrap().profile_blocker().is_some());
+    assert_eq!(std::fs::read_to_string(&profile).unwrap(), saved);
+    assert!(!ws.game.is_busy() && !root.join(engine::texture_import::DIRECTORY).exists());
     drop(ws);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -554,6 +655,7 @@ fn closing_a_preview_and_recovering_a_draft_protect_edits_in_the_same_file() {
     assert!(matches!(ws.dock.find_active_focused(), Some((_, Tab::Asset(p))) if *p == path));
     ws.handle(Action::CloseActive, &mut settings, &mut toasts);
     assert!(ws.dock.find_tab(&Tab::Asset(path.clone())).is_none());
+    assert!(ws.visible_asset().is_none());
     assert!(ws.dock.find_tab(&Tab::Doc(path.clone())).is_some());
 
     let doc = ws.docs.get_mut(&path).unwrap();

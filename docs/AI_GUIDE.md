@@ -3,7 +3,7 @@
 ## Start here
 
 Work from the game folder, where `main.luau` lives. For a new game, run
-`spark new mygame --template scene`. Choose `2d` for a 2D game or run `spark --help` for the template list. [Scene format](SCENE_FORMAT.md) covers authored levels.
+`spark new mygame --template scene`. Choose `2d` for a 2D game or run `spark new --list-templates` for this build's template list. [Scene format](SCENE_FORMAT.md) covers authored levels.
 Keep gameplay in Luau modules under `src/`. Put art, sound and models under `assets/`.
 
 ## Pick your task
@@ -31,14 +31,17 @@ spark screenshot . --frames 120 --out shot.png
 - `--frames 0` stops after `start()` and reports `profile: "startup"`, not a completed run. Use it to
   separate startup errors from gameplay ones, then run enough frames for the mechanic.
 - `--types` adds luau-lsp and the JSON `types` object names the tool and version that ran. A missing
-  analyzer is an error; install the pinned version with `python tools/verify.py --install-tools`.
+  analyzer is an error. Install luau-lsp on `PATH`, verify `luau-lsp --version` and retry. A generated game has no engine `tools/` directory.
 - `spark lint . --json` lists static traps before a run: an action name passed to a key function, a handle used
   after `destroy()`, SSGI without TAA, a decal without depth, a joint on a bodyless object, a wrong-case asset
   path. Warnings never fail; `spark check` prints the same findings as notes.
 - Put one scenario per mechanic in `tests/*.luau`. Drive the input and assert the game outcome.
   To run one scenario, append a name filter, as in `spark test . jump`.
-- A new project ships `tests/template_smoke.luau`, which tests the starter game. When you replace `main.luau`,
-  delete or rewrite that file: it asserts the old template's HUD, so it will fail on your game.
+- The starter scenarios test the original game, not what you just built. Replace their assertions with the
+  requested behavior. The `empty` skeleton has no scenario; add your first one before claiming the game works.
+- For a menu, call `test.click_widget("start")` with the **id**, not the displayed caption. Wait for the changed
+  frame with `test.wait_text("Playing")` or `test.frames(2)`; use `test.sees_exact("Playing")` for a whole label.
+  `test.tap_pad("a")` and `test.pad_axis("left_x", 1)` exercise the gamepad path without a physical controller.
 - Open the image after rendering. Use `spark inspect . --json` to investigate object positions and
   UI state. An object's `in_view` flag describes camera bounds. Check the image for occlusion.
   To look at exactly the state that was inspected, add `--screenshot shot.png` to `inspect`; it saves the picture of
@@ -60,15 +63,21 @@ spark screenshot . --frames 120 --out shot.png
   one either `ok` or a coded verdict with the field it read, and `cause` names the first system that cannot work.
   The render system answers for something that can draw: an empty node or a particle-only emitter is deliberately
   `ok` there, while plain `spark diagnose` still warns with `SPK-DRAW-NOTHING`.
-- Run `spark map . --json` to read the whole scene before changing it: every object with its stable node id, parent,
+- Start with `spark map . --summary --json` for counts and loaded scenes. It reads a fresh run from disk, not
+  unsaved editor tabs or the live player. Get the full `spark map . --json` only when you need the hierarchy:
+  every object with its node id, parent,
   world position, visibility, components, attached script and prefab, grouped by role (`camera`, `light`, `body3d`,
   `body2d`, `script`, `prefab_root`, `prefab_member`, `mesh`, `group`), plus the script errors. `--frames N` picks the
   frame (default 60). A folder without `main.luau` is `SPK-1403`: pass the game folder or create one with `spark new NAME`.
-- Use `spark .` to play in a window and `spark build .` to export the game.
-- Renaming an asset file does not break a scene. A `.scene` may name an asset by its id (`guid:<32 hex>`) and the engine
-  finds a renamed file by its content, so an old scene keeps loading; a plain path is the alias and always works. After
-  adding art run `spark assets . --update` (it writes `spark.assets.toml` and the engine's `spark.import_cache`) and move
-  art with `spark assets . --rename OLD NEW`, which keeps the id and rewrites the references.
+- Use a saved scene's node id for edits. Runtime handles belong to one live world; reacquire them after reload or
+  replacement. Names need not be unique. Check the owning scene before applying a change.
+- Use `spark .` to play and `spark build .` to export. Launch the **exported player** outside the project.
+  To check persistence, earn something, exit and restart the player with the same disposable `--save-file PATH`.
+  A headless run without that flag uses memory; two runs of `spark check` cannot prove persistence.
+- After adding art run `spark assets . --update`. Move it with `spark assets . --rename OLD NEW` to keep its id
+  and rewrite references. A hand rename can be followed by content only when the match is unique. Plain paths
+  can break. Run `spark assets . --validate` before export. [Texture profiles](api/assets.md) override color and
+  normal inference; save `spark.import.toml`, then run `spark import .` and `spark import . --check`.
 
 ## Look up the next thing you need
 

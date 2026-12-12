@@ -37,6 +37,7 @@ pub struct Explorer {
     nodes: Vec<Node>,
     expanded: HashSet<PathBuf>,
     pub selected: Option<PathBuf>,
+    scroll_to: Option<PathBuf>,
     current_dir: PathBuf,
     filter: String,
     grid_mode: bool,
@@ -56,6 +57,7 @@ impl Explorer {
             nodes: Vec::new(),
             expanded,
             selected: None,
+            scroll_to: None,
             current_dir: root.to_path_buf(),
             filter: String::new(),
             grid_mode: true,
@@ -82,6 +84,27 @@ impl Explorer {
             p = dir.parent();
         }
         self.selected = Some(path.to_path_buf());
+    }
+
+    /// Explicit navigation (unlike a diagnostic click) may clear the asset search.
+    /// Scroll the virtualized row into view even if it wasn't drawn this frame.
+    pub(super) fn locate(&mut self, path: &Path) {
+        let Some(parent) = path.parent().filter(|dir| dir.starts_with(&self.root)) else { return };
+        self.filter.clear();
+        self.current_dir = parent.to_path_buf();
+        self.reveal(path);
+        self.scroll_to = Some(path.to_path_buf());
+    }
+
+    fn reveal_row(&mut self, area: egui::ScrollArea, row: Option<usize>, height: f32) -> egui::ScrollArea {
+        if let Some(row) = row {
+            self.scroll_to = None;
+            return area.vertical_scroll_offset(row.saturating_sub(1) as f32 * height);
+        }
+        if self.pending_scan.is_none() && !self.needs_scan {
+            self.scroll_to = None;
+        }
+        area
     }
 
     fn scan(&mut self, ctx: &egui::Context) {
@@ -269,27 +292,25 @@ impl Explorer {
                     let cols = ((ui.available_width() - 12.0) / (tile_w + 6.0)).floor().max(1.0) as usize;
                     let rows = items.len().div_ceil(cols);
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    egui::ScrollArea::vertical().id_salt("asset-grid").auto_shrink([false, false]).show_rows(
-                        ui,
-                        tile_h,
-                        rows + 1,
-                        |ui, range| {
-                            for row in range {
-                                if row == rows {
-                                    let rest =
-                                        ui.allocate_response(vec2(ui.available_width(), ui.available_height().max(tile_h)), Sense::click());
-                                    rest.context_menu(|ui| dir_menu(ui, &root, &self.current_dir, actions));
-                                    continue;
-                                }
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    for node in &items[row * cols..((row + 1) * cols).min(items.len())] {
-                                        self.tile(ui, &node.name, &node.path, node.dir, node.dimmed, vec2(tile_w, tile_h), actions);
-                                    }
-                                });
+                    let grid = egui::ScrollArea::vertical().id_salt("asset-grid").auto_shrink([false, false]);
+                    let scroll_row =
+                        self.scroll_to.as_ref().and_then(|path| items.iter().position(|node| node.path == *path)).map(|n| n / cols);
+                    self.reveal_row(grid, scroll_row, tile_h + ui.spacing().item_spacing.y).show_rows(ui, tile_h, rows + 1, |ui, range| {
+                        for row in range {
+                            if row == rows {
+                                let rest =
+                                    ui.allocate_response(vec2(ui.available_width(), ui.available_height().max(tile_h)), Sense::click());
+                                rest.context_menu(|ui| dir_menu(ui, &root, &self.current_dir, actions));
+                                continue;
                             }
-                        },
-                    );
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                for node in &items[row * cols..((row + 1) * cols).min(items.len())] {
+                                    self.tile(ui, &node.name, &node.path, node.dir, node.dimmed, vec2(tile_w, tile_h), actions);
+                                }
+                            });
+                        }
+                    });
                     self.nodes = nodes;
                 });
             });
@@ -301,7 +322,9 @@ impl Explorer {
             } else {
                 grid_items(&nodes, &root, &self.current_dir, &query).into_iter().map(|node| (node, 0)).collect()
             };
-            egui::ScrollArea::both().auto_shrink([false, false]).show_rows(ui, ROW, rows.len() + 1, |ui, range| {
+            let tree = egui::ScrollArea::both().auto_shrink([false, false]);
+            let scroll_row = self.scroll_to.as_ref().and_then(|path| rows.iter().position(|(node, _)| node.path == *path));
+            self.reveal_row(tree, scroll_row, ROW).show_rows(ui, ROW, rows.len() + 1, |ui, range| {
                 for row in range {
                     if let Some(&(node, depth)) = rows.get(row) {
                         self.row(ui, node, depth, actions);

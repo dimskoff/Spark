@@ -15,6 +15,7 @@ pub enum WorkArea {
     Scene,
     Script,
     Game,
+    Asset,
 }
 
 impl Workspace {
@@ -38,6 +39,8 @@ impl Workspace {
             WorkArea::Game
         } else if tab_visible(&self.dock, &Tab::SceneView) {
             WorkArea::Scene
+        } else if self.visible_asset().is_some() {
+            WorkArea::Asset
         } else {
             WorkArea::Script
         }
@@ -177,8 +180,8 @@ impl Workspace {
         }
         if ui.available_width() > 72.0 {
             theme::divider(ui);
-            let building = self.game.is_building();
-            ui.add_enabled_ui(!building, |ui| {
+            let writing = self.game.write_blocker().is_some();
+            ui.add_enabled_ui(!writing, |ui| {
                 if theme::icon_button_sized(ui, icon::BUILD, false, t("game.build_hint"), 22.0).clicked() {
                     actions.push(Action::Build);
                 }
@@ -189,7 +192,7 @@ impl Workspace {
                     actions.push(Action::Check);
                 }
             });
-            if checking || building {
+            if checking || writing {
                 ui.spinner();
             }
         }
@@ -284,6 +287,13 @@ impl Workspace {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(small(format!("{} {}", t("app.name"), crate::VERSION), theme::TEXT_FAINT));
+                if work_area == WorkArea::Asset
+                    && let Some(path) = self.visible_asset()
+                    && let Some(name) = path.file_name()
+                {
+                    let label = format!("{}  {}", super::assets::icon_for(path), name.to_string_lossy());
+                    ui.add(egui::Label::new(small(label, theme::TEXT_DIM)).truncate()).on_hover_text(path.display().to_string());
+                }
                 if let Some(doc) = self.active_doc.as_deref().and_then(|p| self.docs.get(p))
                     && work_area == WorkArea::Script
                 {

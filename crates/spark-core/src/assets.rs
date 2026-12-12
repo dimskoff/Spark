@@ -864,7 +864,7 @@ impl Assets {
         if let Some(mips) = mips {
             self.texture_mips.insert(id, StoredMips { chain: mips, runtime: false });
         }
-        let stamp = texture_import::cache_path(&self.root, &full).and_then(|path| crate::vfs::modified(&path));
+        let stamp = texture_import::runtime_cache_path(&self.root, &full).and_then(|path| crate::vfs::modified(&path));
         self.cache_stamps.insert(id, stamp);
         self.stamp(&full);
         self.texture_paths.insert(full, id);
@@ -1090,7 +1090,7 @@ impl Assets {
     pub fn reload(&mut self) {
         let keep_texture: Vec<(PathBuf, TextureId)> = sorted(&self.texture_paths, |p| {
             let id = &self.texture_paths[p];
-            let stamp = texture_import::cache_path(&self.root, p).and_then(|path| crate::vfs::modified(&path));
+            let stamp = texture_import::runtime_cache_path(&self.root, p).and_then(|path| crate::vfs::modified(&path));
             self.unchanged(p) && self.cache_stamps.get(id).copied().flatten() == stamp
         });
         let keep_cube: Vec<(PathBuf, CubemapId)> = sorted(&self.cubemap_paths, |p| self.unchanged(p));
@@ -1098,7 +1098,7 @@ impl Assets {
             p.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb"))
                 && self.unchanged(p)
                 && self.model(self.model_paths[p]).is_some_and(|model| model.dependencies.is_empty())
-                && !crate::model_import::cache_path(&self.root, p).is_some_and(|cache| crate::vfs::is_file(&cache))
+                && !crate::model_import::runtime_cache_path(&self.root, p).is_some_and(|cache| crate::vfs::is_file(&cache))
         });
         let mut old = std::mem::take(self);
         self.root = std::mem::take(&mut old.root);

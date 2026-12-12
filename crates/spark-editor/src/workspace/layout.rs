@@ -161,6 +161,11 @@ impl Workspace {
                     toasts.error(t("game.build_failed_toast"));
                     self.show_tab(Tab::Console);
                 }
+                SessionEvent::TextureDone { ok: true, message } => toasts.success(message),
+                SessionEvent::TextureDone { ok: false, message } => {
+                    toasts.error(message);
+                    self.show_tab(Tab::Console);
+                }
             }
         }
 
@@ -283,6 +288,23 @@ impl Workspace {
         show_play_panels(&self.dock, self.viewport.play_active(), self.scene_focus)
     }
 
+    /// Keep the asset inspector when its path or a copy button takes focus.
+    /// Do not steal a visible scene, game or document in a split layout.
+    pub(super) fn visible_asset(&self) -> Option<&std::path::Path> {
+        let mut asset = None;
+        for (_, leaf) in self.dock.iter_leaves() {
+            if leaf.collapsed {
+                continue;
+            }
+            match leaf.tabs.get(leaf.active.0) {
+                Some(Tab::Asset(path)) if asset.is_none() => asset = Some(path.as_path()),
+                Some(Tab::Asset(_) | Tab::SceneView | Tab::Viewport | Tab::Doc(_)) => return None,
+                _ => {}
+            }
+        }
+        asset
+    }
+
     fn shortcuts(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let ctrl = Modifiers::COMMAND;
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
@@ -296,7 +318,7 @@ impl Workspace {
             // JSON mode leaves the key to TextEdit, never to a hidden scene.
             Some(path) => self.docs.get(path).is_some_and(|d| d.is_tilemap()),
             // Play inspection is read-only: Ctrl+Z must not quietly edit the hidden authoring document.
-            None => self.scene.is_some() && !self.play_panels(),
+            None => self.scene.is_some() && !self.play_panels() && self.visible_asset().is_none(),
         };
         if has_history && !self.scene_view.wants_keyboard() {
             let scene_keys = [
@@ -473,7 +495,7 @@ impl Workspace {
                 if item(ui, &format!("{} {}", icon::CHECK, t("game.check")), "F8", !self.game.is_checking()) {
                     actions.push(Action::Check);
                 }
-                if item(ui, &format!("{} {}", icon::BUILD, t("game.build")), "", !self.game.is_building()) {
+                if item(ui, &format!("{} {}", icon::BUILD, t("game.build")), "", self.game.write_blocker().is_none()) {
                     actions.push(Action::Build);
                 }
                 if item(ui, t("menu.open_dist"), "", root.join("dist").is_dir()) {
@@ -588,9 +610,11 @@ impl Workspace {
         // The last script remains the save target while other tabs have focus.
         // Only a *visible* tile map takes over the scene sidebars.
         let tilemap = self.visible_map().filter(|path| self.docs.get(path).is_some_and(|d| d.is_tilemap()));
+        let asset = self.visible_asset().map(std::path::Path::to_path_buf);
         let mut viewer = Viewer {
             root: &self.project.root,
             tilemap: tilemap.as_deref(),
+            asset: asset.as_deref(),
             play_panels: tilemap.is_none() && self.play_panels(),
             live_behind: self.live_behind,
             docs: &mut self.docs,

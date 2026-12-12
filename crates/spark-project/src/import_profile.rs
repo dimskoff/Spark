@@ -133,11 +133,52 @@ impl ImportProfile {
         for entry in entries.iter().filter(|e| e.kind == "texture") {
             missing.remove(entry.path.as_str());
         }
-        if let Some(path) = missing.first() {
-            return Err(format!("{FILE}: no scanned texture {path:?}; check the spelling and case, or remove its rule"));
-        }
-        Ok(())
+        check_missing(&missing)
     }
+
+    /// Validate every profile key before any write, even for one selected asset.
+    /// A selector is a lookup in the scan, never a path for the importer to open.
+    pub fn import_entries(&self, root: &Path, selected: Option<&str>) -> Result<Vec<Entry>, String> {
+        let mut missing: BTreeSet<_> = self.textures.keys().map(String::as_str).collect();
+        let mut case_match = None;
+        let entries = crate::assets::scan_matching(root, |name, kind| {
+            if kind == "texture" {
+                missing.remove(name);
+            }
+            let path = Path::new(name);
+            if !ImageData::is_source(path) && !spark_core::model_import::supported(path) {
+                return false;
+            }
+            if let Some(key) = selected
+                && name != key
+            {
+                if key.eq_ignore_ascii_case(name) {
+                    case_match = Some(name.to_string());
+                }
+                return false;
+            }
+            true
+        })?;
+        check_missing(&missing)?;
+        if let Some(key) = selected
+            && entries.is_empty()
+        {
+            if let Some(name) = case_match {
+                return Err(format!("asset paths are case-sensitive; use --asset {name:?} instead of {key:?}"));
+            }
+            return Err(format!(
+                "no importable asset {key:?}; pass a game-relative PNG, JPEG, BMP, WebP, glTF or GLB path from spark assets"
+            ));
+        }
+        Ok(entries)
+    }
+}
+
+fn check_missing(missing: &BTreeSet<&str>) -> Result<(), String> {
+    if let Some(path) = missing.first() {
+        return Err(format!("{FILE}: no scanned texture {path:?}; check the spelling and case, or remove its rule"));
+    }
+    Ok(())
 }
 
 /// Stage an edit against the author's actual document, not a serialization of the

@@ -126,6 +126,91 @@ impl AssetPreviews {
         }
     }
 
+    /// Use the open preview's decoded metadata. Inspecting a large model must not trigger another file read or import.
+    pub(super) fn inspect(
+        &mut self,
+        ui: &mut egui::Ui,
+        root: &Path,
+        path: &Path,
+        docs: &Documents,
+        write_blocker: Option<&str>,
+        actions: &mut Vec<Action>,
+    ) {
+        let Some(preview) = self.previews.get(path) else { return };
+        egui::ScrollArea::vertical().id_salt(("asset-info", path)).show(ui, |ui| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            ui.add(egui::Label::new(RichText::new(format!("{}  {name}", icon_for(path))).strong()).wrap());
+            let summary = match preview {
+                Preview::Image(p) if p.job.is_none() && p.error.is_none() => resolved_line(&p.info),
+                Preview::Sound(p) if p.job.is_none() && p.error.is_none() => resolved_line(&p.info),
+                Preview::Model(p) if p.error.is_none() => Some(p.summary()),
+                _ => None,
+            };
+            let Some(summary) = summary else {
+                let error = match preview {
+                    Preview::Image(p) => &p.error,
+                    Preview::Sound(p) => &p.error,
+                    Preview::Model(p) => &p.error,
+                };
+                ui.weak(error.as_deref().unwrap_or_else(|| t("asset.loading")));
+                return;
+            };
+            ui.add(egui::Label::new(summary).wrap());
+            let Ok(relative) = path.strip_prefix(root) else { return };
+            let Some(key) = relative.to_str().map(|s| s.replace(std::path::MAIN_SEPARATOR, "/")) else { return };
+            if matches!(preview, Preview::Image(_)) && texture_path(root, path).is_some() {
+                let file = root.join(import_profile::FILE);
+                let doc = docs.get(&file);
+                let profile = ProfileView::get(&mut self.imports, &file, doc);
+                let reason = write_blocker.or_else(|| {
+                    if profile.is_err() {
+                        Some(t("asset.profile_review"))
+                    } else if doc.is_some_and(Document::is_dirty) {
+                        Some(t("asset.cache_save"))
+                    } else {
+                        None
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(reason.is_none(), egui::Button::new(t("asset.cache_refresh")))
+                        .on_hover_text(t("asset.cache_hint"))
+                        .on_disabled_hover_text(profile.err().or(reason).unwrap_or_default())
+                        .clicked()
+                        && reason.is_none()
+                        && let Ok(profile) = profile
+                    {
+                        actions.push(Action::RefreshTexture { image: path.to_owned(), expected: profile.get(&key) });
+                    }
+                    if let Some(reason) = reason {
+                        ui.label(RichText::new(reason).small().color(theme::WARN));
+                    } else if let Ok(profile) = profile
+                        && profile.resolve(&key).codec.is_none()
+                    {
+                        ui.small(t("asset.cache_auto")).on_hover_text(t("asset.cache_hint"));
+                    }
+                });
+            }
+            ui.separator();
+            let code = luau_use(relative, &key);
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button(t("explorer.copy_path")).clicked() {
+                    ui.ctx().copy_text(key.clone());
+                }
+                if let Some(code) = &code
+                    && ui.small_button(t("asset.copy_luau")).on_hover_text(code).clicked()
+                {
+                    ui.ctx().copy_text(code.clone());
+                }
+            });
+            if let Some(code) = code {
+                ui.add(egui::Label::new(RichText::new(code).monospace().small()).wrap());
+            } else {
+                ui.weak(t("asset.preview_only"));
+            }
+        });
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, root: &Path, path: &Path, docs: &Documents, actions: &mut Vec<Action>) {
         if !self.previews.contains_key(path) {
             self.open(path);
@@ -174,17 +259,88 @@ impl AssetPreviews {
     }
 }
 
+/// A path in the hierarchy opens the matching item inside Spark, never a native file browser.
+pub(super) fn location(ui: &mut egui::Ui, root: &Path, path: &Path, actions: &mut Vec<Action>) {
+    let Ok(relative) = path.strip_prefix(root) else { return };
+    egui::ScrollArea::vertical().id_salt(("asset-location", path)).show(ui, |ui| {
+        let mut target = root.to_path_buf();
+        for component in relative {
+            target.push(component);
+            let selected = target == path;
+            let glyph = if selected { icon_for(path) } else { icon::FOLDER };
+            let label = format!("{glyph}  {}", component.to_string_lossy());
+            let button = egui::Button::selectable(selected, label).truncate();
+            if ui
+                .add_sized([ui.available_width(), ui.spacing().interact_size.y], button)
+                .on_hover_text(target.display().to_string())
+                .clicked()
+            {
+                actions.push(Action::Locate(target.clone()));
+            }
+        }
+    });
+}
+
+/// Return an expression, not a pasted statement with an invented local name. A preview decoder
+/// accepting GIF, TGA or HDR does not mean Texture.load will work in the exported game.
+fn luau_use(relative: &Path, key: &str) -> Option<String> {
+    if key.contains('\\')
+        || key.chars().any(char::is_control)
+        || key.split('/').any(|p| p.starts_with('.') || spark_project::assets::SKIP_DIRS.contains(&p))
+    {
+        return None;
+    }
+    let call = match kind(relative)? {
+        Kind::Image if engine::ImageData::is_source(relative) => "Texture.load",
+        Kind::Image => return None,
+        Kind::Sound => "sound.play",
+        Kind::Model => "Model.load",
+    };
+    Some(format!("{call}(\"{}\")", key.replace('"', "\\\"")))
+}
+
 /// Match the importer and scanner, not every extension the editor knows how to preview.
 pub(super) fn texture_path(root: &Path, image: &Path) -> Option<String> {
     let relative = image.strip_prefix(root).ok()?;
     if !engine::ImageData::is_source(relative) {
         return None;
     }
-    let key = relative.to_str()?.replace('\\', "/");
-    if key.split('/').any(|part| part.starts_with('.') || spark_project::assets::SKIP_DIRS.contains(&part)) {
+    let key = relative.to_str()?.replace(std::path::MAIN_SEPARATOR, "/");
+    if key.contains(['\\', ':', '*', '?'])
+        || key.chars().any(char::is_control)
+        || key.split('/').any(|part| part.is_empty() || part.starts_with('.') || spark_project::assets::SKIP_DIRS.contains(&part))
+    {
         return None;
     }
     Some(key)
+}
+
+/// Only a real project texture can reach the import job. Recheck on dispatch:
+/// the image or an ancestor might have been moved since the preview was drawn.
+#[derive(Debug)]
+pub(super) struct TextureSource(String);
+
+impl TextureSource {
+    pub(super) fn checked(root: &Path, image: &Path) -> Result<Self, String> {
+        let missing = t("asset.profile_missing");
+        let key = texture_path(root, image).ok_or(missing)?;
+        if !image.is_file()
+            || image.ancestors().take_while(|p| *p != root).any(|p| p.symlink_metadata().map_or(true, |m| m.is_symlink()))
+            || !image.canonicalize().is_ok_and(|path| root.canonicalize().is_ok_and(|root| path.starts_with(root)))
+        {
+            return Err(missing.into());
+        }
+        Ok(Self(key))
+    }
+
+    pub(super) fn key(&self) -> &str {
+        &self.0
+    }
+
+    pub(super) fn args(&self) -> [String; 4] {
+        // The explicit relative prefix also protects file names beginning with '-'.
+        ["import".into(), ".".into(), "--asset".into(), format!("./{}", self.0)]
+    }
 }
 
 /// One parsed profile shared by all image tabs. Compare the open text directly:
@@ -520,7 +676,6 @@ impl ImagePreview {
             Some([w, h]) => format!("{w} × {h} px · {}", fmt_bytes(self.size_on_disk)),
             None => fmt_bytes(self.size_on_disk),
         });
-        let compact = ui.available_width() < 570.0;
         ui.horizontal_wrapped(|ui| {
             if ui.selectable_label(self.zoom.is_none(), t("asset.fit")).on_hover_text(t("asset.fit_hint")).clicked() {
                 self.zoom = None;
@@ -548,13 +703,15 @@ impl ImagePreview {
             if ui.button(t("explorer.open_external")).clicked() {
                 actions.push(Action::OpenExternal(self.path.clone()));
             }
-            if !compact {
-                info_right(ui, line.clone());
+            // The translated external-open action can consume the whole row. Measure
+            // what actually remains, not the original width of an English toolbar.
+            let font = egui::TextStyle::Small.resolve(ui.style());
+            let width = ui.fonts_mut(|fonts| fonts.layout_no_wrap(line.clone(), font, theme::TEXT_DIM).size().x);
+            if ui.available_size_before_wrap().x < width {
+                ui.end_row();
             }
+            ui.add(egui::Label::new(RichText::new(&line).small().color(theme::TEXT_DIM)).truncate()).on_hover_text(line);
         });
-        if compact {
-            ui.add(egui::Label::new(RichText::new(line).small().color(theme::TEXT_DIM)).truncate());
-        }
 
         if let Some(e) = &self.error {
             centered(ui, RichText::new(e).color(theme::ERROR));
@@ -1268,6 +1425,10 @@ impl ModelPreview {
         if let Some(e) = &self.gpu_error {
             painter.text(rect.center(), egui::Align2::CENTER_CENTER, e, egui::FontId::proportional(12.0), theme::ERROR);
         }
+        hint(&painter, rect, &format!("{}\n{}", self.summary(), t("asset.model_hint")));
+    }
+
+    fn summary(&self) -> String {
         let s = &self.stats;
         let mut text = tf(
             "asset.stats",
@@ -1289,8 +1450,7 @@ impl ModelPreview {
         if !self.clips.is_empty() || s.skins > 0 {
             text.push_str(&format!("\n{}", tf("asset.anim_stats", &[("clips", &self.clips.len()), ("skins", &s.skins)])));
         }
-        text.push_str(&format!("\n{}", t("asset.model_hint")));
-        hint(&painter, rect, &text);
+        text
     }
 }
 
@@ -1308,6 +1468,16 @@ mod tests {
 
     #[test]
     fn kinds_by_extension() {
+        for (name, code) in [
+            ("арт/лето.weBp", Some("Texture.load(\"арт/лето.weBp\")")),
+            ("tiles.gif", None),
+            ("sky.hdr", None),
+            ("../intro.png", None),
+            ("models/ship.glb", Some("Model.load(\"models/ship.glb\")")),
+            ("music/bell.ogg", Some("sound.play(\"music/bell.ogg\")")),
+        ] {
+            assert_eq!(luau_use(Path::new(name), name).as_deref(), code);
+        }
         assert_eq!(kind(Path::new("a/b.PNG")), Some(Kind::Image));
         assert_eq!(kind(Path::new("x.ogg")), Some(Kind::Sound));
         assert_eq!(kind(Path::new("m.glb")), Some(Kind::Model));

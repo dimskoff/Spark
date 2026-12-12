@@ -16,12 +16,12 @@ impl Assets {
         let import_root = self.root.join(texture_import::DIRECTORY);
         if changes.iter().any(|path| path.starts_with(&import_root)) {
             for source in self.texture_paths.keys() {
-                if texture_import::cache_path(&self.root, source).is_some_and(|cache| changes.contains(&cache)) {
+                if texture_import::runtime_cache_path(&self.root, source).is_some_and(|cache| changes.contains(&cache)) {
                     paths.insert(source.clone());
                 }
             }
             for source in self.model_paths.keys() {
-                if crate::model_import::cache_path(&self.root, source).is_some_and(|cache| changes.contains(&cache)) {
+                if crate::model_import::runtime_cache_path(&self.root, source).is_some_and(|cache| changes.contains(&cache)) {
                     paths.insert(source.clone());
                 }
             }

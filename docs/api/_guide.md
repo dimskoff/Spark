@@ -2702,8 +2702,14 @@ with other flags rebuilds the entry. A GPU without BC texture support, and an im
 load the uncompressed chain (the second one is printed as `(none: size not a multiple of 4)`). `--lod` simplifies eligible
 static meshes.
 `--check` checks the same options and source/dependency hashes without writing. `--force` rebuilds the artifacts.
+Select one cache with `spark import . --asset "art/green stone.png" --bc7` or
+`spark import . --asset models/bridge.glb --lod --check --json`. Give a path relative to the game, matching
+the case from `spark assets`. The importer validates the entire texture profile before writing and only reads
+the selected asset and its dependencies. A missing, unsupported or wrongly cased selector fails; it never
+falls back to reimporting everything. Repeat the same codec and LOD options when checking a cache.
 The loader uses matching artifacts in both directory projects and packed builds. It falls back to original sources when a
-cache entry is missing or stale. `spark build` emits stable archive order, timestamps and permissions.
+cache entry is missing or stale. A packed source never borrows a cache from the host directory.
+`spark build` emits stable archive order, timestamps and permissions.
 
 Projects may put `spark.import.toml` next to `game.toml` to override filename inference for individual 2D textures.
 Use the exact case and slash-separated paths from `spark assets .`:

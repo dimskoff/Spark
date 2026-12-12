@@ -1,4 +1,4 @@
-//! Child processes of the editor: the running game (`spark <game> --devtools ...`), `spark check`, `spark build`.
+//! Child processes of the editor: the running game, checks, builds and targeted texture imports.
 //!
 //! Output is read on background threads and arrives as [`LogLine`]s; the UI drains them every frame.
 //! The editor never runs the engine in-process: a crashing game cannot take the editor down, and the game
@@ -19,6 +19,8 @@ pub enum JobKind {
     Check,
     /// `spark build`: the player executable.
     Build,
+    /// A single texture cache, using the saved project profile.
+    Import,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

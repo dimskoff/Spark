@@ -56,6 +56,11 @@ pub fn cache_path(root: &Path, path: &Path) -> Option<PathBuf> {
     Some(root.join(crate::texture_import::DIRECTORY).join(relative.with_file_name(name)))
 }
 
+/// A runtime load may only consume a model cache supplied alongside its source.
+pub fn runtime_cache_path(root: &Path, source: &Path) -> Option<PathBuf> {
+    cache_path(root, source).filter(|cache| spark_types::vfs::same_layer(source, cache))
+}
+
 fn fingerprint(bytes: &[u8]) -> [u8; 32] {
     let mut sha = spark_codecs::sha256::Sha256::new();
     sha.update(bytes);
@@ -72,7 +77,7 @@ pub fn load(
     if cancelled() {
         return Err("model loading cancelled".into());
     }
-    if let Some(cache) = cache_path(root, &path)
+    if let Some(cache) = runtime_cache_path(root, &path)
         && let Ok(encoded) = spark_types::vfs::read(&cache)
         && let Some(model) = decode(&path, stamp, bytes, &encoded)
     {

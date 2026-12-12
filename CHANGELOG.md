@@ -8,6 +8,8 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### CLI
 
+- `spark import . --asset path/to/file` refreshes or checks a single texture or glTF model. The selector uses
+  the project's spelling and validates every texture rule without reading unrelated asset contents.
 - Linux builds now use a matching `ab_glyph` and `owned_ttf_parser` pair for Wayland window decorations.
 
 - Use `spark.import.toml` to set a color or normal role and optionally pin a codec for a texture. With
@@ -38,6 +40,9 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Rendering
 
+- A packaged texture or model uses only the import cache shipped with it. Missing or stale derivatives fall back
+  to the packed source instead of picking up unrelated data from the launch directory. Loose assets still reload.
+
 - Sharing a BC5 texture between a normal map and a color slot no longer drops the source blue or alpha channel
   or reuses normal-map mips for color.
 - Reflection probes refresh across frames in interactive runs. The renderer keeps one capture in flight and
@@ -51,9 +56,13 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Editor and playable starters
 
+- Open an asset to see its project location and metadata, locate it in the browser, and copy a path or Luau
+  expression for supported textures, sounds and models. Saving from the asset inspector never writes a hidden script.
+
 - Assistant changes stay on the original scene and script revision. Review the old and new lines before applying;
   rejecting a proposal or failing a write blocks dependent edits until your next message.
 - Open a finite orthogonal Tiled `.tmj` in the project browser to paint, pick, fill or erase cells and undo whole strokes.
+  The map can name a shared `.tsj` tileset. Changing its image, margin or spacing preserves the map's editing history.
   Save before Play to see the new collision geometry. Unsupported maps remain editable as JSON.
 - The platformer includes an editable character animation strip, gamepad controls, pause and contrast settings,
   and a saved best score. Its scenario covers both keyboard and controller play.

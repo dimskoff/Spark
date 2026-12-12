@@ -60,6 +60,8 @@ use watcher::Watcher;
 #[derive(Clone, Debug)]
 pub enum Action {
     OpenFile(PathBuf),
+    /// Navigate inside the project, without opening another editor or an external program.
+    Locate(PathBuf),
     /// Open in the code editor even if the file has a preview (`.gltf`).
     OpenText(PathBuf),
     /// One preview control changed. None removes the override; it never creates an empty profile.
@@ -67,6 +69,11 @@ pub enum Action {
         image: PathBuf,
         expected: Option<spark_project::import_profile::TextureRule>,
         rule: Option<spark_project::import_profile::TextureRule>,
+    },
+    /// Rebuild only this image's cache. Never save the open profile implicitly.
+    RefreshTexture {
+        image: PathBuf,
+        expected: Option<spark_project::import_profile::TextureRule>,
     },
     /// Open and go to a line; relative paths are relative to the project.
     OpenAt(PathBuf, u32),

@@ -18,7 +18,7 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   revision check. When Spark writers conflict, the rejected editor edit can be recovered without
   overwriting the newer file. The `platformer` starter is a playable anchor for the 2D workflow:
   open `assets/terrain/valley.tmj`, change a platform, save and Play. The visual editor handles finite
-  orthogonal maps with one embedded atlas and plain JSON tile arrays. Locked layers remain read-only in the visual
+  orthogonal maps with one embedded atlas or a linked `.tsj` and plain JSON tile arrays. Locked layers remain read-only in the visual
   editor. Unsupported maps open in the text editor.
 - **Streamed worlds.** A level can be a folder of `world/cell_X_Z.scene` cells: `world.stream` loads the cells around
   the camera on a background thread (parse, prefab expansion, texture and model decode), instantiates at most `budget`
@@ -93,7 +93,9 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   report what the color pass drew (`instances`) and what occlusion removed (`occluded`). `spark import` bakes block-compressed
   mip chains: BC5 for normals (x and y, with z rebuilt in the shader) and BC3 or BC7 for colour. Each uses 16 bytes
   per 4×4 block. A device without BC support loads the uncompressed chain. The editor and importer share
-  [versioned texture rules](../api/assets.md). Opting into export enforcement checks pinned codecs in the staged game;
+  [versioned texture rules](../api/assets.md). `spark import . --asset PATH` selects one cache while validating
+  every rule. A packed model or texture does not inherit a neighbouring project's cache on disk.
+  Opting into export enforcement checks pinned codecs in the staged game;
   this is a data-only extension, not a native plugin ABI.
 - **Agent workflow.** Templates ship version-matched docs, now split into 38 routed pages under `docs/api/`
   with `llms.txt` pointing at the right one. The CLI and MCP expose API lookup, checks, scenarios, inspection,

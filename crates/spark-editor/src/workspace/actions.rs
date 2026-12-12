@@ -13,6 +13,7 @@ use crate::settings::Settings;
 use crate::toasts::Toasts;
 
 use super::assets;
+use super::documents::Document;
 use super::explorer;
 use super::palette;
 use super::viewer::ActionKind;
@@ -27,6 +28,10 @@ impl Workspace {
         let action_kind = if matches!(action, Action::SceneUndo) { ActionKind::Undo } else { ActionKind::Other };
         match action {
             Action::OpenFile(path) => self.open_file(&path, None, toasts),
+            Action::Locate(path) => {
+                self.explorer.locate(&path);
+                self.show_tab(Tab::Explorer);
+            }
             Action::OpenText(path) => {
                 self.open_doc(&path, None, toasts);
                 if let Some(doc) = self.docs.get_mut(&path) {
@@ -34,6 +39,20 @@ impl Workspace {
                 }
             }
             Action::TextureImport { image, expected, rule } => self.edit_texture_import(&image, expected, rule, toasts),
+            Action::RefreshTexture { image, expected } => {
+                let result = self.prepare_texture_refresh(&image, expected, toasts).and_then(|source| {
+                    let spark = process::find_spark(settings.spark_path.as_deref()).ok_or(t("game.no_spark"))?;
+                    self.game.refresh_texture(&spark, source, &self.clock)
+                });
+                match result {
+                    Ok(line) => self.console.push(line),
+                    Err(error) => {
+                        self.console.push(editor_line(JobKind::Import, Level::Error, &error, &self.clock));
+                        toasts.error(error);
+                    }
+                }
+                self.show_tab(Tab::Console);
+            }
             Action::OpenAt(path, line) => {
                 let path = self.resolve(&path);
                 self.explorer.reveal(&path);
@@ -62,10 +81,17 @@ impl Workspace {
             Action::SaveActive => {
                 // While editing an image's import controls the asterisk and Ctrl+S
                 // belong to its profile, not to an unrelated hidden script or scene.
-                if !self.scene_focus
-                    && let Some((_, Tab::Asset(image))) = self.dock.find_active_focused()
-                    && assets::texture_path(&self.project.root, image).is_some()
-                {
+                let preview = self.visible_asset().map(Path::to_path_buf).or_else(|| {
+                    if !self.scene_focus
+                        && let Some((_, Tab::Asset(image))) = self.dock.find_active_focused()
+                    {
+                        Some(image.clone())
+                    } else {
+                        None
+                    }
+                });
+                if let Some(image) = preview {
+                    assets::texture_path(&self.project.root, &image)?;
                     let profile = self.project.root.join(import_profile::FILE);
                     if let Some(doc) = self.docs.get(&profile).filter(|doc| doc.is_dirty()) {
                         if doc.profile_blocker().is_some() || import_profile::ImportProfile::parse(&doc.text).is_err() {
@@ -192,6 +218,12 @@ impl Workspace {
             }
             Action::Check => self.check(settings, toasts, true),
             Action::Build => {
+                // A palette command or another action in this frame can bypass
+                // the disabled toolbar. Refuse before Build's implicit Save All.
+                if let Some(reason) = self.game.write_blocker() {
+                    toasts.warning(reason);
+                    return None;
+                }
                 if let Some(spark) = self.spark(settings, toasts) {
                     if !self.save_all(toasts) {
                         return None;
@@ -384,6 +416,7 @@ impl Workspace {
         if line.is_none() && assets::kind(path).is_some() {
             self.assets.open(path);
             self.add_code_tab(Tab::Asset(path.to_path_buf()));
+            self.scene_focus = false;
             return;
         }
         self.open_doc(path, line, toasts);
@@ -412,25 +445,64 @@ impl Workspace {
         self.scene_focus = false;
     }
 
+    /// Check the exact preview and the saved rule again, not just the button
+    /// state. Reading a fresh document also checks recovery when no profile tab
+    /// is open. Do not create a profile, write a draft or Save All here.
+    pub(super) fn prepare_texture_refresh(
+        &mut self,
+        image: &Path,
+        expected: Option<TextureRule>,
+        toasts: &mut Toasts,
+    ) -> Result<assets::TextureSource, String> {
+        if let Some(reason) = self.game.write_blocker() {
+            return Err(reason.into());
+        }
+        if self.visible_asset() != Some(image) {
+            return Err(t("asset.profile_missing").into());
+        }
+        let source = assets::TextureSource::checked(&self.project.root, image)?;
+        let path = self.project.root.join(import_profile::FILE);
+        let mut disk = Document::load(&path)?;
+        for doc in self.docs.iter().filter(|d| d.path == path || cfg!(windows) && d.path.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+        {
+            if let Some(reason) = doc.profile_blocker() {
+                return Err(reason.into());
+            }
+            if doc.is_dirty() {
+                return Err(t("asset.cache_save").into());
+            }
+            if doc.text != disk.text {
+                return Err(t("asset.profile_stale").into());
+            }
+        }
+        disk.offer_draft(&self.drafts);
+        if let Some(reason) = disk.profile_blocker() {
+            self.open_doc(&path, None, toasts);
+            return Err(reason.into());
+        }
+        if import_profile::ImportProfile::parse(&disk.text)?.get(source.key()) != expected {
+            self.assets.files_changed(&std::collections::HashSet::from([path]));
+            return Err(t("asset.profile_stale").into());
+        }
+        Ok(source)
+    }
+
     fn edit_texture_import(&mut self, image: &Path, expected: Option<TextureRule>, rule: Option<TextureRule>, toasts: &mut Toasts) {
         if expected == rule {
             return;
         }
         let root = &self.project.root;
-        let Some(relative) = assets::texture_path(root, image) else {
-            return toasts.error(t("asset.profile_missing"));
+        let source = match assets::TextureSource::checked(root, image) {
+            Ok(source) => source,
+            Err(error) => return toasts.error(error),
         };
-        // The scanner skips links. An image or its folder may have moved since the preview was painted.
-        if !image.is_file() || image.ancestors().take_while(|p| *p != root).any(|p| p.symlink_metadata().map_or(true, |m| m.is_symlink())) {
-            return toasts.error(t("asset.profile_missing"));
-        }
         let path = root.join(import_profile::FILE);
         let doc = match self.docs.open(&path) {
             Ok(doc) => doc,
             Err(error) => return toasts.error(error),
         };
         doc.offer_draft(&self.drafts);
-        if let Err(error) = doc.edit_texture_rule(&relative, expected, rule) {
+        if let Err(error) = doc.edit_texture_rule(source.key(), expected, rule) {
             self.open_doc(&path, None, toasts);
             return toasts.error(error);
         }

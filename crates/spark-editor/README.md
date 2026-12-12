@@ -7,14 +7,25 @@ A game can be all code, or keep its levels in `.scene` / `.prefab` files that yo
 
 ## Choose texture roles in the project browser
 
+Open an image, sound or glTF model in the main dock. **Location** selects its file or folders in the project.
+**Inspector** shows decoded metadata and lets you copy the game-relative path or a Luau expression
+(`Texture.load`, `sound.play` or `Model.load`) without opening the system file browser. A GIF, TGA or HDR
+preview does not offer a `Texture.load` expression. If the preview shares a split with a scene, game or
+document, the side panels stay with that work area.
+
 Open a project PNG, JPEG, BMP or WebP. The image preview shows whether the role comes from its name.
 Select **Color** or **Normal** to override it, and select **Auto** to follow the import flags or a compatible
 codec to pin the format. **Uncompressed** is an explicit choice, not Auto. Click the lock to remove the override.
 
 Edits go into an unsaved `spark.import.toml` tab. `Profile *` opens that buffer for review; existing settings
 and comments are retained. Ctrl+S on the image saves just the profile. Resolve a recovery draft or an external
-edit before applying more changes. Then run `spark import .` in the game folder, and `spark import . --check`
-to verify the cache without writing it. Set `require_on_export = true` at the top of the profile if missing or
+edit before applying more changes. In **Inspector**, click **Refresh cache** to import only this texture.
+This runs `spark import . --asset ./path/to/image.png` in the game folder without saving any tabs.
+**Auto** here means the CLI default (uncompressed), not flags from an earlier import. Pin a codec to keep it.
+**Console** reports the result, including any fallback. Another import or build must wait until this one finishes.
+
+Use `spark import .` to import the whole project, or `spark import . --check` to verify without writing.
+Set `require_on_export = true` at the top of the profile if missing or
 stale pinned caches should stop a build. See [the import rules](../../docs/api/assets.md).
 
 ## Paint a playable 2D level
@@ -33,8 +44,17 @@ Press F5: the runner now lands on that platform. Both rock brushes are solid; gr
 Use A/D or the stick to run, Space or gamepad A to jump, Esc/Start for settings, C/Y for contrast and R/X to retry.
 For a persistent, isolated record run `spark Cliffside --save-file ./cliffside-slot.json`.
 
-The visual view accepts finite orthogonal JSON maps with one embedded image atlas (no margin or spacing),
-aligned uncompressed tile layers, up to 262,144 visible cells in total and a project image up to 4096×4096.
+To share an atlas between maps, save the tileset as a **Tiled JSON tileset** (.tsj) inside the project.
+For example, `maps/shore.tmj` can reference `../sets/terrain.tsj`, which can use `../art/sand.png`.
+The inspector shows the linked filename. Hover over the brush to compare its Tiled GID with the number
+returned by `Tilemap:get`. A map with `firstgid: 7` stores GID 8 for tile 2. Painting only changes the map:
+the reference and the shared tileset are left intact. Save changes to the tileset or its image to refresh
+the palette. If a replacement removes a tile the map or undo history still needs, restore it and retry.
+
+The visual view accepts finite orthogonal JSON maps with one embedded or linked image atlas, including
+margin and spacing. Use a single image up to 4096×4096, explicit columns and tile count, matching tile
+dimensions with no offset, and aligned, uncompressed tile layers (up to 262,144 cells including hidden
+layers). The external .tsj must be at most 8 MiB. Image collections, nested sets and XML .tsx are not supported.
 Other maps open in the text editor with an explanation. The JSON button switches to the source; switch back
 with **Tile editor**. Editing the raw source replaces the visual undo history. This does not change the
 formats that the runtime can load.

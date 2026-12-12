@@ -32,6 +32,7 @@ use super::{Action, Tab};
 pub(super) struct Viewer<'a> {
     pub(super) root: &'a Path,
     pub(super) tilemap: Option<&'a Path>,
+    pub(super) asset: Option<&'a Path>,
     pub(super) play_panels: bool,
     pub(super) live_behind: bool,
     pub(super) docs: &'a mut Documents,
@@ -193,6 +194,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Profiler => plain(icon::PROFILER, t("tab.profiler")),
             Tab::Scene => plain(icon::LIVE, t("tab.scene")),
             Tab::Viewport => plain(icon::VIEWPORT, t("tab.viewport")),
+            Tab::Hierarchy if self.asset.is_some() => plain(icon::FOLDER, t("asset.location")),
             Tab::Hierarchy => plain(icon::SCENE, t("tab.hierarchy")),
             Tab::Inspector => plain(icon::INSPECTOR, t("tab.inspector")),
             Tab::MaterialPreview => plain(icon::MATERIAL, t("tab.material_preview")),
@@ -214,6 +216,7 @@ impl TabViewer for Viewer<'_> {
             self.clicked_scene = Some(
                 matches!(tab, Tab::SceneView)
                     || (self.tilemap.is_none()
+                        && self.asset.is_none()
                         && !self.play_panels
                         && self.scene.is_some()
                         && matches!(tab, Tab::Hierarchy | Tab::Inspector)),
@@ -276,6 +279,15 @@ impl TabViewer for Viewer<'_> {
                 }
             }
             Tab::Viewport => self.viewport.ui(ui, &mut *self.actions),
+            Tab::Hierarchy | Tab::Inspector if self.asset.is_some() => {
+                if let Some(path) = self.asset {
+                    if matches!(tab, Tab::Inspector) {
+                        self.assets.inspect(ui, self.root, path, self.docs, self.game.write_blocker(), self.actions);
+                    } else {
+                        assets::location(ui, self.root, path, self.actions);
+                    }
+                }
+            }
             Tab::Hierarchy | Tab::Inspector if self.tilemap.is_some() => {
                 if let Some(doc) = self.tilemap.and_then(|path| self.docs.get_mut(path)) {
                     doc.tile_panels(ui, matches!(tab, Tab::Inspector));

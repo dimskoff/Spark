@@ -30,7 +30,6 @@ pub mod validate;
 /// Name of the registry file in the game folder.
 pub const REGISTRY_FILE: &str = "spark.assets.toml";
 
-/// Folders that never hold assets of the game.
 /// Directory names ignored by the scanner and by the editor's import toolbar.
 pub const SKIP_DIRS: &[&str] = &["dist", "target", "node_modules", "screenshots", "docs", "tests"];
 
@@ -121,11 +120,20 @@ pub struct Reference {
 
 /// The files of a game folder that the registry tracks, sorted by path.
 pub fn scan(dir: &Path) -> Result<Vec<Entry>, String> {
+    scan_matching(dir, |_, _| true)
+}
+
+/// Enumerate with the registry's exact spelling and link exclusions, but only
+/// read and hash the files needed by this operation.
+pub(crate) fn scan_matching(dir: &Path, mut include: impl FnMut(&str, &'static str) -> bool) -> Result<Vec<Entry>, String> {
     let mut files = Vec::new();
     walk(dir, dir, &mut files);
     let mut out = Vec::new();
     for rel in files {
         let Some(kind) = kind_of(&rel) else { continue };
+        if !include(&rel, kind) {
+            continue;
+        }
         let full = dir.join(&rel);
         let bytes = std::fs::read(&full).map_err(|e| format!("cannot read '{}': {e}", full.display()))?;
         let mut h = Sha256::new();

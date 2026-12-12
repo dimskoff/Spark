@@ -158,8 +158,10 @@ Read [the short game guide](docs/AI_GUIDE.md) for the workflow. Start from the g
 2. Make the smallest complete change to the mechanic and run `spark check . --json`.
 3. Drive the behavior with a scenario in `tests/*.luau` and run `spark test . --json`.
 4. For visual changes, render and inspect an image with `spark screenshot . --out shot.png`.
-5. Read the whole scene before restructuring it with `spark map . --json`: every object with its id, script and
-   prefab, grouped by role. `spark diagnose . --json` explains an object that is invisible, still or broken.
+5. Start with `spark map . --summary --json` for counts or `spark map . --json` for objects, scripts and prefabs.
+   These read the saved game, not pending editor changes. For one object run `spark diagnose . --why --object NAME --json`.
+6. If shipping, run the actual exported game outside the project. For persistence restart it with the same disposable
+   `--save-file PATH`. A green template scenario or a headless check alone is not acceptance of a new feature.
 
 For existing patterns, use the [recipes](docs/GAME_RECIPES.md). The [game API router](docs/SPARK_API.md)
 links one page per system under `docs/api/`; open only the page you need. Keep type definitions and

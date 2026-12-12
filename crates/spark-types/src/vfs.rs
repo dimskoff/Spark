@@ -432,27 +432,41 @@ pub fn read_string(path: &Path) -> Result<String, String> {
     })
 }
 
-/// True if the file exists in the browser overlay, the pack or on disk.
-pub fn is_file(path: &Path) -> bool {
+#[derive(PartialEq, Eq)]
+enum Layer {
+    Web,
+    Pack,
+    Disk,
+}
+
+// Follow the same precedence as `read`, including relative paths used by embedded hosts.
+fn layer(path: &Path) -> Layer {
     if web_contains(path) {
-        return true;
+        return Layer::Web;
     }
     if let Some(m) = MOUNTED.get()
         && pack_name(m, path).is_some_and(|n| m.pack.contains(&n))
     {
-        return true;
+        return Layer::Pack;
     }
-    path.is_file()
+    Layer::Disk
+}
+
+/// Whether two paths resolve through the same file provider. An optional derivative of a
+/// packed file must not fall through to a neighbour on disk. Two loose paths match even
+/// after one is deleted, so hot reload can still invalidate a removed cache.
+pub fn same_layer(source: &Path, companion: &Path) -> bool {
+    layer(source) == layer(companion)
+}
+
+/// True if the file exists in the browser overlay, the pack or on disk.
+pub fn is_file(path: &Path) -> bool {
+    layer(path) != Layer::Disk || path.is_file()
 }
 
 /// Modification time on disk; `None` for packed and browser files (they never change, so no hot reload).
 pub fn modified(path: &Path) -> Option<SystemTime> {
-    if web_contains(path) {
-        return None;
-    }
-    if let Some(m) = MOUNTED.get()
-        && pack_name(m, path).is_some_and(|n| m.pack.contains(&n))
-    {
+    if layer(path) != Layer::Disk {
         return None;
     }
     #[cfg(target_arch = "wasm32")]
