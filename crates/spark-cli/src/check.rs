@@ -316,6 +316,16 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 /// Checks the game at `path` (folder or its main.luau) with `math.random` seeded with 0.
+/// In-process JSON execution for `spark mcp` (`spark_check`) without spawning a child process.
+pub fn run_json_in_process(path: &Path, frames: u32, seed: u64, types: bool) -> (String, i32) {
+    let mut report = check_seeded(path, frames, seed);
+    if types {
+        check_types(path, &mut report);
+    }
+    let code = if report.ok() { 0 } else { 1 };
+    (report.to_json(), code)
+}
+
 #[cfg(test)]
 pub fn check(path: &Path, frames: u32) -> Report {
     check_seeded(path, frames, 0)
@@ -636,7 +646,7 @@ fn check_scene(dir: &Path, rel: &Path, name: &str, report: &mut Report) -> Resul
 }
 /// `--types`: type-checks the game with luau-lsp against `docs/spark.d.luau` (wrong API names, arguments and
 /// field types that only fail at runtime otherwise). Asked for explicitly, so a check that could not run is an error.
-fn check_types(path: &Path, report: &mut Report) {
+pub(crate) fn check_types(path: &Path, report: &mut Report) {
     report.types = Some(Types { requested: true, version: analyzer_version(), ..Types::default() });
     let dir = if path.is_dir() { path.to_path_buf() } else { path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")) };
     let defs = dir.join("docs/spark.d.luau");

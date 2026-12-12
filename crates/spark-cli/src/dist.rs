@@ -406,7 +406,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     let m = Manifest::load(&dir)?;
     let title = m.title.clone().unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("game".into()));
     let name = file_name(m.build_name.as_deref().unwrap_or(&title));
-    let out_root = out.unwrap_or_else(|| PathBuf::from("dist"));
+    let out_root = out.unwrap_or_else(|| dir.join("dist"));
     std::fs::create_dir_all(&out_root).map_err(|e| format!("cannot create '{}': {e}", out_root.display()))?;
     let out_real = out_root.canonicalize().map_err(|e| format!("cannot open '{}': {e}", out_root.display()))?;
     if !installed.required_files.is_empty() && out_real.starts_with(dir.join(spark_project::packages::DIR)) {

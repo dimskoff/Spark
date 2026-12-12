@@ -366,6 +366,14 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
+/// In-process JSON execution for `spark mcp` (`spark_map`) without spawning a child process.
+pub fn run_json_in_process(path: &Path, frames: u32) -> (String, i32) {
+    match map_game(path, frames) {
+        Ok(report) => (report.to_json().to_string(), report.exit_code()),
+        Err(e) => (json_error("map", &e).to_string(), EXIT_USAGE),
+    }
+}
+
 /// Runs the game at `path` headless and maps the scene after `frames` frames (`0` = right after `start()`).
 pub fn map_game(path: &Path, frames: u32) -> Result<MapReport, String> {
     // A folder is meant when the path does not end in `.luau`; a missing folder is then reported as one, not as a

@@ -1,10 +1,39 @@
 //! `spark api search <words> | show <name> | list` - look the Luau API up from the terminal.
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::util::*;
 
 const USAGE: &str = "usage: spark api search <words...> [--limit N] [--json]\n       spark api show <name> [--json]     (name: spawn, Mesh.cube, Object.rotate_x, ...)\n       spark api list [--json]            (every global function, table and class)";
+
+/// In-process JSON execution for `spark api search`. Returns `(json_envelope, exit_code)`.
+pub fn search_json(query: &str, limit: usize) -> (Value, i32) {
+    let api = spark_api::api();
+    let hits = spark_api::search(&api, query, limit.clamp(1, 100));
+    if hits.is_empty() {
+        (
+            json!({ "command": "api search", "ok": false, "exit_code": EXIT_FAILED, "code": CLI_USAGE_CODE, "error": format!("no match for '{query}'"), "query": query, "hits": [] }),
+            EXIT_FAILED,
+        )
+    } else {
+        (json!({ "command": "api search", "ok": true, "query": query, "hits": hits }), EXIT_OK)
+    }
+}
+
+/// In-process JSON execution for `spark api show`. Returns `(json_envelope, exit_code)`.
+pub fn show_json(name: &str) -> (Value, i32) {
+    let api = spark_api::api();
+    let hits = exact_hits(&api, name);
+    if hits.is_empty() {
+        let closest = suggestions(&api, name, 5);
+        return (
+            json!({ "command": "api show", "ok": false, "exit_code": EXIT_FAILED, "code": crate::util::CLI_USAGE_CODE, "error": format!("'{name}' is not in the API"), "suggestions": closest }),
+            EXIT_FAILED,
+        );
+    }
+    let members = members(&api, name);
+    (json!({ "command": "api show", "ok": true, "items": hits, "members": members }), EXIT_OK)
+}
 
 pub fn run(mut args: Vec<String>) -> i32 {
     let json = take_flag(&mut args, "--json");
@@ -23,57 +52,47 @@ pub fn run(mut args: Vec<String>) -> i32 {
                 return usage(json, "search needs a word");
             }
             let query = rest.join(" ");
-            let hits = spark_api::search(&api, &query, limit);
-            if hits.is_empty() {
-                if json {
-                    print_json(
-                        &json!({ "command": "api search", "ok": false, "exit_code": EXIT_FAILED, "code": CLI_USAGE_CODE, "error": format!("no match for '{query}'"), "query": query, "hits": [] }),
-                    );
-                } else {
-                    println!("no match for '{query}' (try one word, e.g. `spark api search gravity`)");
-                }
-                return EXIT_FAILED;
-            }
+            let (body, code) = search_json(&query, limit);
             if json {
-                print_json(&json!({ "command": "api search", "ok": true, "query": query, "hits": hits }));
+                print_json(&body);
+            } else if code != EXIT_OK {
+                println!("no match for '{query}' (try one word, e.g. `spark api search gravity`)");
             } else {
-                for h in hits {
+                for h in spark_api::search(&api, &query, limit) {
                     println!("{}\n    {}", h.signature, if h.doc.is_empty() { "-" } else { &h.doc });
                 }
             }
-            EXIT_OK
+            code
         }
         "show" => {
             let Some(name) = rest.first() else { return usage(json, "show needs a name") };
-            let hits: Vec<_> = spark_api::search(&api, name, 50)
-                .into_iter()
-                .filter(|h| h.name.eq_ignore_ascii_case(name) || h.name.ends_with(&format!(".{name}")))
-                .collect();
+            let (body, code) = show_json(name);
+            if json {
+                print_json(&body);
+                return code;
+            }
+            let hits = exact_hits(&api, name);
             if hits.is_empty() {
                 let closest = suggestions(&api, name, 5);
-                if json {
-                    print_json(
-                        &json!({ "command": "api show", "ok": false, "exit_code": EXIT_FAILED, "code": crate::util::CLI_USAGE_CODE, "error": format!("'{name}' is not in the API"), "suggestions": closest }),
-                    );
-                } else if closest.is_empty() {
+                if closest.is_empty() {
                     eprintln!("spark api: '{name}' is not in the API (try `spark api search <word>`)");
                 } else {
                     eprintln!("spark api: '{name}' is not in the API; closest: {}", closest.join(", "));
                 }
                 return EXIT_FAILED;
             }
-            // A class or a table: its members too, so `show Object` answers what an object has in one call.
             let members = members(&api, name);
-            if json {
-                print_json(&json!({ "command": "api show", "ok": true, "items": hits, "members": members }));
-            } else {
-                for h in hits {
-                    println!("{}\n    {}", h.signature, h.doc);
-                }
-                if !members.is_empty() {
-                    println!("members ({}; `spark api show {name}.<member>` for one in full):", members.len());
-                    for m in &members {
+            for h in hits {
+                println!("{}\n    {}", h.signature, h.doc);
+            }
+            if !members.is_empty() {
+                println!("members ({}; `spark api show {name}.<member>` for one in full):", members.len());
+                for m in &members {
+                    if m.doc.is_empty() {
                         println!("  {}", m.signature);
+                    } else {
+                        let first_line = m.doc.lines().next().unwrap_or("").trim();
+                        println!("  {}  -- {first_line}", m.signature);
                     }
                 }
             }
@@ -102,6 +121,45 @@ fn usage(json: bool, msg: &str) -> i32 {
     EXIT_USAGE
 }
 
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_lowercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// Exact matches for `spark api show <name>`, checking namespaces/classes directly so tables are never truncated.
+fn exact_hits(api: &spark_api::Api, name: &str) -> Vec<spark_api::Hit> {
+    let mut hits = Vec::new();
+    for ns in &api.namespaces {
+        if ns.name.eq_ignore_ascii_case(name) {
+            hits.push(spark_api::Hit {
+                kind: spark_api::Kind::Table,
+                name: ns.name.clone(),
+                signature: format!("{} (table)", ns.name),
+                doc: ns.doc.clone(),
+                score: 100_000,
+            });
+        }
+    }
+    for c in &api.classes {
+        if c.name.eq_ignore_ascii_case(name) {
+            hits.push(spark_api::Hit {
+                kind: spark_api::Kind::Class,
+                name: c.name.clone(),
+                signature: format!("{} (class)", c.name),
+                doc: c.doc.clone(),
+                score: 100_000,
+            });
+        }
+    }
+    let suffix = format!(".{name}");
+    for h in spark_api::search(api, name, 50) {
+        if (h.name.eq_ignore_ascii_case(name) || h.name.ends_with(&suffix)) && !hits.iter().any(|x| x.name == h.name) {
+            hits.push(h);
+        }
+    }
+    hits
+}
+
 /// Every full name `spark api show` resolves: globals, `Table.member`, `Class.member` and member of a type alias.
 fn api_names(api: &spark_api::Api) -> Vec<String> {
     let mut names: Vec<String> = api.functions.iter().map(|f| f.name.clone()).collect();
@@ -122,29 +180,56 @@ fn api_names(api: &spark_api::Api) -> Vec<String> {
     names
 }
 
-/// The fields and methods of class `name`, or the members of table `name` (case-insensitive), with their signatures.
+/// Complete list of fields and methods of class or table `name` (case-insensitive), with exact signatures.
 fn members(api: &spark_api::Api, name: &str) -> Vec<spark_api::Hit> {
-    let owner = api
-        .classes
-        .iter()
-        .map(|c| c.name.as_str())
-        .chain(api.namespaces.iter().map(|n| n.name.as_str()))
-        .find(|owner| owner.eq_ignore_ascii_case(name));
-    let Some(owner) = owner else { return Vec::new() };
-    let prefix = format!("{owner}.");
-    let mut out: Vec<spark_api::Hit> = Vec::new();
-    for full in api_names(api).into_iter().filter(|n| n.starts_with(&prefix)) {
-        if let Some(hit) = spark_api::search(api, &full, 20).into_iter().find(|h| h.name == full)
-            && !out.iter().any(|h| h.name == hit.name)
-        {
-            out.push(hit);
+    let mut out = Vec::new();
+    if let Some(ns) = api.namespaces.iter().find(|n| n.name.eq_ignore_ascii_case(name)) {
+        let prefix = format!("{}.", ns.name);
+        for m in &ns.members {
+            match m {
+                spark_api::Member::Field(f) => out.push(spark_api::Hit {
+                    kind: spark_api::Kind::Field,
+                    name: format!("{prefix}{}", f.name),
+                    signature: format!("{prefix}{}: {}", f.name, f.ty),
+                    doc: f.doc.clone(),
+                    score: 100_000,
+                }),
+                spark_api::Member::Function(f) => out.push(spark_api::Hit {
+                    kind: spark_api::Kind::Function,
+                    name: format!("{prefix}{}", f.name),
+                    signature: f.signature(&prefix),
+                    doc: f.doc.clone(),
+                    score: 100_000,
+                }),
+            }
+        }
+        return out;
+    }
+    if let Some(c) = api.classes.iter().find(|c| c.name.eq_ignore_ascii_case(name)) {
+        let var = lower_first(&c.name);
+        for f in &c.fields {
+            out.push(spark_api::Hit {
+                kind: spark_api::Kind::Field,
+                name: format!("{}.{}", c.name, f.name),
+                signature: format!("{var}.{}: {}", f.name, f.ty),
+                doc: f.doc.clone(),
+                score: 100_000,
+            });
+        }
+        for m in &c.methods {
+            out.push(spark_api::Hit {
+                kind: spark_api::Kind::Method,
+                name: format!("{}.{}", c.name, m.name),
+                signature: m.signature(&format!("{var}:")),
+                doc: m.doc.clone(),
+                score: 100_000,
+            });
         }
     }
     out
 }
 
-/// Did-you-mean for an API name: the closest full name first (`Mesh.cubee` -> `Mesh.cube`), then search hits. The
-/// substring search alone misses a typo whose words match nothing, so it cannot be the only suggestion.
+/// Did-you-mean for an API name: the closest full name first (`Mesh.cubee` -> `Mesh.cube`), then search hits.
 fn suggestions(api: &spark_api::Api, name: &str, limit: usize) -> Vec<String> {
     let names = api_names(api);
     let mut out: Vec<String> = Vec::new();
@@ -174,14 +259,18 @@ mod tests {
     }
 
     #[test]
-    fn showing_a_class_lists_its_members() {
+    fn showing_a_class_and_tables_lists_all_members() {
         let api = spark_api::api();
         let names: Vec<String> = members(&api, "Object").into_iter().map(|h| h.name).collect();
         assert!(names.iter().any(|n| n == "Object.exists"), "{names:?}");
         assert!(names.iter().any(|n| n == "Object.position"), "{names:?}");
-        // `on` is a stop word in search; the class page still has to list the one method every sensor uses.
         assert!(names.iter().any(|n| n == "Object.on"), "{names:?}");
-        assert!(members(&api, "input").iter().any(|h| h.name == "input.action_pressed"), "tables list their members");
+        for table in ["Mesh", "time", "save", "nav", "input"] {
+            let (v, code) = show_json(table);
+            assert_eq!(code, EXIT_OK, "show {table} failed: {v}");
+            let m = v["members"].as_array().expect("members array");
+            assert!(!m.is_empty(), "table {table} should list its members");
+        }
         assert!(members(&api, "Object.exists").is_empty(), "a member has no members");
     }
 

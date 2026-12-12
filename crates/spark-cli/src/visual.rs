@@ -732,6 +732,99 @@ type DiagnoseFlags = (u32, String, Option<u64>, Option<String>, Option<String>);
 
 /// `spark diagnose`: run the game headless and explain, in stable codes, why the scene is not doing
 /// what the author expects. Reads exactly the state `spark inspect` prints.
+/// In-process JSON execution for `spark mcp` (`spark_diagnose`) without spawning an outer CLI wrapper process.
+pub fn diagnose_json_in_process(
+    game: &Path,
+    frames: u32,
+    size: &str,
+    seed: Option<u64>,
+    input: Option<&str>,
+    why: bool,
+    only: Option<&str>,
+) -> (String, i32) {
+    let fail_json = |code: i32, msg: &str| {
+        (json!({ "command": "diagnose", "ok": false, "exit_code": code, "code": crate::util::error_code(msg), "error": msg }).to_string(), code)
+    };
+    let fail_run_json = |code: i32, problem: &Problem| {
+        let file = (!problem.file.is_empty()).then_some(problem.file.as_str());
+        let message = problem.message.as_str();
+        let error = json!({ "code": problem.code, "file": file, "line": problem.line, "message": message });
+        (
+            json!({
+                "command": "diagnose", "ok": false, "exit_code": code,
+                "code": problem.code, "file": file, "line": problem.line, "message": message,
+                "error": error,
+            })
+            .to_string(),
+            code,
+        )
+    };
+    if why && only.is_none() {
+        return fail_json(EXIT_USAGE, "--why explains one object: pass --object NAME");
+    }
+    let dir = if game.is_dir() { game.to_path_buf() } else { game.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")) };
+    if let Some(problem) = missing_main(&dir) {
+        return fail_run_json(EXIT_USAGE, &problem);
+    }
+    let run = match dump_scene(&dir, frames, size, seed, input, None) {
+        Ok(v) => v,
+        Err(e) => return fail_json(EXIT_USAGE, &e),
+    };
+    if run.code != 0 {
+        let problem = run_problem(&run.stderr, &dir);
+        return fail_run_json(run.code, &problem);
+    }
+    let Some(scene) = run.scene else {
+        return fail_json(EXIT_FAILED, &format!("the game did not produce a scene dump:\n{}", tail(&run.stderr, 20)));
+    };
+    if why {
+        return match why::why(&scene, only.unwrap_or_default()) {
+            Ok(report) => {
+                let ok = report["ok"].as_bool().unwrap_or(false);
+                let code = if ok { EXIT_OK } else { EXIT_FAILED };
+                let body = json!({
+                    "command": "diagnose",
+                    "ok": ok,
+                    "exit_code": code,
+                    "why": report,
+                    "frames": scene.pointer("/time/frame").and_then(Value::as_u64).unwrap_or(0),
+                    "run": { "viewport": viewport(size) },
+                });
+                (body.to_string(), code)
+            }
+            Err(e) => (
+                json!({
+                    "command": "diagnose",
+                    "ok": false,
+                    "exit_code": EXIT_FAILED,
+                    "code": e.code,
+                    "error": e.message,
+                })
+                .to_string(),
+                EXIT_FAILED,
+            ),
+        };
+    }
+    let report = diagnose_scene(&scene, only);
+    let ran = scene.pointer("/time/frame").and_then(Value::as_u64).unwrap_or(frames as u64);
+    let errors = report.pointer("/summary/error").and_then(Value::as_u64).unwrap_or(0);
+    let code = if errors == 0 { EXIT_OK } else { EXIT_FAILED };
+    let mut out = json!({
+        "command": "diagnose",
+        "ok": errors == 0,
+        "exit_code": code,
+        "objects": report["objects"],
+        "frames": ran,
+        "run": { "seed": seed, "frame": ran, "viewport": viewport(size), "input": input },
+        "issues": report["issues"],
+        "summary": report["summary"],
+    });
+    if let Some(only) = only {
+        out["object_filter"] = json!(only);
+    }
+    (out.to_string(), code)
+}
+
 pub fn diagnose(mut args: Vec<String>) -> i32 {
     if let Some(code) = help(&args, DIAGNOSE_USAGE) {
         return code;

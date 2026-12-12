@@ -697,4 +697,34 @@ mod tests {
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn save_set_and_get_preserve_full_f64_precision() {
+        let dir = temp("f64_precision");
+        let path = dir.join("save.json");
+        let lua = Lua::new();
+        lua.set_app_data(SavePath(Some(path.clone())));
+        install(&lua, &lua.globals()).unwrap();
+
+        let cases: &[(&str, f64)] = &[
+            ("timestamp", 1_733_960_123.456_789),
+            ("pi", std::f64::consts::PI),
+            ("max_safe_int", 9_007_199_254_740_991.0),
+            ("neg_precise", -123_456_789.987_654),
+        ];
+        for (k, v) in cases {
+            lua.load(format!("save.set({k:?}, {v:?})")).exec().unwrap();
+        }
+        flush(&lua).unwrap();
+        drop(lua);
+
+        let lua2 = Lua::new();
+        lua2.set_app_data(SavePath(Some(path.clone())));
+        install(&lua2, &lua2.globals()).unwrap();
+        for (k, expected) in cases {
+            let got: f64 = lua2.load(format!("return save.get({k:?}, 0)")).eval().unwrap();
+            assert!((got - expected).abs() <= 1e-12 * expected.abs().max(1.0), "key {k}: expected {expected:?}, got {got:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

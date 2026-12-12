@@ -14730,7 +14730,7 @@
             "lua": "shader",
             "kind": "option",
             "luau_type": "Shader?",
-            "doc": "Surface shader (`None` = [`crate::RenderSettings::shader`], else the engine default).",
+            "doc": "Surface shader (`None` = `RenderSettings::shader`, else the engine default).",
             "default": null,
             "read_only": true,
             "hidden": false,
@@ -16852,6 +16852,588 @@
             "luau_type": "ScriptProps",
             "doc": "Initial values of the script's props, by name: `script.props.speed`. A change reaches a running script at its next frame.",
             "default": {},
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          }
+        ]
+      },
+      {
+        "name": "decal",
+        "doc": "Authored decal component attached to a scene object (persisted in `.scene`/`.prefab` and Inspector).",
+        "required": false,
+        "lua_scope": "object",
+        "fields": [
+          {
+            "name": "texture",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "Project-relative texture path (empty = solid color rectangle).",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "normal",
+            "kind": "vec3",
+            "luau_type": "vector",
+            "doc": "Surface normal in local/world space.",
+            "default": [
+              0.0,
+              1.0,
+              0.0
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "rotation",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Rotation around `normal` in radians.",
+            "default": 0.0,
+            "unit": "rad",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "size",
+            "kind": "vec3",
+            "luau_type": "vector",
+            "doc": "Projection box size (width, height, depth) in metres.",
+            "default": [
+              1.0,
+              1.0,
+              0.5
+            ],
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "color",
+            "kind": "color",
+            "luau_type": "Color",
+            "doc": "Tint color (alpha scales coverage).",
+            "default": [
+              1.0,
+              1.0,
+              1.0,
+              1.0
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          }
+        ]
+      },
+      {
+        "name": "reflection_probe",
+        "doc": "Authored reflection probe component attached to a scene object (persisted in `.scene`/`.prefab` and Inspector).",
+        "required": false,
+        "lua_scope": "object",
+        "fields": [
+          {
+            "name": "size",
+            "kind": "vec3",
+            "luau_type": "vector",
+            "doc": "Box side lengths in metres.",
+            "default": [
+              10.0,
+              10.0,
+              10.0
+            ],
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "blend",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Blend weight against the sky (`0..=1`).",
+            "default": 1.0,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "update",
+            "kind": "enum",
+            "luau_type": "\"Once\" | \"Always\" | \"Manual\"",
+            "doc": "Capture cadence (`once` or `realtime`).",
+            "default": "Once",
+            "read_only": false,
+            "hidden": false,
+            "transient": false,
+            "variants": [
+              {
+                "name": "Once",
+                "doc": "Once, then again only when the probe changes.",
+                "fields": []
+              },
+              {
+                "name": "Always",
+                "doc": "Every frame (a moving object or light inside the box).",
+                "fields": []
+              },
+              {
+                "name": "Manual",
+                "doc": "Only when the game calls `probe:update()` or changes a field.",
+                "fields": []
+              }
+            ]
+          },
+          {
+            "name": "resolution",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Cubemap face resolution in pixels (power of two in `32..=512`).",
+            "default": 128,
+            "range": {
+              "min": 32.0,
+              "max": 512.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          }
+        ]
+      },
+      {
+        "name": "camera_rig",
+        "doc": "Authored camera rig component attached to a scene object (persisted in `.scene`/`.prefab` and Inspector).",
+        "required": false,
+        "lua_scope": "object",
+        "fields": [
+          {
+            "name": "mode",
+            "kind": "enum",
+            "luau_type": "\"Follow\" | \"Orbit\"",
+            "doc": "Follow or orbit rig mode.",
+            "default": "Follow",
+            "read_only": false,
+            "hidden": false,
+            "transient": false,
+            "variants": [
+              {
+                "name": "Follow",
+                "doc": "",
+                "fields": []
+              },
+              {
+                "name": "Orbit",
+                "doc": "",
+                "fields": []
+              }
+            ]
+          },
+          {
+            "name": "offset",
+            "kind": "vec3",
+            "luau_type": "vector",
+            "doc": "Follow offset from target in metres.",
+            "default": [
+              0.0,
+              3.0,
+              6.0
+            ],
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "distance",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Orbit distance in metres.",
+            "default": 6.0,
+            "range": {
+              "min": 0.1,
+              "max": 200.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "yaw",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Orbit yaw angle in radians.",
+            "default": 0.0,
+            "unit": "rad",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "pitch",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Orbit pitch angle in radians.",
+            "default": -0.3,
+            "unit": "rad",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "position_damping",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Position damping rate (`0` = instant).",
+            "default": 8.0,
+            "range": {
+              "min": 0.0,
+              "max": 50.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "look_damping",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Look-at damping rate (`0` = instant).",
+            "default": 12.0,
+            "range": {
+              "min": 0.0,
+              "max": 50.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "look_ahead",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Velocity look-ahead in seconds.",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "max": 5.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "collision",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "Pull camera in when geometry blocks the view.",
+            "default": true,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "collision_radius",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Sphere-cast clearance radius in metres.",
+            "default": 0.2,
+            "range": {
+              "min": 0.05,
+              "max": 2.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          }
+        ]
+      },
+      {
+        "name": "destructible",
+        "doc": "Options of `obj:destructible`.",
+        "required": false,
+        "lua_scope": "object",
+        "fields": [
+          {
+            "name": "pieces",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "How many convex chunks the object breaks into (2..=64).",
+            "default": 12,
+            "range": {
+              "min": 2.0,
+              "max": 64.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "strength",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Impact force that breaks it; a contact breaks it when the impulse is above this.",
+            "default": 100.0,
+            "range": {
+              "min": 0.0,
+              "max": 100000.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "seed",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Seed of the fracture pattern: the same seed gives the same chunks.",
+            "default": 1,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "debris_life",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Seconds until the chunks are removed (0 = they stay).",
+            "default": 10.0,
+            "range": {
+              "min": 0.0,
+              "max": 3600.0,
+              "clamp": false
+            },
+            "unit": "s",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "impulse_scale",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Multiplier of the speed chunks fly away from the hit point.",
+            "default": 1.0,
+            "range": {
+              "min": 0.0,
+              "max": 100.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          }
+        ]
+      },
+      {
+        "name": "terrain",
+        "doc": "Authored terrain component attached to a scene object (persisted in `.scene`/`.prefab` and Inspector).",
+        "required": false,
+        "lua_scope": "object",
+        "fields": [
+          {
+            "name": "width",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Terrain width along X in metres.",
+            "default": 64.0,
+            "range": {
+              "min": 1.0,
+              "max": 10000.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "depth",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Terrain depth along Z in metres.",
+            "default": 64.0,
+            "range": {
+              "min": 1.0,
+              "max": 10000.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "height_scale",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Maximum vertical elevation in metres.",
+            "default": 16.0,
+            "range": {
+              "min": 0.0,
+              "max": 2000.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "chunk_size",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Chunk grid subdivision size.",
+            "default": 32,
+            "range": {
+              "min": 16.0,
+              "max": 512.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "heightmap",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "Project-relative heightmap image path (empty = flat terrain).",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          }
+        ]
+      },
+      {
+        "name": "nav_agent",
+        "doc": "Authored navigation agent component (persisted in `.scene`/`.prefab` and editable in the Inspector).",
+        "required": false,
+        "lua_scope": "object",
+        "fields": [
+          {
+            "name": "speed",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Walking speed in metres per second.",
+            "default": 4.0,
+            "range": {
+              "min": 0.05,
+              "max": 100.0,
+              "clamp": false
+            },
+            "unit": "m/s",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "radius",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Agent avoidance radius in metres.",
+            "default": 0.4,
+            "range": {
+              "min": 0.05,
+              "max": 10.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "stop",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Stopping distance to the target in metres.",
+            "default": 0.25,
+            "range": {
+              "min": 0.0,
+              "max": 10.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "turn",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "Turns the object along its movement direction.",
+            "default": true,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "priority",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Local avoidance priority in `0..=1`.",
+            "default": 0.5,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          }
+        ]
+      },
+      {
+        "name": "nav_obstacle",
+        "doc": "Authored navigation obstacle component (persisted in `.scene`/`.prefab` and editable in the Inspector).",
+        "required": false,
+        "lua_scope": "object",
+        "fields": [
+          {
+            "name": "radius",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Obstacle clearance radius in metres (`0` = derive from object bounds).",
+            "default": 0.5,
+            "range": {
+              "min": 0.0,
+              "max": 100.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "carve",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "Cuts holes out of the baked navigation surface when true.",
+            "default": true,
             "read_only": false,
             "hidden": false,
             "transient": false

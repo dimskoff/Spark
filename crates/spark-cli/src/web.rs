@@ -207,7 +207,7 @@ fn build(args: &[String]) -> Result<Report, String> {
     let title =
         manifest.title.clone().unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("game".into()));
     let name = format!("{}-web", file_name(&title));
-    let out_root = out.unwrap_or_else(|| PathBuf::from("dist"));
+    let out_root = out.unwrap_or_else(|| dir.join("dist"));
     std::fs::create_dir_all(&out_root).map_err(|e| format!("cannot create '{}': {e}", out_root.display()))?;
     let out_root = out_root.canonicalize().map_err(|e| format!("cannot open '{}': {e}", out_root.display()))?;
     let target = out_root.join(&name);

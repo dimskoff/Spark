@@ -571,6 +571,11 @@ pub fn bake_with(
             columns.push(floors);
         }
     }
+    if columns.iter().all(Vec::is_empty) {
+        return Err(
+            "SPK-1009: nav.bake found 0 walkable cells in the requested bounds; ensure floor/ground objects have a static physics collider (`body = \"static\"`) and lie inside min..max".into(),
+        );
+    }
     Ok(NavGrid {
         min: spec.min,
         cell: spec.cell,
@@ -893,5 +898,18 @@ pub struct NavObstacle {
 impl Default for NavObstacle {
     fn default() -> Self {
         Self { radius: 0.5, carve: true }
+    }
+}
+
+#[cfg(test)]
+mod empty_bake_tests {
+    use super::*;
+
+    #[test]
+    fn bake_with_zero_walkable_cells_returns_spk_1009_hint() {
+        let spec = NavSpec::default();
+        let err = bake_with(&spec, |_, _| None, |_, _, _| true).unwrap_err();
+        assert!(err.contains("SPK-1009"), "expected SPK-1009 in: {err}");
+        assert!(err.contains("body = \"static\""), "expected static body hint in: {err}");
     }
 }

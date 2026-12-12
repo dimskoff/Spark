@@ -278,6 +278,8 @@ pub fn classify(message: &str) -> &'static str {
         "SPK-1007"
     } else if m.contains("script prop '") {
         "SPK-1008"
+    } else if message.contains("SPK-1009") || message.contains("0 walkable cells") {
+        "SPK-1009"
     } else {
         "SPK-1000"
     }

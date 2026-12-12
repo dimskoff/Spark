@@ -180,6 +180,10 @@ define_codes! {
         "A script prop is not declared in the module's `props`, has the wrong type, or is named like an Object member.",
         "Declare the prop and its default in `props`, pass the declared type, and rename a prop that collides with an Object field.";
 
+    NavEmpty => "SPK-1009", Runtime,
+        "Empty navigation bake",
+        "nav.bake or nav.bake_mesh found 0 walkable cells inside min..max (usually because floor objects lack a static physics body).",
+        "Give floor/ground objects a static collider (`body = \"static\"`) and verify nav.bake min/max bounds cover the playable area.";
     Syntax => "SPK-1100", Check,
         "Syntax error",
         "A `.luau` file does not compile, whether or not the run reaches it.",

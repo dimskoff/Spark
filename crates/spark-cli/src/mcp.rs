@@ -419,6 +419,15 @@ fn temp_shot(kind: &str) -> PathBuf {
     std::env::temp_dir().join(format!("spark-mcp-{kind}-{}-{n}.png", std::process::id()))
 }
 
+
+/// Runs a lightweight read-only/meta tool in-process (catching panics so a bug cannot crash the MCP server).
+fn from_in_process(f: impl FnOnce() -> (String, i32) + std::panic::UnwindSafe) -> Out {
+    match std::panic::catch_unwind(f) {
+        Ok((body, code)) => Out { text: body, image: None, error: code >= EXIT_USAGE },
+        Err(_) => Out { text: tool_error(&coded(MCP_RUNTIME, "internal panic while executing tool in-process")).to_string(), image: None, error: true },
+    }
+}
+
 fn from_child(command: &[String]) -> Out {
     from_child_within(command, TOOL_LIMIT)
 }
@@ -479,21 +488,15 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             from_child(&args)
         }
         "spark_check" => {
-            let mut args = vec![s("check"), game_arg(a)?, s("--json")];
-            if let Some(n) = a.get("frames").and_then(Value::as_u64) {
-                args.extend([s("--frames"), n.min(MAX_FRAMES).to_string()]);
-            }
-            if let Some(n) = a.get("seed").and_then(Value::as_u64) {
-                args.extend([s("--seed"), n.to_string()]);
-            }
-            if a.get("types").and_then(Value::as_bool) == Some(true) {
-                args.push(s("--types"));
-            }
-            from_child(&args)
+            let game = PathBuf::from(game_arg(a)?);
+            let frames = a.get("frames").and_then(Value::as_u64).unwrap_or(60).min(MAX_FRAMES) as u32;
+            let seed = a.get("seed").and_then(Value::as_u64).unwrap_or(0);
+            let types = a.get("types").and_then(Value::as_bool) == Some(true);
+            from_in_process(move || crate::check::run_json_in_process(&game, frames, seed, types))
         }
         "spark_lint" => {
-            let args = vec![s("lint"), game_arg(a)?, s("--json")];
-            from_child(&args)
+            let game = PathBuf::from(game_arg(a)?);
+            from_in_process(move || crate::lint::run_json_in_process(&game))
         }
         "spark_test" => {
             let mut args = vec![s("test"), game_arg(a)?, s("--json")];
@@ -562,31 +565,23 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             o
         }
         "spark_diagnose" => {
-            // Same headless run as inspect, analyzed: stable SPK- codes with a fix for each finding, or with
-            // why=true one object across the four systems, where object names it.
-            let mut args = vec![s("diagnose"), game_arg(a)?, s("--json")];
-            if let Some(n) = a.get("frames").and_then(Value::as_u64) {
-                args.extend([s("--frames"), n.min(MAX_FRAMES).to_string()]);
-            }
-            if let Some(n) = a.get("seed").and_then(Value::as_u64) {
-                args.extend([s("--seed"), n.to_string()]);
-            }
-            if let Some(f) = str_arg(a, "input") {
-                if f.starts_with('-') {
-                    return Err("input must not start with '-'".into());
-                }
-                args.extend([s("--input"), f.to_string()]);
-            }
-            if let Some(sz) = str_arg(a, "size").filter(|z| z.chars().all(|c| c.is_ascii_digit() || c == 'x' || c == 'X')) {
-                args.extend([s("--size"), sz.to_string()]);
-            }
-            if a.get("why").and_then(Value::as_bool) == Some(true) {
-                args.push(s("--why"));
-            }
-            if let Some(name) = str_arg(a, "object").filter(|n| !n.is_empty() && !n.starts_with('-')) {
-                args.extend([s("--object"), name.to_string()]);
-            }
-            from_child(&args)
+            let game = PathBuf::from(game_arg(a)?);
+            let frames = a.get("frames").and_then(Value::as_u64).unwrap_or(60).min(MAX_FRAMES) as u32;
+            let seed = a.get("seed").and_then(Value::as_u64);
+            let input = match str_arg(a, "input") {
+                Some(f) if f.starts_with('-') => return Err("input must not start with '-'".into()),
+                Some(f) => Some(f.to_string()),
+                None => None,
+            };
+            let size = str_arg(a, "size")
+                .filter(|z| z.chars().all(|c| c.is_ascii_digit() || c == 'x' || c == 'X'))
+                .unwrap_or("1280x720")
+                .to_string();
+            let why = a.get("why").and_then(Value::as_bool) == Some(true);
+            let object = str_arg(a, "object").filter(|n| !n.is_empty() && !n.starts_with('-')).map(str::to_string);
+            from_in_process(move || {
+                crate::visual::diagnose_json_in_process(&game, frames, &size, seed, input.as_deref(), why, object.as_deref())
+            })
         }
         "spark_bench" => {
             let mut args = vec![s("bench"), game_arg(a)?, s("--json")];
@@ -626,11 +621,9 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             from_child(&args)
         }
         "spark_map" => {
-            let mut args = vec![s("map"), game_arg(a)?, s("--json")];
-            if let Some(n) = a.get("frames").and_then(Value::as_u64) {
-                args.extend([s("--frames"), n.min(MAX_FRAMES).to_string()]);
-            }
-            from_child(&args)
+            let game = PathBuf::from(game_arg(a)?);
+            let frames = a.get("frames").and_then(Value::as_u64).unwrap_or(60).min(MAX_FRAMES) as u32;
+            from_in_process(move || crate::map_cmd::run_json_in_process(&game, frames))
         }
         "spark_assets" => {
             let mut args = vec![s("assets"), game_arg(a)?, s("--json")];
@@ -670,15 +663,19 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
         }
         "spark_docs_refresh" => from_child(&[s("docs"), game_arg(a)?, s("--json")]),
         "spark_api_search" => {
-            let q = str_arg(a, "query").ok_or("missing argument: query")?;
-            let mut args = vec![s("api"), s("search")];
-            args.extend(q.split_whitespace().filter(|w| !w.starts_with('-')).map(str::to_string));
-            args.extend([s("--json"), s("--limit"), a.get("limit").and_then(Value::as_u64).unwrap_or(8).to_string()]);
-            from_child(&args)
+            let q = str_arg(a, "query").ok_or("missing argument: query")?.to_string();
+            let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(8) as usize;
+            from_in_process(move || {
+                let (v, code) = crate::api_cmd::search_json(&q, limit);
+                (v.to_string(), code)
+            })
         }
         "spark_api_show" => {
-            let n = str_arg(a, "name").filter(|n| !n.starts_with('-')).ok_or("missing argument: name")?;
-            from_child(&[s("api"), s("show"), n.to_string(), s("--json")])
+            let n = str_arg(a, "name").filter(|n| !n.starts_with('-')).ok_or("missing argument: name")?.to_string();
+            from_in_process(move || {
+                let (v, code) = crate::api_cmd::show_json(&n);
+                (v.to_string(), code)
+            })
         }
         "spark_diff" => {
             let png = |key| {
@@ -704,7 +701,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             }
             from_child(&args)
         }
-        "spark_schema" => from_child(&[s("schema"), s("--json")]),
+        "spark_schema" => from_in_process(|| (crate::schema_cmd::schema().to_string(), EXIT_OK)),
         "spark_migrate" => {
             let mut args = vec![s("migrate"), existing_arg(a)?, s("--json")];
             if a.get("apply").and_then(Value::as_bool) != Some(true) {
