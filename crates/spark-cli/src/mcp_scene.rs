@@ -89,10 +89,13 @@ pub fn tools() -> Vec<Value> {
 /// Result of a tool: the JSON text and whether it is an error.
 pub type ToolOut = (String, bool);
 
-/// Whether this module answers `name`. These tools keep their session in thread-local state, so they must run on the
-/// MCP server's own thread; everything else may run on a worker.
+/// These tools share the same serial worker: their session, undo tokens and pending image are thread-local.
 pub fn owns(name: &str) -> bool {
     matches!(name, "scene_read" | "scene_apply" | "attach" | "game_control" | "game_screenshot" | "detach")
+}
+
+fn interrupted() -> bool {
+    crate::util::child_budget().is_some_and(|budget| budget.interrupted())
 }
 
 pub fn call(name: &str, a: &Value) -> Option<Result<ToolOut, String>> {
@@ -310,6 +313,9 @@ fn scene_apply(a: &Value) -> Result<Value, String> {
     let revision = if dry {
         before
     } else {
+        if interrupted() {
+            return Ok(fail("cancelled", "scene edit interrupted before writing"));
+        }
         match file_tx::save(&path, before, saved.text.as_bytes()) {
             Ok(revision) => Some(revision),
             Err(SaveError::Conflict { expected, current, .. }) => return Ok(conflict(&path, expected, current, &batch)),
@@ -395,6 +401,9 @@ impl Session {
     fn wait<T>(&mut self, timeout: Duration, mut f: impl FnMut(&GameMessage) -> Option<T>) -> Option<T> {
         let start = Instant::now();
         loop {
+            if interrupted() {
+                return None;
+            }
             for m in self.pump() {
                 if let Some(t) = f(&m) {
                     return Some(t);
@@ -497,6 +506,9 @@ fn attach(a: &Value) -> Result<Value, String> {
     let addr = server.addr().to_string();
     let mut child = None;
     if let (Some(game), false) = (&game, listen) {
+        if interrupted() {
+            return Ok(fail("cancelled", "attach interrupted before launch"));
+        }
         let exe = std::env::current_exe()
             .map_err(|e| crate::mcp::coded(crate::mcp::MCP_RUNTIME, format!("cannot find the spark executable: {e}")))?;
         // The token goes through the environment (argv is visible to every process).
@@ -532,6 +544,10 @@ fn attach(a: &Value) -> Result<Value, String> {
     }
     let start = Instant::now();
     loop {
+        if interrupted() {
+            // Drop this provisional session (and its child); do not occupy the live slot.
+            return Ok(fail("cancelled", "attach interrupted while waiting for the game"));
+        }
         session.pump();
         if session.link.is_some() {
             break;
@@ -579,6 +595,9 @@ fn game_control(a: &Value) -> Result<Value, String> {
                     GameMessage::Stats(st) => Some(st.frame),
                     _ => None,
                 });
+                if interrupted() {
+                    return Err(fail("cancelled", "step interrupted before sending the command"));
+                }
                 send(s, EditorCommand::Step { frames });
                 s.wait(Duration::from_secs(2), |m| matches!(m, GameMessage::Paused { paused: true }).then_some(()));
                 if let Some(start) = start {
@@ -649,7 +668,7 @@ fn detach() -> Result<Value, String> {
     let mut exited = false;
     if let Some(c) = &mut s.child {
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(3) {
+        while !interrupted() && start.elapsed() < Duration::from_secs(3) {
             if c.try_wait().ok().flatten().is_some() {
                 exited = true;
                 break;

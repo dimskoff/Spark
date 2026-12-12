@@ -78,7 +78,7 @@ const USAGE: &str = "Usage:
   spark profile path/to/game [--frames N] [--json]   per-system CPU time of a headless run (default 60 frames)
   spark report path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--json]
                            one headless run, one JSON: per-system CPU, render counters, physics, resources, scene, identity
-  spark map path/to/game [--frames N] [--json]       the scene for an agent: objects grouped by role, scripts, prefabs
+  spark map path/to/game [--frames N] [--summary] [--json]  scene map or counts by role
   spark check path/to/game [--frames N]   find script errors without a window or GPU (default 60 frames)
                            [--seed N]     math.random seed of the run (default 0)
                            [--json]       machine-readable report: {ok, errors:[{file,line,message}], frames, seed, objects, files, notes}
@@ -329,7 +329,7 @@ fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
             std::process::exit(util::EXIT_FAILED);
         }
     };
-    let manifest = match Manifest::load(&dir) {
+    let manifest = match command_manifest(&dir) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("spark: {e}");
@@ -375,11 +375,16 @@ fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
         game.strict(headless)
             .strict_objects(!diagnostic)
             .hot_reload(!headless && !packed)
+            .asset_memory_limit(manifest.asset_memory_limit_bytes())
             .application_services(!headless, manifest.http_hosts)
-            .asset_memory_limit(manifest.asset_memory_limit_kib.map(|kib| kib * 1024))
             .seed(seed)
             .log_dir(engine::paths::log_dir(&game_name)),
     );
+}
+
+/// Runners that report command errors as text (or `json_error`) keep the same code as check/test's structured problem.
+fn command_manifest(dir: &Path) -> Result<Manifest, String> {
+    Manifest::load(dir).map_err(|e| format!("SPK-1104: {e}"))
 }
 
 #[cfg(test)]

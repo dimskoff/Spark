@@ -56,7 +56,6 @@ use engine::script::ScriptGame;
 use engine::{FrameStats, Game, Renderer, World, run_frame_fixed};
 use serde_json::{Value, json};
 
-use crate::manifest::Manifest;
 use crate::util::{EXIT_FAILED, EXIT_OK, EXIT_USAGE};
 
 /// Game runs one invocation performs. A report that needs a second run for a field would describe two different
@@ -186,7 +185,7 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
         Some(p) => parse_input_script(&std::fs::read_to_string(p).map_err(|e| format!("--input {p}: {e}"))?)?,
         None => Vec::new(),
     };
-    let asset_memory_limit = Manifest::load(&dir).ok().and_then(|m| m.asset_memory_limit_kib.map(|kib| kib * 1024));
+    let asset_memory_limit = crate::command_manifest(&dir)?.asset_memory_limit_bytes();
     // The same order as `run_headless`: the renderer owns the GPU device for the whole run.
     let mut renderer = Renderer::new_headless(w, h).map_err(|e| format!("no GPU adapter: {e}"))?;
     let mut world = World::new();

@@ -14,6 +14,9 @@ read the entries below for your old version and the new one, fix the code, then 
 - Luau games and packed players accept `--save-file PATH` for isolated persistence, including when run headless.
   The slot has its own `.storage` directory and reports write failures on exit. Save migrations reject direct
   writes inside a step to keep rollback atomic. `save.delete` now documents its existing boolean result.
+- `spark map --summary` and the MCP map tool report counts and loaded scenes from a fresh headless run.
+- MCP supports per-request protocol negotiation with `2026-07-28` clients and retains the legacy handshake.
+  Background requests use a four-worker pool with eight queue slots and support cancellation.
 - `spark build` refuses to replace unrelated output, including folders that resemble a Web export or macOS app.
   Keep the hidden build markers in the output directory. If an archive was edited, moved or produced by an older
   build without a receipt, choose a fresh `--out` folder. `--no-zip` leaves the existing archive alone.

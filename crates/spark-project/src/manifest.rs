@@ -15,8 +15,8 @@ use std::path::Path;
 pub const FILE: &str = "game.toml";
 /// Largest window width / height (a bigger one is a typo, and no GPU makes such a window).
 pub const MAX_SIZE: u32 = 16384;
-const KEYS: &str =
-    "title, width, height, fullscreen, vsync, icon, show_fps, splash, save_name, build_name, exclude, spark, registry, [dependencies]";
+const KEYS: &str = "title, name, width, height, fullscreen, vsync, icon, show_fps, splash, save_name, build_name, exclude, \
+                    spark, registry, http_hosts, asset_memory_limit_kib, [dependencies]";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -78,6 +78,11 @@ impl Manifest {
         }
         let text = spark_core::vfs::read_string(&path)?;
         Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// The decoded per-asset budget used by every game runner. An omitted limit stays unlimited.
+    pub fn asset_memory_limit_bytes(&self) -> Option<u64> {
+        self.asset_memory_limit_kib.map(|kib| kib * 1024)
     }
 
     /// The window / build title: `title` from game.toml, else the folder name.
@@ -238,8 +243,20 @@ mod tests {
     fn rejects_unknown_keys() {
         let e = Manifest::parse("titel = \"x\"").unwrap_err();
         assert!(e.contains("unknown key 'titel'"), "{e}");
+        assert!(e.contains("http_hosts") && e.contains("asset_memory_limit_kib"), "{e}");
         assert!(Manifest::parse("width = \"big\"").is_err());
         assert!(Manifest::parse("spark = \"latest\"").is_err());
+    }
+
+    #[test]
+    fn asset_budget_is_optional_and_validated_before_converting_to_bytes() {
+        let parse = |kib: &str| Manifest::parse(&format!("asset_memory_limit_kib = {kib}"));
+        assert_eq!(Manifest::default().asset_memory_limit_bytes(), None);
+        assert_eq!(parse("1").unwrap().asset_memory_limit_bytes(), Some(1024));
+        assert_eq!(parse("1048576").unwrap().asset_memory_limit_bytes(), Some(1 << 30));
+        for invalid in ["0", "-1", "1.5", "1048577"] {
+            assert!(parse(invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]

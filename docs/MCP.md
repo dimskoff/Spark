@@ -1,15 +1,26 @@
 # The spark MCP server
 
 `spark mcp` is the Spark engine's Model Context Protocol server: newline-delimited JSON-RPC 2.0 on stdin/stdout, one
-message per line, added to an agent with `claude mcp add spark -- spark mcp`. It advertises the protocol versions
-`2025-06-18`, `2025-03-26` and `2024-11-05` - a client that asks for one of those gets it back, and any other
-version is answered with `2025-06-18`. Most tools run the matching `spark <command> --json` in a child process (the
-same executable), so a tool's result is exactly the JSON the CLI prints and a crashing game cannot take the server
-down; the scene and live-game tools (`scene_read`, `scene_apply`, `attach`, `game_control`, `game_screenshot`,
-`detach`) run in this process against a `.scene` file or an attached game.
+message per line, added to an agent with `claude mcp add spark -- spark mcp`. Project tools run the game in a
+child process and return the CLI's JSON. The visual tools supervise the headless child directly. Scene and
+live-game tools run in the server against a `.scene` file or an attached game.
 
-Start with [the agent guide](AI_GUIDE.md): it is the loop these tools exist for. The server's `initialize` answer
-carries the short form of it as `instructions`.
+Start with [the agent guide](AI_GUIDE.md). Both handshakes carry the short form of it as `instructions`.
+
+### Choose one handshake
+
+- **Per-request discovery (`2026-07-28`):** send `server/discover` with the version in `params._meta` as shown
+  below. Include that same metadata on each subsequent `tools/list` or `tools/call` request. Discovery returns
+  `supportedVersions`, `capabilities` and `instructions`. Each result includes `resultType: "complete"` and
+  `_meta["io.modelcontextprotocol/serverInfo"]`. A different explicit metadata version returns JSON-RPC
+  `-32022` with `error.data.supported` and `error.data.requested`.
+- **Session handshake:** omit the metadata version, send `initialize` with `params.protocolVersion`, then
+  `notifications/initialized`. The server echoes `2025-11-25`, `2025-06-18`, `2025-03-26` or `2024-11-05`.
+  Otherwise it proposes `2025-11-25`; check support before continuing. This mode also accepts `ping`.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}
+```
 
 ### How results and errors work
 
@@ -33,12 +44,29 @@ carries the short form of it as `instructions`.
   attached game) is returned with `isError: true`; it carries the `SPK-17xx` class at the top level next to
   `error:{code, message, path, suggestions}`, where `error.code` stays the specific devtools reason such as
   `not_attached` or `unknown_field`.
-- Limits: a call may run 300 s (a build 1800 s) before its child is killed. `spark_check`, `spark_inspect`,
-  `spark_diagnose`, `spark_map` and `spark_screenshot` run at most 3600 frames (`MAX_FRAMES`), so a larger
-  `frames` is clamped.
-- Calls are answered on worker threads, so a slow build does not hold back a guide request; scene and live-game
-  tools keep the server's main thread because they hold their session there. Tools that write inside one game folder
-  (`tests/snapshots/`, `dist/`, `screenshots/`) take a lock for that folder; read-only tools never wait.
+- `spark_check`, `spark_map`, `spark_profile` and `spark_report` reject `frames` above 3600. `spark_inspect`,
+  `spark_diagnose`, `spark_bench` and `spark_screenshot` clamp larger requests to 3600.
+
+### Parallel calls, cancellation and timeouts
+
+- Use a unique request ID until each reply arrives. Match by ID, not order. Four workers run project tools.
+  Scene and live-game tools use one separate serial worker to keep a single session and its undo tokens.
+  A slow `attach` does not block the reader. Protocol messages, `spark_guide`, `spark_schema`,
+  `spark_api_search` and `spark_api_show` bypass the work queue.
+- The two kinds of worker share eight waiting slots. An excess call gets `isError: true`, `code: "SPK-1702"`
+  and `status: "busy"`; retry after an outstanding call completes. Calls that share a game folder may wait
+  on its write lock. The 300 s budget (1800 s for `spark_build`) includes queueing and lock waits.
+  The server returns `status: "timeout"` and stops the running child if the budget elapses.
+- To cancel, send a notification like the one below, without an `id`. Cancellation removes a waiting call
+  immediately or interrupts a running child. A cancelled request has no reply; a reply already sent can
+  still arrive. Cancellation cannot undo a write or a command already sent to a game.
+- If a client uses JSON-RPC batches, each member follows the same limits and cancellation rules. The
+  server returns one array after the batch finishes, omitting notifications and cancelled calls. It sends
+  nothing if all replies are omitted. Closing stdin lets accepted calls finish before the server exits.
+
+```json
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":42}}
+```
 
 ### Tools at a glance
 
@@ -157,7 +185,7 @@ Run the scenario tests (`tests/**/*.luau`) headless, each in a fresh game. Retur
 | Argument | Type | Required | What it means |
 |---|---|---|---|
 | `path` | string | yes | Game folder (the one with `main.luau`). |
-| `filter` | string | no | Only tests whose path contains this text; a value starting with `-` is dropped. |
+| `filter` | string | no | Only tests whose path contains this text. Blank or leading `-` is rejected with `SPK-1700`; omit to run all tests. |
 | `update` | boolean | no | Accept changed snapshots - only for changes you meant to make. |
 
 Example call:
@@ -169,7 +197,8 @@ Example call:
 ## spark_screenshot
 
 Render the game headless and return the picture. Returns `{command, ok, path, width, height, frames, run:{seed, frame,
-viewport, input}}` plus the PNG as an image content item; open the picture to judge the visuals.
+viewport, input}}` plus the PNG as an image content item. Use the image content; `path` is a temporary
+file removed before the reply.
 
 | Argument | Type | Required | What it means |
 |---|---|---|---|
@@ -192,6 +221,7 @@ position, bounds, `in_view`, tags, script and body, the run's time, seed and vie
 collisions, the resource counts and the render counters under `scene.render`. Returns `{command, ok,
 requested_frames, frames, object_count, run:{seed, frame, viewport, input}, scene:{camera, objects, time, render,
 ...}}`; `screenshot: true` adds the PNG of the same run and a `screenshot:{path, width, height}` field.
+The image content survives the call; the temporary file at `screenshot.path` does not.
 `scene.render.draw_calls`, `instances` and `triangles` describe the 3D pass; `canvas_draw_calls` and `canvas_quads`
 count the 2D canvas (shapes, sprites, text) separately, so a 2D-only game still reports what it drew.
 
@@ -251,17 +281,22 @@ Map the scene for an agent: runs the game headless and groups every object by it
 `body3d`, `body2d`, `script`, `prefab_root`, `prefab_member`, `mesh`, `group`) with node id, parent and
 children, world position, effective visibility, the components it really has, the attached script's props and the
 prefab it came from. Returns `{command, ok, exit_code, requested_frames, frames, seed, path, camera, objects, groups,
-scripts, audio, ui, errors, summary}`; the same game and frames give the same bytes.
+scripts, audio, ui, errors, state, summary}`; the same deterministic game and frames give the same bytes.
+`state.source` is `project_files` and `state.mode` is `headless`: this is not the attached game or an unsaved
+editor scene. `state.loaded_scenes` lists the scene files currently loaded. An in-memory `scene.restore` sets
+`state.restored` rather than adding a fictitious file. `summary` gives the total object count, counts by
+primary role and the number of named UI widgets.
 
 | Argument | Type | Required | What it means |
 |---|---|---|---|
 | `path` | string | yes | Game folder (the one with `main.luau`). |
 | `frames` | integer | no | Frames to run before the map, minimum 0, maximum 3600, default 60; 0 means after `start()` only. |
+| `summary` | boolean | no | Like `spark map --summary`: omit `objects`, `groups`, `scripts` and `ui`, keeping counts, run metadata, camera, audio and errors. |
 
 Example call:
 
 ```json
-{"name":"spark_map","arguments":{"path":"mygame","frames":60}}
+{"name":"spark_map","arguments":{"path":"mygame","frames":60,"summary":true}}
 ```
 
 ## spark_profile

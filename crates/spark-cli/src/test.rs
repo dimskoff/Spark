@@ -21,7 +21,8 @@ use engine::script::testing::{self, FAIL_PREFIX};
 use engine::script::{ScriptGame, TaskStatus};
 use engine::{Game, World, run_frame};
 
-use crate::check::{Problem, object_failure, parse_error};
+use crate::check::{Problem, manifest_problem, object_failure, parse_error};
+use crate::manifest::Manifest;
 
 const USAGE: &str = "usage: spark test path/to/game [NAME...] [--update] [--ci] [--json] [--max-time SECONDS] [--seed N]   (--seed: math.random seed, default 0; --ci: a missing snapshot fails, also when the CI variable is set)";
 const DT: f32 = 1.0 / 60.0;
@@ -286,10 +287,10 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
     let started = Instant::now();
     let error_log = dir.join("error.log");
     let had_error_log = error_log.exists();
-    let fail = |code, message: String| TestResult {
+    let failed = |problem| TestResult {
         name: name.clone(),
         ok: false,
-        error: Some(Problem { node: None, file: name.clone(), line: None, code, message }),
+        error: Some(problem),
         step: None,
         diffs: Vec::new(),
         written: Vec::new(),
@@ -297,9 +298,14 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
         game_seconds: 0.0,
         real_seconds: 0.0,
     };
+    let fail = |code, message: String| failed(Problem { node: None, file: name.clone(), line: None, code, message });
     let package_access = match spark_project::packages::read_access(dir) {
         Ok(access) => access,
         Err(e) => return fail("SPK-1300", e),
+    };
+    let asset_memory_limit = match Manifest::load(dir) {
+        Ok(m) => m.asset_memory_limit_bytes(),
+        Err(e) => return failed(manifest_problem(&e)),
     };
     let count = match players(file) {
         Ok(n) => n,
@@ -319,6 +325,7 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
         .map(|player| {
             let mut game = ScriptGame::new(dir.join("main.luau"))
                 .hot_reload(false)
+                .asset_memory_limit(asset_memory_limit)
                 .seed(Some(opts.seed.unwrap_or(0)))
                 .net_lab(lab.clone())
                 .test(file, name.clone())
@@ -702,6 +709,28 @@ end
         assert_eq!((e.file.as_str(), e.line), ("tests/door.luau", Some(3)), "{e:?}");
         assert!(e.message.starts_with("door opened: expected true, got false"), "{}", e.message);
         assert_eq!(r.step.as_deref(), Some("check"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scenarios_validate_the_manifest_and_enforce_the_decoded_texture_budget() {
+        let dir = game(&[
+            ("game.toml", "asset_memory_limit_kib = 0"),
+            ("main.luau", "function start() Texture.load('tile.png') end"),
+            ("tests/load.luau", "test.frames(1)"),
+        ]);
+        let run = || run_test(&dir, &dir.join("tests/load.luau"), &opts());
+        let err = run().error.expect("invalid game.toml before running a scenario");
+        assert_eq!((err.file.as_str(), err.code), ("game.toml", "SPK-1104"));
+        assert!(err.message.contains("asset_memory_limit_kib"), "{err:?}");
+
+        image::RgbaImage::new(32, 32).save(dir.join("tile.png")).unwrap();
+        std::fs::write(dir.join("game.toml"), "asset_memory_limit_kib = 1").unwrap();
+        let err = run().error.expect("a decoded 32x32 texture exceeds 1 KiB");
+        assert!(err.message.contains("per-asset limit is 1024"), "{err:?}");
+        std::fs::write(dir.join("game.toml"), "asset_memory_limit_kib = 64").unwrap();
+        let passed = run();
+        assert!(passed.ok, "{passed:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

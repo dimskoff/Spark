@@ -247,7 +247,7 @@ spark diff a.png b.png [--tolerance T] [--out diff.png] [--json]   сравни�
 ```
 spark screenshot path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--out FILE] [--json] [--replay FILE]   отрендерить PNG без окна
 spark inspect path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--screenshot FILE] [--json] [--replay FILE]   выгрузить сцену после N кадров
-spark map path/to/game [--frames N] [--json]   сцена для агента: объекты по ролям, скрипты, префабы
+spark map path/to/game [--frames N] [--summary] [--json]   сцена для агента: объекты по ролям, скрипты, префабы
 spark logs path/to/game [--tail N] [--json]   что записал последний запуск: error.log и другие *.log, от новых к старым
 spark state-diff a.json b.json [--json]   что изменилось между двумя отчётами "spark inspect --json" (код выхода 1, если отличаются)
 spark replay record path/to/game --out FILE [--frames N] [--seed N] [--size WxH] [--input FILE] [--screenshot FILE] [--fixed-dt S] [--json]

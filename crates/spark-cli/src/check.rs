@@ -316,16 +316,6 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 /// Checks the game at `path` (folder or its main.luau) with `math.random` seeded with 0.
-/// In-process JSON execution for `spark mcp` (`spark_check`) without spawning a child process.
-pub fn run_json_in_process(path: &Path, frames: u32, seed: u64, types: bool) -> (String, i32) {
-    let mut report = check_seeded(path, frames, seed);
-    if types {
-        check_types(path, &mut report);
-    }
-    let code = if report.ok() { 0 } else { 1 };
-    (report.to_json(), code)
-}
-
 #[cfg(test)]
 pub fn check(path: &Path, frames: u32) -> Report {
     check_seeded(path, frames, 0)
@@ -359,7 +349,7 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
     match manifest {
         Err(e) => report.errors.push(manifest_problem(&e)),
         Ok(m) => {
-            asset_memory_limit = m.asset_memory_limit_kib.map(|kib| kib * 1024);
+            asset_memory_limit = m.asset_memory_limit_bytes();
             // Agents read the report, not the runner's stderr: surface API-compatibility hints here.
             if let Some(w) = m.version_warning(engine::VERSION) {
                 report.notes.push(format!("game.toml: {w}"));
@@ -730,7 +720,7 @@ pub fn parse_lsp_output(text: &str) -> Vec<Problem> {
 }
 
 /// A `game.toml` that does not load: SPK-1104 at the line the parser names, without the absolute path in front.
-fn manifest_problem(message: &str) -> Problem {
+pub(crate) fn manifest_problem(message: &str) -> Problem {
     let message = message.trim();
     let message = message.split_once("game.toml: ").map_or(message, |(_, rest)| rest);
     let line = message.strip_prefix("line ").and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());

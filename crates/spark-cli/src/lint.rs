@@ -159,14 +159,6 @@ fn game_dir(path: &Path) -> Result<PathBuf, String> {
     Ok(dir.canonicalize().unwrap_or(dir))
 }
 
-/// In-process JSON execution for `spark mcp` (`spark_lint`) without spawning a child process.
-pub fn run_json_in_process(path: &Path) -> (String, i32) {
-    match game_dir(path) {
-        Ok(dir) => (check(&dir).to_json(), EXIT_OK),
-        Err(e) => (json_error("lint", &e).to_string(), EXIT_USAGE),
-    }
-}
-
 /// Every warning of the game at `dir`.
 pub fn check(dir: &Path) -> Report {
     let mut report = Report::default();

@@ -1,4 +1,5 @@
-//! `spark map path/to/game [--frames N] [--json]`: the scene as an AI agent reads it.
+//! `spark map path/to/game [--frames N] [--summary] [--json]`: the scene as an AI agent reads it.
+//! A summary runs the same game, but counts primary roles without assigning lazy node ids or copying object/UI data.
 //!
 //! The game runs through the same headless path as `spark check` (`ScriptGame` + `World` + `run_frame`, seed 0, no
 //! window, no GPU). Then every object of the game is described once: its stable node id, name, parent and children,
@@ -49,14 +50,13 @@ use std::path::{Path, PathBuf};
 
 use engine::script::{ScriptGame, classify};
 use engine::ui::WidgetInfo;
-use engine::{Game, ObjectId, Rect, Vec3, World, run_frame};
+use engine::{Game, Rect, Vec3, World, run_frame};
 use serde_json::{Number, Value, json};
 use spark_devtools::command_json::value_to_json;
 
-use crate::manifest::Manifest;
 use crate::util::{EXIT_FAILED, EXIT_OK, EXIT_USAGE, json_error, plain_path, print_json};
 
-const USAGE: &str = "usage: spark map path/to/game [--frames N] [--json]   (default 60 frames, seed 0)";
+const USAGE: &str = "usage: spark map path/to/game [--frames N] [--summary] [--json]   (default 60 frames, seed 0)";
 const DEFAULT_FRAMES: u32 = 60;
 
 /// Every role in priority order: this is also the order of the groups and of the objects in the report.
@@ -73,6 +73,11 @@ pub struct MapReport {
     pub audio: AudioInfo,
     pub ui: Vec<WidgetInfo>,
     pub errors: Vec<MapError>,
+    summary_only: bool,
+    ui_count: usize,
+    role_counts: BTreeMap<&'static str, usize>,
+    loaded_scenes: Vec<String>,
+    restored: bool,
 }
 
 #[derive(Debug)]
@@ -197,15 +202,31 @@ impl MapReport {
     }
 
     pub fn to_json(&self) -> Value {
+        let errors: Vec<Value> = self.errors.iter().map(MapError::to_json).collect();
+        let mut report = json!({
+            "command": "map",
+            "ok": self.ok(),
+            "exit_code": self.exit_code(),
+            "path": plain_path(&self.dir),
+            "requested_frames": self.requested_frames,
+            "frames": self.frames,
+            "seed": 0,
+            "state": { "source": "project_files", "mode": "headless", "loaded_scenes": self.loaded_scenes, "restored": self.restored },
+            "camera": self.camera.to_json(),
+            "audio": { "enabled": self.audio.enabled, "buses": self.audio.buses },
+            "errors": errors,
+            "summary": { "total": self.role_counts.values().sum::<usize>(), "roles": self.role_counts, "ui": self.ui_count },
+        });
+        if self.summary_only {
+            return report;
+        }
         let objects: Vec<Value> = self.objects.iter().map(MapObject::to_json).collect();
         let mut groups = Vec::new();
-        let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
         for &role in ROLE_ORDER {
             let members: Vec<&MapObject> = self.objects.iter().filter(|o| o.role() == role).collect();
             if members.is_empty() {
                 continue;
             }
-            counts.insert(role, members.len());
             let members: Vec<Value> = members.iter().map(|o| json!({ "id": o.id, "name": o.name })).collect();
             groups.push(json!({ "role": role, "objects": members }));
         }
@@ -223,29 +244,37 @@ impl MapReport {
                 json!({ "path": path, "objects": members })
             })
             .collect();
-        let roles: serde_json::Map<String, Value> = counts.into_iter().map(|(role, count)| (role.to_string(), json!(count))).collect();
         let ui: Vec<Value> = self.ui.iter().map(widget_json).collect();
-        let errors: Vec<Value> = self.errors.iter().map(MapError::to_json).collect();
-        json!({
-            "command": "map",
-            "ok": self.ok(),
-            "exit_code": self.exit_code(),
-            "path": plain_path(&self.dir),
-            "requested_frames": self.requested_frames,
-            "frames": self.frames,
-            "seed": 0,
-            "camera": self.camera.to_json(),
-            "objects": objects,
-            "groups": groups,
-            "scripts": scripts,
-            "audio": { "enabled": self.audio.enabled, "buses": self.audio.buses },
-            "ui": ui,
-            "errors": errors,
-            "summary": { "total": self.objects.len(), "roles": roles, "ui": self.ui.len() },
-        })
+        report["objects"] = Value::Array(objects);
+        report["groups"] = Value::Array(groups);
+        report["scripts"] = Value::Array(scripts);
+        report["ui"] = Value::Array(ui);
+        report
     }
 
     fn print_human(&self) {
+        if self.summary_only {
+            println!(
+                "spark map: {} objects after {} of {} frames from project files (headless)",
+                self.role_counts.values().sum::<usize>(),
+                self.frames,
+                self.requested_frames
+            );
+            for (role, count) in &self.role_counts {
+                println!("  {role}: {count}");
+            }
+            println!("  ui: {} widgets", self.ui_count);
+            if self.restored {
+                println!("  scene: restored from a snapshot");
+            }
+            for path in &self.loaded_scenes {
+                println!("  scene: {path}");
+            }
+            for error in &self.errors {
+                eprintln!("spark map: {} {}", error.code, error.message);
+            }
+            return;
+        }
         let groups = ROLE_ORDER.iter().filter(|r| self.objects.iter().any(|o| o.role() == **r)).count();
         let scripts: std::collections::BTreeSet<&str> =
             self.objects.iter().filter_map(|o| o.script.as_ref().map(|s| s.path.as_str())).collect();
@@ -322,6 +351,7 @@ impl MapReport {
 pub fn run(args: &[String]) -> i32 {
     let mut game: Option<PathBuf> = None;
     let mut frames = DEFAULT_FRAMES;
+    let mut summary_only = false;
     let json = args.iter().any(|a| a == "--json");
     let usage = |msg: String| -> i32 {
         if json {
@@ -334,6 +364,7 @@ pub fn run(args: &[String]) -> i32 {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--json" => {}
+            "--summary" => summary_only = true,
             "--frames" => match it.next().and_then(|n| n.parse::<u32>().ok()) {
                 Some(n) => frames = n,
                 None => return usage("--frames needs a whole number, e.g. --frames 120".into()),
@@ -347,7 +378,7 @@ pub fn run(args: &[String]) -> i32 {
         }
     }
     let game = game.unwrap_or_else(|| PathBuf::from("."));
-    match map_game(&game, frames) {
+    match map_game(&game, frames, summary_only) {
         Ok(report) => {
             if json {
                 print_json(&report.to_json());
@@ -366,16 +397,8 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-/// In-process JSON execution for `spark mcp` (`spark_map`) without spawning a child process.
-pub fn run_json_in_process(path: &Path, frames: u32) -> (String, i32) {
-    match map_game(path, frames) {
-        Ok(report) => (report.to_json().to_string(), report.exit_code()),
-        Err(e) => (json_error("map", &e).to_string(), EXIT_USAGE),
-    }
-}
-
 /// Runs the game at `path` headless and maps the scene after `frames` frames (`0` = right after `start()`).
-pub fn map_game(path: &Path, frames: u32) -> Result<MapReport, String> {
+fn map_game(path: &Path, frames: u32, summary_only: bool) -> Result<MapReport, String> {
     // A folder is meant when the path does not end in `.luau`; a missing folder is then reported as one, not as a
     // missing file inside its parent.
     let main = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("luau")) { path.to_path_buf() } else { path.join("main.luau") };
@@ -389,7 +412,7 @@ pub fn map_game(path: &Path, frames: u32) -> Result<MapReport, String> {
         return Err(format!("SPK-1403: no main.luau in '{}' (create a game with: spark new {})", plain_path(&dir), path.display()));
     }
 
-    let asset_memory_limit = Manifest::load(&dir).ok().and_then(|m| m.asset_memory_limit_kib.map(|kib| kib * 1024));
+    let asset_memory_limit = crate::command_manifest(&dir)?.asset_memory_limit_bytes();
     let mut game = ScriptGame::new(main).hot_reload(false).asset_memory_limit(asset_memory_limit).seed(Some(0));
     let mut world = World::new();
     engine::physics::install(&mut world);
@@ -400,7 +423,9 @@ pub fn map_game(path: &Path, frames: u32) -> Result<MapReport, String> {
         ran += 1;
     }
     // The props the scripts changed belong to the map: an agent must see the value the game has now, not the file's.
-    game.store_script_props(&mut world);
+    if !summary_only {
+        game.store_script_props(&mut world);
+    }
 
     let mut errors = Vec::new();
     if let Some(e) = game.error() {
@@ -415,12 +440,12 @@ pub fn map_game(path: &Path, frames: u32) -> Result<MapReport, String> {
         });
     }
 
-    // Stable node ids for every object (scripts may have made some without one): they are what a map and an agent use.
-    let ids: Vec<ObjectId> = world.scene.objects().map(|(id, _)| id).collect();
-    let mut node_ids: HashMap<ObjectId, engine::NodeId> = HashMap::with_capacity(ids.len());
-    for id in &ids {
-        if let Some(node) = world.node_id(*id) {
-            node_ids.insert(*id, node);
+    // Only the detailed map needs ids for script-created objects. The world already indexes assigned ids.
+    let mut objects = Vec::new();
+    if !summary_only {
+        let ids: Vec<_> = world.scene.objects().filter(|(_, o)| o.node_id().is_none()).map(|(id, _)| id).collect();
+        for id in ids {
+            let _ = world.node_id(id);
         }
     }
     let prefabs = collect_prefabs(&world);
@@ -429,14 +454,19 @@ pub fn map_game(path: &Path, frames: u32) -> Result<MapReport, String> {
         forward: world.scene.camera.forward(),
         fov: world.scene.camera.fov,
         ortho: world.scene.camera.ortho,
-        node: world.scene.active_camera_node().and_then(|id| node_ids.get(&id)).map(|n| n.to_string()),
+        node: world.scene.active_camera_node().and_then(|id| world.node_id_of(id)).map(|n| n.to_string()),
     };
 
-    let mut objects = Vec::with_capacity(ids.len());
-    for id in &ids {
-        let Some(o) = world.scene.get(*id) else { continue };
-        let Some(node) = node_ids.get(id) else { continue };
-        let prefab = prefabs.get(node.as_str()).cloned();
+    let mut role_counts = BTreeMap::new();
+    for (id, o) in world.scene.objects() {
+        let prefab = o.node_id().and_then(|node| prefabs.get(node.as_str()));
+        let mut roles = roles_of(o, prefab);
+        let primary = roles.next().unwrap_or("group");
+        *role_counts.entry(primary).or_insert(0) += 1;
+        if summary_only {
+            continue;
+        }
+        let node = o.node_id().expect("assigned before building the detailed map");
         let components: Vec<&'static str> =
             engine::registry::registry().components.iter().filter(|c| (c.get)(o).is_some()).map(|c| c.name).collect();
         let script = o.script().map(|s| {
@@ -447,14 +477,14 @@ pub fn map_game(path: &Path, frames: u32) -> Result<MapReport, String> {
         objects.push(MapObject {
             id: node.to_string(),
             name: o.name.clone(),
-            roles: roles_of(o, prefab.as_ref()),
-            parent: o.parent().and_then(|p| node_ids.get(&p)).map(|n| n.to_string()),
-            children: o.child_ids().iter().filter_map(|c| node_ids.get(c)).map(|n| n.to_string()).collect(),
-            position: world.scene.world_position(*id),
-            visible: world.scene.is_visible(*id),
+            roles: std::iter::once(primary).chain(roles).collect(),
+            parent: o.parent().and_then(|p| world.node_id_of(p)).map(|n| n.to_string()),
+            children: o.child_ids().iter().filter_map(|c| world.node_id_of(*c)).map(|n| n.to_string()).collect(),
+            position: world.scene.world_position(id),
+            visible: world.scene.is_visible(id),
             components,
             script,
-            prefab,
+            prefab: prefab.map(PrefabRef::to_info),
         });
     }
     objects.sort_by(|a, b| role_rank(a.role()).cmp(&role_rank(b.role())).then_with(|| a.name.cmp(&b.name)).then_with(|| a.id.cmp(&b.id)));
@@ -462,65 +492,68 @@ pub fn map_game(path: &Path, frames: u32) -> Result<MapReport, String> {
     let mut buses: Vec<String> = world.audio.bus_names().into_iter().map(str::to_string).collect();
     buses.sort();
     let audio = AudioInfo { enabled: world.audio.has_backend(), buses };
-    Ok(MapReport { dir, requested_frames: frames, frames: ran, objects, camera, audio, ui: world.ui.last_widgets().to_vec(), errors })
+    // scene.restore replaces the level with an in-memory snapshot, not a file named "<scene.restore>".
+    let mut loaded_scenes = world.level().files.clone();
+    let restored = loaded_scenes.iter().any(|p| p == "<scene.restore>");
+    loaded_scenes.retain(|p| p != "<scene.restore>");
+    Ok(MapReport {
+        dir,
+        requested_frames: frames,
+        frames: ran,
+        objects,
+        camera,
+        audio,
+        ui_count: world.ui.visible_widgets().len(),
+        ui: if summary_only { Vec::new() } else { world.ui.visible_widgets().to_vec() },
+        errors,
+        summary_only,
+        role_counts,
+        loaded_scenes,
+        restored,
+    })
 }
 
-/// Live prefab instances, keyed by the world node id of each member. Instances are visited in a fixed order, so an
-/// overlap (a node listed by two instances) resolves the same way every run.
-fn collect_prefabs(world: &World) -> HashMap<String, PrefabInfo> {
+/// Keep prefab metadata borrowed until an object (not just its primary role) needs to be reported.
+struct PrefabRef<'a> {
+    path: &'a str,
+    node: &'a str,
+    instance: &'a str,
+    is_root: bool,
+}
+
+impl PrefabRef<'_> {
+    fn to_info(&self) -> PrefabInfo {
+        PrefabInfo { path: self.path.into(), node: self.node.into(), instance: self.instance.into(), is_root: self.is_root }
+    }
+}
+
+/// Instances are visited in a fixed order so overlapping membership resolves the same way every run.
+fn collect_prefabs(world: &World) -> HashMap<&str, PrefabRef<'_>> {
     let mut instances = world.prefab_instances();
     instances.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
     let mut out = HashMap::new();
     for (root, inst) in instances {
-        let instance = root.to_string();
         // `members[0]` is the instance's root (see `PrefabInstance::members`).
-        let root_key = inst.members.first().map(|(key, _)| key.as_str());
-        for (key, node) in &inst.members {
-            out.insert(
-                node.to_string(),
-                PrefabInfo {
-                    path: inst.path.clone(),
-                    node: key.to_string(),
-                    instance: instance.clone(),
-                    is_root: Some(key.as_str()) == root_key,
-                },
-            );
+        for (index, (key, node)) in inst.members.iter().enumerate() {
+            out.insert(node.as_str(), PrefabRef { path: &inst.path, node: key.as_str(), instance: root.as_str(), is_root: index == 0 });
         }
     }
     out
 }
 
-/// The roles of an object, in priority order. The first one is its group; `group` is the fallback for a pivot object
-/// that has none of the components above.
-fn roles_of(o: &engine::Object, prefab: Option<&PrefabInfo>) -> Vec<&'static str> {
-    let mut roles = Vec::new();
-    if o.camera().is_some() {
-        roles.push("camera");
-    }
-    if o.light.is_some() {
-        roles.push("light");
-    }
-    if o.body.is_some() {
-        roles.push("body3d");
-    }
-    if o.body2d.is_some() {
-        roles.push("body2d");
-    }
-    if o.script().is_some() {
-        roles.push("script");
-    }
-    match prefab {
-        Some(p) if p.is_root => roles.push("prefab_root"),
-        Some(_) => roles.push("prefab_member"),
-        None => {}
-    }
-    if o.mesh.is_some() {
-        roles.push("mesh");
-    }
-    if roles.is_empty() {
-        roles.push("group");
-    }
-    roles
+/// The summary reads only the first role; the full map collects all of them in the same priority order.
+fn roles_of(o: &engine::Object, prefab: Option<&PrefabRef<'_>>) -> impl Iterator<Item = &'static str> {
+    [
+        o.camera().is_some().then_some("camera"),
+        o.light.is_some().then_some("light"),
+        o.body.is_some().then_some("body3d"),
+        o.body2d.is_some().then_some("body2d"),
+        o.script().is_some().then_some("script"),
+        prefab.map(|p| if p.is_root { "prefab_root" } else { "prefab_member" }),
+        o.mesh.is_some().then_some("mesh"),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 fn role_rank(role: &str) -> usize {
@@ -584,7 +617,7 @@ mod tests {
             ("src/turn.luau", "local Script = {}\nScript.props = { speed = 1 }\nfunction Script:update(dt) end\nreturn Script\n"),
             ("game.toml", "title = \"Map\"\n"),
         ]);
-        let report = map_game(&dir, 2).expect("the map runs");
+        let report = map_game(&dir, 2, false).expect("the map runs");
         assert!(report.ok(), "{:?}", report.errors);
         let map = report.to_json();
         let objects = map["objects"].as_array().unwrap();
@@ -624,7 +657,7 @@ mod tests {
             ),
             ("game.toml", "title = \"Map\"\n"),
         ]);
-        let report = map_game(&dir, 1).expect("the map runs");
+        let report = map_game(&dir, 1, false).expect("the map runs");
         assert!(report.ok(), "{:?}", report.errors);
         let map = report.to_json();
         let objects = map["objects"].as_array().unwrap();
@@ -649,13 +682,62 @@ mod tests {
             ),
             ("game.toml", "title = \"Map\"\n"),
         ]);
-        let first = map_game(&dir, 2).expect("the map runs").to_json();
-        let second = map_game(&dir, 2).expect("the map runs again").to_json();
+        let first = map_game(&dir, 2, false).expect("the map runs").to_json();
+        let second = map_game(&dir, 2, false).expect("the map runs again").to_json();
+        let summary = map_game(&dir, 2, true).expect("the summary runs").to_json();
+        assert_eq!(summary["summary"], first["summary"]);
+        assert_eq!(summary["state"]["source"], "project_files");
+        assert!(summary.get("objects").is_none());
         assert_eq!(first.to_string(), second.to_string(), "the same game and frames give the same bytes");
         let names: Vec<&str> = first["objects"].as_array().unwrap().iter().map(|o| o["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["Alpha", "Zebra", "Beta"], "roles in priority order, names alphabetical inside a role");
         let roles: Vec<&str> = first["groups"].as_array().unwrap().iter().map(|g| g["role"].as_str().unwrap()).collect();
         assert_eq!(roles, ["light", "mesh"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn summary_counts_widgets_and_runtime_nodes_without_copying_them_or_inventing_a_scene_file() {
+        let dir = game(&[(
+            "main.luau",
+            r#"
+            group({ name = "Root" })
+            scene.restore(scene.snapshot())
+            spawn(Mesh.cube(), "red", { name = "Dynamic" })
+            function render()
+                ui.button("play", 20, 20, 100, 40, "Play")
+            end
+        "#,
+        )]);
+        let full = map_game(&dir, 1, false).unwrap().to_json();
+        let compact = map_game(&dir, 1, true).unwrap();
+        assert!(compact.ok(), "{:?}", compact.errors);
+        assert!(compact.objects.is_empty() && compact.ui.is_empty());
+        let report = compact.to_json();
+        assert_eq!(report["summary"], full["summary"]);
+        assert_eq!(report["summary"]["ui"], 1);
+        assert_eq!(report["summary"]["roles"]["mesh"], 1);
+        assert_eq!(report["summary"]["roles"]["group"], 1);
+        assert_eq!(report["state"]["loaded_scenes"], json!([]));
+        assert_eq!(report["state"]["restored"], true);
+        for key in ["objects", "groups", "scripts", "ui"] {
+            assert!(report.get(key).is_none());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diagnostics_reject_invalid_manifests_before_running_or_opening_a_renderer() {
+        let dir = game(&[("game.toml", "asset_memory_limit_kib = 0"), ("main.luau", "error('should not run')")]);
+        for error in [
+            map_game(&dir, 0, true).expect_err("no summary"),
+            map_game(&dir, 0, false).expect_err("no map"),
+            crate::profile::profile(&dir, 0).expect_err("no profile"),
+            crate::report::collect(&dir, &crate::report::Opts::default()).expect_err("no report"),
+        ] {
+            assert_eq!(crate::util::error_code(&error), "SPK-1104", "{error}");
+            assert!(error.contains("game.toml") && error.contains("asset_memory_limit_kib"), "{error}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -667,13 +749,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let missing = dir.join("gone");
-        let err = map_game(&missing, 1).expect_err("no folder, no map");
+        let err = map_game(&missing, 1, false).expect_err("no folder, no map");
         assert!(err.starts_with("SPK-1403"), "{err}");
         assert_eq!(run(&[missing.display().to_string(), "--json".into()]), EXIT_USAGE);
 
         let empty = dir.join("empty");
         std::fs::create_dir_all(&empty).unwrap();
-        let err = map_game(&empty, 1).expect_err("no main.luau, no map");
+        let err = map_game(&empty, 1, false).expect_err("no main.luau, no map");
         assert!(err.starts_with("SPK-1403"), "{err}");
 
         let _ = std::fs::remove_dir_all(&dir);

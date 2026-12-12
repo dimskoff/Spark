@@ -40,9 +40,49 @@ type ScreenshotOptions = (u32, String, Option<String>, Option<u64>, Option<Strin
 /// `spark inspect`: frames, size, seed, scripted input, screenshot file.
 type InspectOptions = (u32, String, Option<u64>, Option<String>, Option<String>);
 
-fn fail(command: &str, json: bool, code: i32, msg: &str) -> i32 {
-    if json {
-        print_json(&json!({ "command": command, "ok": false, "exit_code": code, "code": crate::util::error_code(msg), "error": msg }));
+/// Keep human/JSON CLI output and the MCP response on the same code path. MCP must never print an
+/// unframed JSON document to stdout; its worker calls run_self directly so cancellation reaches the renderer.
+enum Output<'a> {
+    Human,
+    Json,
+    Capture(&'a mut String),
+}
+
+impl Output<'_> {
+    fn cli(args: &mut Vec<String>) -> Self {
+        if take_flag(args, "--json") { Self::Json } else { Self::Human }
+    }
+
+    fn is_json(&self) -> bool {
+        !matches!(self, Self::Human)
+    }
+
+    fn write(self, report: &Value) {
+        match self {
+            Self::Human => unreachable!("human output does not write JSON"),
+            Self::Json => print_json(report),
+            Self::Capture(response) => *response = report.to_string(),
+        }
+    }
+}
+
+pub(super) fn json_in_process(name: &str, args: Vec<String>) -> (String, i32) {
+    let mut body = String::new();
+    let output = Output::Capture(&mut body);
+    let code = match name {
+        "spark_screenshot" => screenshot_to(args, output),
+        "spark_inspect" => inspect_to(args, output),
+        "spark_diagnose" => diagnose_to(args, output),
+        "spark_bench" => bench_to(args, output),
+        "spark_golden" => golden_to(args, output),
+        _ => fail(name, output, EXIT_USAGE, "unknown visual tool"),
+    };
+    (body, code)
+}
+
+fn fail(command: &str, output: Output<'_>, code: i32, msg: &str) -> i32 {
+    if output.is_json() {
+        output.write(&json!({ "command": command, "ok": false, "exit_code": code, "code": crate::util::error_code(msg), "error": msg }));
     } else {
         eprintln!("spark {command}: {msg}");
     }
@@ -50,12 +90,12 @@ fn fail(command: &str, json: bool, code: i32, msg: &str) -> i32 {
 }
 
 /// A failed headless run as `spark check` and `spark report` state it: a stable code, the script, the line and the message.
-fn fail_run(command: &str, json: bool, code: i32, problem: &Problem) -> i32 {
+fn fail_run(command: &str, output: Output<'_>, code: i32, problem: &Problem) -> i32 {
     let file = (!problem.file.is_empty()).then_some(problem.file.as_str());
     let message = problem.message.as_str();
-    if json {
+    if output.is_json() {
         let error = json!({ "code": problem.code, "file": file, "line": problem.line, "message": message });
-        print_json(&json!({
+        output.write(&json!({
             "command": command, "ok": false, "exit_code": code,
             "code": problem.code, "file": file, "line": problem.line, "message": message,
             "error": error,
@@ -264,15 +304,19 @@ pub fn screenshot(mut args: Vec<String>) -> i32 {
     if let Some(code) = help(&args, SCREENSHOT_USAGE) {
         return code;
     }
-    let json = take_flag(&mut args, "--json");
+    let output = Output::cli(&mut args);
+    screenshot_to(args, output)
+}
+
+fn screenshot_to(mut args: Vec<String>, output: Output<'_>) -> i32 {
     let replay = match crate::replay::take(&mut args) {
         Ok(v) => v,
-        Err(e) => return fail("screenshot", json, EXIT_USAGE, &e.message),
+        Err(e) => return fail("screenshot", output, EXIT_USAGE, &e.message),
     };
     if replay.is_some()
         && let Some(flag) = ["--frames", "--size", "--seed", "--input"].into_iter().find(|f| args.iter().any(|a| a == f))
     {
-        return fail("screenshot", json, EXIT_USAGE, &format!("--replay owns {flag}: the replay file records it"));
+        return fail("screenshot", output, EXIT_USAGE, &format!("--replay owns {flag}: the replay file records it"));
     }
     let parse = |args: &mut Vec<String>| -> Result<ScreenshotOptions, String> {
         let frames = take_value(args, "--frames")?
@@ -298,13 +342,13 @@ pub fn screenshot(mut args: Vec<String>) -> i32 {
     };
     let (frames, size, out, seed, input, view) = match parse(&mut args) {
         Ok(v) => v,
-        Err(e) => return fail("screenshot", json, EXIT_USAGE, &e),
+        Err(e) => return fail("screenshot", output, EXIT_USAGE, &e),
     };
     // A replay file owns the run: its frames, viewport, seed and input replace the flags.
     let prepared = match &replay {
         Some(r) => match crate::replay::prepare(r, args.first().map(String::as_str)) {
             Ok(p) => Some(p),
-            Err(e) => return fail("screenshot", json, EXIT_USAGE, &e.message),
+            Err(e) => return fail("screenshot", output, EXIT_USAGE, &e.message),
         },
         None => None,
     };
@@ -319,8 +363,8 @@ pub fn screenshot(mut args: Vec<String>) -> i32 {
             let ok = errors.is_empty();
             let (w, h) = image::image_dimensions(&out).unwrap_or((0, 0));
             let abs = out.canonicalize().unwrap_or(out.clone());
-            if json {
-                print_json(&json!({
+            if output.is_json() {
+                output.write(&json!({
                     "command": "screenshot", "ok": ok, "exit_code": if ok { EXIT_OK } else { EXIT_FAILED },
                     "path": plain_path(&abs),
                     "width": w, "height": h, "frames": frames,
@@ -341,7 +385,7 @@ pub fn screenshot(mut args: Vec<String>) -> i32 {
             if ok { EXIT_OK } else { EXIT_FAILED }
         }
         // A folder that is not a game is bad usage, as for `inspect`, `diagnose` and `bench`; a game that fails is a failure.
-        Err(problem) => fail_run("screenshot", json, if problem.code == "SPK-1403" { EXIT_USAGE } else { EXIT_FAILED }, &problem),
+        Err(problem) => fail_run("screenshot", output, if problem.code == "SPK-1403" { EXIT_USAGE } else { EXIT_FAILED }, &problem),
     }
 }
 
@@ -369,15 +413,19 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
     if let Some(code) = help(&args, INSPECT_USAGE) {
         return code;
     }
-    let json = take_flag(&mut args, "--json");
+    let output = Output::cli(&mut args);
+    inspect_to(args, output)
+}
+
+fn inspect_to(mut args: Vec<String>, output: Output<'_>) -> i32 {
     let replay = match crate::replay::take(&mut args) {
         Ok(v) => v,
-        Err(e) => return fail("inspect", json, EXIT_USAGE, &e.message),
+        Err(e) => return fail("inspect", output, EXIT_USAGE, &e.message),
     };
     if replay.is_some()
         && let Some(flag) = ["--frames", "--size", "--seed", "--input"].into_iter().find(|f| args.iter().any(|a| a == f))
     {
-        return fail("inspect", json, EXIT_USAGE, &format!("--replay owns {flag}: the replay file records it"));
+        return fail("inspect", output, EXIT_USAGE, &format!("--replay owns {flag}: the replay file records it"));
     }
     let parse = |args: &mut Vec<String>| -> Result<InspectOptions, String> {
         let frames = match take_value(args, "--frames")? {
@@ -401,13 +449,13 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
     };
     let (frames, size, seed, input, screenshot) = match parse(&mut args) {
         Ok(v) => v,
-        Err(e) => return fail("inspect", json, EXIT_USAGE, &e),
+        Err(e) => return fail("inspect", output, EXIT_USAGE, &e),
     };
     // A replay file owns the run: its frames, viewport, seed and input replace the flags.
     let prepared = match &replay {
         Some(r) => match crate::replay::prepare(r, args.first().map(String::as_str)) {
             Ok(p) => Some(p),
-            Err(e) => return fail("inspect", json, EXIT_USAGE, &e.message),
+            Err(e) => return fail("inspect", output, EXIT_USAGE, &e.message),
         },
         None => None,
     };
@@ -416,28 +464,28 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
         None => (frames, size, seed, input, game_dir(args.first())),
     };
     if let Some(problem) = missing_main(&dir) {
-        return fail_run("inspect", json, EXIT_USAGE, &problem);
+        return fail_run("inspect", output, EXIT_USAGE, &problem);
     }
     let shot = screenshot.as_ref().map(PathBuf::from);
     if let Some(path) = &shot
         && let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
         && let Err(e) = std::fs::create_dir_all(parent)
     {
-        return fail("inspect", json, EXIT_USAGE, &format!("cannot create '{}': {e}", parent.display()));
+        return fail("inspect", output, EXIT_USAGE, &format!("cannot create '{}': {e}", parent.display()));
     }
     let run = match dump_scene(&dir, frames, &size, seed, input.as_deref(), shot.as_deref()) {
         Ok(v) => v,
-        Err(e) => return fail("inspect", json, EXIT_USAGE, &e),
+        Err(e) => return fail("inspect", output, EXIT_USAGE, &e),
     };
     if run.code != 0 {
         let problem = run_problem(&run.stderr, &dir);
-        return fail_run("inspect", json, run.code, &problem);
+        return fail_run("inspect", output, run.code, &problem);
     }
     if shot.as_ref().is_some_and(|p| !p.is_file()) {
-        return fail("inspect", json, EXIT_FAILED, &format!("the game did not save the screenshot:\n{}", tail(&run.stderr, 20)));
+        return fail("inspect", output, EXIT_FAILED, &format!("the game did not save the screenshot:\n{}", tail(&run.stderr, 20)));
     }
     let Some(scene) = run.scene else {
-        return fail("inspect", json, EXIT_FAILED, &format!("the game did not produce a scene dump:\n{}", tail(&run.stderr, 20)));
+        return fail("inspect", output, EXIT_FAILED, &format!("the game did not produce a scene dump:\n{}", tail(&run.stderr, 20)));
     };
     let errors = script_errors(&scene);
     let ok = errors.is_empty();
@@ -453,7 +501,7 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
         let abs = path.canonicalize().unwrap_or_else(|_| path.clone());
         json!({ "path": plain_path(&abs), "width": w, "height": h })
     });
-    if json {
+    if output.is_json() {
         let mut report = json!({
             "command": "inspect", "ok": ok, "exit_code": if ok { EXIT_OK } else { EXIT_FAILED },
             "requested_frames": frames, "frames": ran,
@@ -462,7 +510,7 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
         if let Some(picture) = picture {
             report["screenshot"] = picture;
         }
-        print_json(&report);
+        output.write(&report);
     } else {
         println!("spark inspect: {objects} objects after {ran} of {frames} frames ({w}x{h})");
         println!("{}", serde_json::to_string_pretty(&scene).unwrap_or_default());
@@ -732,108 +780,15 @@ type DiagnoseFlags = (u32, String, Option<u64>, Option<String>, Option<String>);
 
 /// `spark diagnose`: run the game headless and explain, in stable codes, why the scene is not doing
 /// what the author expects. Reads exactly the state `spark inspect` prints.
-/// In-process JSON execution for `spark mcp` (`spark_diagnose`) without spawning an outer CLI wrapper process.
-pub fn diagnose_json_in_process(
-    game: &Path,
-    frames: u32,
-    size: &str,
-    seed: Option<u64>,
-    input: Option<&str>,
-    why: bool,
-    only: Option<&str>,
-) -> (String, i32) {
-    let fail_json = |code: i32, msg: &str| {
-        (
-            json!({ "command": "diagnose", "ok": false, "exit_code": code, "code": crate::util::error_code(msg), "error": msg })
-                .to_string(),
-            code,
-        )
-    };
-    let fail_run_json = |code: i32, problem: &Problem| {
-        let file = (!problem.file.is_empty()).then_some(problem.file.as_str());
-        let message = problem.message.as_str();
-        let error = json!({ "code": problem.code, "file": file, "line": problem.line, "message": message });
-        (
-            json!({
-                "command": "diagnose", "ok": false, "exit_code": code,
-                "code": problem.code, "file": file, "line": problem.line, "message": message,
-                "error": error,
-            })
-            .to_string(),
-            code,
-        )
-    };
-    if why && only.is_none() {
-        return fail_json(EXIT_USAGE, "--why explains one object: pass --object NAME");
-    }
-    let dir = if game.is_dir() { game.to_path_buf() } else { game.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")) };
-    if let Some(problem) = missing_main(&dir) {
-        return fail_run_json(EXIT_USAGE, &problem);
-    }
-    let run = match dump_scene(&dir, frames, size, seed, input, None) {
-        Ok(v) => v,
-        Err(e) => return fail_json(EXIT_USAGE, &e),
-    };
-    if run.code != 0 {
-        let problem = run_problem(&run.stderr, &dir);
-        return fail_run_json(run.code, &problem);
-    }
-    let Some(scene) = run.scene else {
-        return fail_json(EXIT_FAILED, &format!("the game did not produce a scene dump:\n{}", tail(&run.stderr, 20)));
-    };
-    if why {
-        return match why::why(&scene, only.unwrap_or_default()) {
-            Ok(report) => {
-                let ok = report["ok"].as_bool().unwrap_or(false);
-                let code = if ok { EXIT_OK } else { EXIT_FAILED };
-                let body = json!({
-                    "command": "diagnose",
-                    "ok": ok,
-                    "exit_code": code,
-                    "why": report,
-                    "frames": scene.pointer("/time/frame").and_then(Value::as_u64).unwrap_or(0),
-                    "run": { "viewport": viewport(size) },
-                });
-                (body.to_string(), code)
-            }
-            Err(e) => (
-                json!({
-                    "command": "diagnose",
-                    "ok": false,
-                    "exit_code": EXIT_FAILED,
-                    "code": e.code,
-                    "error": e.message,
-                })
-                .to_string(),
-                EXIT_FAILED,
-            ),
-        };
-    }
-    let report = diagnose_scene(&scene, only);
-    let ran = scene.pointer("/time/frame").and_then(Value::as_u64).unwrap_or(frames as u64);
-    let errors = report.pointer("/summary/error").and_then(Value::as_u64).unwrap_or(0);
-    let code = if errors == 0 { EXIT_OK } else { EXIT_FAILED };
-    let mut out = json!({
-        "command": "diagnose",
-        "ok": errors == 0,
-        "exit_code": code,
-        "objects": report["objects"],
-        "frames": ran,
-        "run": { "seed": seed, "frame": ran, "viewport": viewport(size), "input": input },
-        "issues": report["issues"],
-        "summary": report["summary"],
-    });
-    if let Some(only) = only {
-        out["object_filter"] = json!(only);
-    }
-    (out.to_string(), code)
-}
-
 pub fn diagnose(mut args: Vec<String>) -> i32 {
     if let Some(code) = help(&args, DIAGNOSE_USAGE) {
         return code;
     }
-    let json = take_flag(&mut args, "--json");
+    let output = Output::cli(&mut args);
+    diagnose_to(args, output)
+}
+
+fn diagnose_to(mut args: Vec<String>, output: Output<'_>) -> i32 {
     let why = take_flag(&mut args, "--why");
     let parse = |args: &mut Vec<String>| -> Result<DiagnoseFlags, String> {
         let frames = match take_value(args, "--frames")? {
@@ -849,33 +804,33 @@ pub fn diagnose(mut args: Vec<String>) -> i32 {
     };
     let (frames, size, seed, input, only) = match parse(&mut args) {
         Ok(v) => v,
-        Err(e) => return fail("diagnose", json, EXIT_USAGE, &e),
+        Err(e) => return fail("diagnose", output, EXIT_USAGE, &e),
     };
     if why && only.is_none() {
-        return fail("diagnose", json, EXIT_USAGE, "--why explains one object: pass --object NAME");
+        return fail("diagnose", output, EXIT_USAGE, "--why explains one object: pass --object NAME");
     }
     let dir = game_dir(args.first());
     if let Some(problem) = missing_main(&dir) {
-        return fail_run("diagnose", json, EXIT_USAGE, &problem);
+        return fail_run("diagnose", output, EXIT_USAGE, &problem);
     }
     let run = match dump_scene(&dir, frames, &size, seed, input.as_deref(), None) {
         Ok(v) => v,
-        Err(e) => return fail("diagnose", json, EXIT_USAGE, &e),
+        Err(e) => return fail("diagnose", output, EXIT_USAGE, &e),
     };
     if run.code != 0 {
         let problem = run_problem(&run.stderr, &dir);
-        return fail_run("diagnose", json, run.code, &problem);
+        return fail_run("diagnose", output, run.code, &problem);
     }
     let Some(scene) = run.scene else {
-        return fail("diagnose", json, EXIT_FAILED, &format!("the game did not produce a scene dump:\n{}", tail(&run.stderr, 20)));
+        return fail("diagnose", output, EXIT_FAILED, &format!("the game did not produce a scene dump:\n{}", tail(&run.stderr, 20)));
     };
     if why {
-        return explain_why(&scene, only.as_deref().unwrap_or_default(), &size, json);
+        return explain_why(&scene, only.as_deref().unwrap_or_default(), &size, output);
     }
     let report = diagnose_scene(&scene, only.as_deref());
     let ran = scene.pointer("/time/frame").and_then(Value::as_u64).unwrap_or(frames as u64);
     let errors = report.pointer("/summary/error").and_then(Value::as_u64).unwrap_or(0);
-    if json {
+    if output.is_json() {
         let mut out = json!({
             "command": "diagnose",
             "ok": errors == 0,
@@ -889,7 +844,7 @@ pub fn diagnose(mut args: Vec<String>) -> i32 {
         if let Some(only) = &only {
             out["object_filter"] = json!(only);
         }
-        print_json(&out);
+        output.write(&out);
     } else {
         let objects = report["objects"].as_u64().unwrap_or(0);
         let warns = report.pointer("/summary/warn").and_then(Value::as_u64).unwrap_or(0);
@@ -919,12 +874,12 @@ pub fn diagnose(mut args: Vec<String>) -> i32 {
 
 /// `spark diagnose --why --object NAME`: why one object did not move, appear or fire, per system, from the dump the run
 /// produced. The codes come from the registry, so an agent can branch on them and a person can look up the fix.
-fn explain_why(scene: &Value, object: &str, size: &str, json: bool) -> i32 {
+fn explain_why(scene: &Value, object: &str, size: &str, output: Output<'_>) -> i32 {
     let report = match why::why(scene, object) {
         Ok(report) => report,
         Err(e) => {
-            if json {
-                print_json(&json!({
+            if output.is_json() {
+                output.write(&json!({
                     "command": "diagnose",
                     "ok": false,
                     "exit_code": EXIT_FAILED,
@@ -939,8 +894,8 @@ fn explain_why(scene: &Value, object: &str, size: &str, json: bool) -> i32 {
     };
     let ok = report["ok"].as_bool().unwrap_or(false);
     let code = if ok { EXIT_OK } else { EXIT_FAILED };
-    if json {
-        print_json(&json!({
+    if output.is_json() {
+        output.write(&json!({
             "command": "diagnose",
             "ok": ok,
             "exit_code": code,
@@ -981,7 +936,11 @@ pub fn bench(mut args: Vec<String>) -> i32 {
     if let Some(code) = help(&args, BENCH_USAGE) {
         return code;
     }
-    let json = take_flag(&mut args, "--json");
+    let output = Output::cli(&mut args);
+    bench_to(args, output)
+}
+
+fn bench_to(mut args: Vec<String>, output: Output<'_>) -> i32 {
     let parse = |args: &mut Vec<String>| -> Result<(u32, String), String> {
         let frames = match take_value(args, "--frames")? {
             Some(v) => v.parse::<u32>().ok().filter(|n| *n > 0).ok_or("--frames: expected a whole number above 0")?,
@@ -993,11 +952,11 @@ pub fn bench(mut args: Vec<String>) -> i32 {
     };
     let (frames, size) = match parse(&mut args) {
         Ok(v) => v,
-        Err(e) => return fail("bench", json, EXIT_USAGE, &e),
+        Err(e) => return fail("bench", output, EXIT_USAGE, &e),
     };
     let dir = game_dir(args.first());
     if let Some(problem) = missing_main(&dir) {
-        return fail_run("bench", json, EXIT_USAGE, &problem);
+        return fail_run("bench", output, EXIT_USAGE, &problem);
     }
     let child: Vec<String> =
         [&dir.display().to_string(), "--headless", "--mute", "--bench", "--frames", &frames.to_string(), "--size", &size]
@@ -1006,7 +965,7 @@ pub fn bench(mut args: Vec<String>) -> i32 {
             .collect();
     let c = match run_self(&child, None) {
         Ok(c) => c,
-        Err(e) => return fail("bench", json, EXIT_USAGE, &e),
+        Err(e) => return fail("bench", output, EXIT_USAGE, &e),
     };
     let report: Option<Value> = c
         .stdout
@@ -1017,10 +976,10 @@ pub fn bench(mut args: Vec<String>) -> i32 {
         .find(|v| v.get("frames_over_60hz_budget").is_some());
     let (0, Some(r)) = (c.code, report) else {
         let problem = run_problem(&c.stderr, &dir);
-        return fail_run("bench", json, if c.code == 0 { EXIT_FAILED } else { c.code }, &problem);
+        return fail_run("bench", output, if c.code == 0 { EXIT_FAILED } else { c.code }, &problem);
     };
-    if json {
-        print_json(&json!({ "command": "bench", "ok": true, "bench": r }));
+    if output.is_json() {
+        output.write(&json!({ "command": "bench", "ok": true, "bench": r }));
     } else {
         println!(
             "spark bench: {} frames at {size}, {} objects, {} instances drawn ({} occluded), {} draw calls, {} triangles",
@@ -1105,7 +1064,7 @@ pub fn diff(mut args: Vec<String>) -> i32 {
     if let Some(code) = help(&args, DIFF_USAGE) {
         return code;
     }
-    let json = take_flag(&mut args, "--json");
+    let output = Output::cli(&mut args);
     let opts = (|| -> Result<(f64, f64, Option<String>), String> {
         let t = fraction(&mut args, "--tolerance", 0.01)?;
         let b = fraction(&mut args, "--max-bad", 0.02)?;
@@ -1115,26 +1074,26 @@ pub fn diff(mut args: Vec<String>) -> i32 {
     })();
     let (tol, max_bad, out) = match opts {
         Ok(v) => v,
-        Err(e) => return fail("diff", json, EXIT_USAGE, &e),
+        Err(e) => return fail("diff", output, EXIT_USAGE, &e),
     };
     let [a, b] = args.as_slice() else {
-        return fail("diff", json, EXIT_USAGE, DIFF_USAGE);
+        return fail("diff", output, EXIT_USAGE, DIFF_USAGE);
     };
     let load = |p: &String| image::open(p).map(|i| i.to_rgba8()).map_err(|e| format!("cannot read '{p}': {e}"));
     let (ia, ib) = match (load(a), load(b)) {
         (Ok(x), Ok(y)) => (x, y),
-        (Err(e), _) | (_, Err(e)) => return fail("diff", json, EXIT_USAGE, &e),
+        (Err(e), _) | (_, Err(e)) => return fail("diff", output, EXIT_USAGE, &e),
     };
     let (d, map) = match compare(&ia, &ib) {
         Ok(r) => r,
-        Err(e) => return fail("diff", json, EXIT_FAILED, &e),
+        Err(e) => return fail("diff", output, EXIT_FAILED, &e),
     };
     let same = d.mean_error <= tol && d.bad_fraction <= max_bad;
     if let Some(o) = &out {
         let _ = map.save(o);
     }
-    if json {
-        print_json(
+    if output.is_json() {
+        output.write(
             &json!({ "command": "diff", "ok": same, "exit_code": if same { 0 } else { 1 }, "mean_error": d.mean_error, "bad_fraction": d.bad_fraction, "tolerance": tol, "max_bad": max_bad, "diff_image": out }),
         );
     } else {
@@ -1154,11 +1113,15 @@ pub fn golden(mut args: Vec<String>) -> i32 {
     if let Some(code) = help(&args, GOLDEN_USAGE) {
         return code;
     }
-    let json = take_flag(&mut args, "--json");
+    let output = Output::cli(&mut args);
+    golden_to(args, output)
+}
+
+fn golden_to(mut args: Vec<String>, output: Output<'_>) -> i32 {
     let update = take_flag(&mut args, "--update");
     let golden_file = match take_value(&mut args, "--golden") {
         Ok(v) => v,
-        Err(e) => return fail("golden", json, EXIT_USAGE, &e),
+        Err(e) => return fail("golden", output, EXIT_USAGE, &e),
     };
     let opts = (|| -> Result<(u32, String, f64, f64), String> {
         let frames = take_value(&mut args, "--frames")?
@@ -1173,22 +1136,25 @@ pub fn golden(mut args: Vec<String>) -> i32 {
     })();
     let (frames, size, tol, max_bad) = match opts {
         Ok(o) => o,
-        Err(e) => return fail("golden", json, EXIT_USAGE, &e),
+        Err(e) => return fail("golden", output, EXIT_USAGE, &e),
     };
     let dir = game_dir(args.first());
     if let Some(problem) = missing_main(&dir) {
-        return fail_run("golden", json, EXIT_USAGE, &problem);
+        return fail_run("golden", output, EXIT_USAGE, &problem);
     }
     let golden = golden_file.map(PathBuf::from).unwrap_or_else(|| dir.join("tests/golden.png"));
     let current = dir.join("screenshots/golden-current.png");
     if let Err(problem) = render(&dir, frames, &size, &current, None, None, None) {
-        return fail_run("golden", json, EXIT_FAILED, &problem);
+        return fail_run("golden", output, EXIT_FAILED, &problem);
+    }
+    if child_budget().is_some_and(|budget| budget.interrupted()) {
+        return fail("golden", output, EXIT_FAILED, "interrupted before updating the golden image");
     }
     if update || !golden.is_file() {
         if !update {
             return fail(
                 "golden",
-                json,
+                output,
                 EXIT_FAILED,
                 &format!("no golden image at {}: run `spark golden {} --update` and review the picture", golden.display(), dir.display()),
             );
@@ -1197,10 +1163,10 @@ pub fn golden(mut args: Vec<String>) -> i32 {
             let _ = std::fs::create_dir_all(p);
         }
         if let Err(e) = std::fs::copy(&current, &golden) {
-            return fail("golden", json, EXIT_USAGE, &format!("cannot write {}: {e}", golden.display()));
+            return fail("golden", output, EXIT_USAGE, &format!("cannot write {}: {e}", golden.display()));
         }
-        if json {
-            print_json(&json!({ "command": "golden", "ok": true, "updated": true, "golden": plain_path(&golden) }));
+        if output.is_json() {
+            output.write(&json!({ "command": "golden", "ok": true, "updated": true, "golden": plain_path(&golden) }));
         } else {
             println!("spark golden: wrote {}", golden.display());
         }
@@ -1209,7 +1175,7 @@ pub fn golden(mut args: Vec<String>) -> i32 {
     let load = |p: &Path| image::open(p).map(|i| i.to_rgba8()).map_err(|e| format!("cannot read '{}': {e}", p.display()));
     let (a, b) = match (load(&golden), load(&current)) {
         (Ok(a), Ok(b)) => (a, b),
-        (Err(e), _) | (_, Err(e)) => return fail("golden", json, EXIT_USAGE, &e),
+        (Err(e), _) | (_, Err(e)) => return fail("golden", output, EXIT_USAGE, &e),
     };
     match compare(&a, &b) {
         Ok((d, map)) => {
@@ -1218,8 +1184,8 @@ pub fn golden(mut args: Vec<String>) -> i32 {
             if !same {
                 let _ = map.save(&diff_path);
             }
-            if json {
-                print_json(
+            if output.is_json() {
+                output.write(
                     &json!({ "command": "golden", "ok": same, "exit_code": if same { 0 } else { 1 }, "mean_error": d.mean_error, "bad_fraction": d.bad_fraction, "tolerance": tol, "max_bad": max_bad,
                     "current": plain_path(&current), "diff_image": if same { Value::Null } else { json!(plain_path(&diff_path)) } }),
                 );
@@ -1237,13 +1203,28 @@ pub fn golden(mut args: Vec<String>) -> i32 {
             }
             if same { EXIT_OK } else { EXIT_FAILED }
         }
-        Err(e) => fail("golden", json, EXIT_FAILED, &format!("{e}; render at the golden's size (--size) or run --update")),
+        Err(e) => fail("golden", output, EXIT_FAILED, &format!("{e}; render at the golden's size (--size) or run --update")),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visual_mcp_calls_capture_usage_and_game_errors_without_writing_to_stdout() {
+        for name in ["spark_screenshot", "spark_inspect", "spark_diagnose", "spark_golden", "spark_bench"] {
+            let (body, code) = json_in_process(name, vec!["--invalid".into()]);
+            let error: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(code, EXIT_USAGE);
+            assert_eq!(error["command"], name.trim_start_matches("spark_"));
+            assert_eq!(error["code"], CLI_USAGE_CODE);
+            let (body, code) = json_in_process(name, vec!["nonexistent-spark-visual-mcp-test-folder".into()]);
+            let missing: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(code, EXIT_USAGE);
+            assert_eq!(missing["code"], "SPK-1403");
+        }
+    }
 
     #[test]
     fn an_error_thrown_in_start_keeps_its_line_and_message() {

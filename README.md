@@ -247,7 +247,7 @@ Look at a run:
 ```
 spark screenshot path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--out FILE] [--json] [--replay FILE]   render a PNG headless
 spark inspect path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--screenshot FILE] [--json] [--replay FILE]   dump the scene after N frames
-spark map path/to/game [--frames N] [--json]   the scene for an agent: objects grouped by role, scripts, prefabs
+spark map path/to/game [--frames N] [--summary] [--json]   the scene for an agent: objects grouped by role, scripts, prefabs
 spark logs path/to/game [--tail N] [--json]   what the last run wrote: error.log and other *.log files, newest first
 spark state-diff a.json b.json [--json]   what changed between two "spark inspect --json" reports (exit 1 when they differ)
 spark replay record path/to/game --out FILE [--frames N] [--seed N] [--size WxH] [--input FILE] [--screenshot FILE] [--fixed-dt S] [--json]

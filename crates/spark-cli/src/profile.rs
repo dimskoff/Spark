@@ -13,8 +13,6 @@ use std::path::{Path, PathBuf};
 use engine::script::ScriptGame;
 use engine::{FrameReport, Game, World, run_frame};
 
-use crate::manifest::Manifest;
-
 const USAGE: &str = "usage: spark profile path/to/game [--frames N] [--json]   (default 60 frames)";
 /// `Instant` pairs measured once at startup, so the report states the profiler's own cost instead of guessing.
 const CALIBRATION_PASSES: u32 = 512;
@@ -88,7 +86,7 @@ pub fn profile(path: &Path, frames: u32) -> Result<ProfiledRun, String> {
     if !main.is_file() {
         return Err(format!("no main.luau in '{}' (create a game with: spark new {})", dir.display(), path.display()));
     }
-    let asset_memory_limit = Manifest::load(&dir).ok().and_then(|m| m.asset_memory_limit_kib.map(|kib| kib * 1024));
+    let asset_memory_limit = crate::command_manifest(&dir)?.asset_memory_limit_bytes();
     let mut game = ScriptGame::new(main).hot_reload(false).asset_memory_limit(asset_memory_limit).seed(Some(0));
     let mut world = World::new();
     engine::physics::install(&mut world);
