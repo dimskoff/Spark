@@ -71,9 +71,9 @@ impl std::fmt::Display for Resource {
     }
 }
 
-/// What a pass does. The executor in scene.rs / post.rs matches on this.
+/// A 3D / scene-phase pass executed by `scene.rs`.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum PassKind {
+pub(crate) enum ScenePassKind {
     /// One depth-only pass per sun cascade.
     SunShadow,
     /// Six depth-only passes per light shadow cube.
@@ -90,8 +90,17 @@ pub(crate) enum PassKind {
     OcclusionRecord,
     /// The 2D "scene" canvas layer over the scene image (no temporal antialiasing).
     SceneLayer,
-    /// One full-screen draw of the post chain.
-    Post(Stage),
+}
+
+/// A full-screen post-processing pass executed by `post.rs`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PostPassKind(pub(crate) Stage);
+
+/// Typed union of scene-phase and post-phase passes in a [`FrameGraph`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PassKind {
+    Scene(ScenePassKind),
+    Post(PostPassKind),
 }
 
 /// One pass of the frame: a name (stable, unique within a frame) and the images it needs and leaves behind.
@@ -177,10 +186,10 @@ impl FrameGraph {
     pub(crate) fn scene(facts: ScenePasses) -> Self {
         let mut g = Self::new();
         if facts.shadows {
-            g.push(Pass::new("sun_shadow", PassKind::SunShadow, Vec::new(), vec![Resource::SunShadow]));
+            g.push(Pass::new("sun_shadow", PassKind::Scene(ScenePassKind::SunShadow), Vec::new(), vec![Resource::SunShadow]));
         }
         if facts.light_shadows {
-            g.push(Pass::new("light_shadow", PassKind::LightShadow, Vec::new(), vec![Resource::LightShadow]));
+            g.push(Pass::new("light_shadow", PassKind::Scene(ScenePassKind::LightShadow), Vec::new(), vec![Resource::LightShadow]));
         }
         let mut inputs = Vec::new();
         if facts.shadows {
@@ -194,27 +203,27 @@ impl FrameGraph {
         // single-sample one.
         let mut outputs = vec![Resource::SceneColor];
         outputs.push(if facts.msaa { Resource::MsaaDepth } else { Resource::SceneDepth });
-        g.push(Pass::new("scene", PassKind::SceneColor, inputs, outputs));
+        g.push(Pass::new("scene", PassKind::Scene(ScenePassKind::SceneColor), inputs, outputs));
         // Glass refracts the opaque scene: the color pass splits, and this copy (plus its mip chain) runs after the
         // opaque objects, before any blended pixel is composited over the image.
         if facts.transmission {
             let depth = if facts.msaa { Resource::MsaaDepth } else { Resource::SceneDepth };
-            g.push(Pass::new("transmission", PassKind::Transmission, vec![Resource::SceneColor], vec![Resource::Transmission]));
+            g.push(Pass::new("transmission", PassKind::Scene(ScenePassKind::Transmission), vec![Resource::SceneColor], vec![Resource::Transmission]));
             g.push(Pass::new(
                 "scene_transparent",
-                PassKind::SceneTransparent,
+                PassKind::Scene(ScenePassKind::SceneTransparent),
                 vec![Resource::SceneColor, Resource::Transmission, depth],
                 vec![Resource::SceneColor, depth],
             ));
         }
         if facts.msaa && facts.depth_wanted {
-            g.push(Pass::new("depth_resolve", PassKind::DepthResolve, vec![Resource::MsaaDepth], vec![Resource::SceneDepth]));
+            g.push(Pass::new("depth_resolve", PassKind::Scene(ScenePassKind::DepthResolve), vec![Resource::MsaaDepth], vec![Resource::SceneDepth]));
         }
         if facts.occlusion {
-            g.push(Pass::new("occlusion", PassKind::OcclusionRecord, vec![Resource::SceneDepth], vec![Resource::OcclusionPyramid]));
+            g.push(Pass::new("occlusion", PassKind::Scene(ScenePassKind::OcclusionRecord), vec![Resource::SceneDepth], vec![Resource::OcclusionPyramid]));
         }
         if !facts.taa {
-            g.push(Pass::new("scene_layer", PassKind::SceneLayer, vec![Resource::SceneColor], vec![Resource::SceneColor]));
+            g.push(Pass::new("scene_layer", PassKind::Scene(ScenePassKind::SceneLayer), vec![Resource::SceneColor], vec![Resource::SceneColor]));
         }
         g
     }
@@ -229,7 +238,7 @@ impl FrameGraph {
                     inputs.push(aux);
                 }
             }
-            self.push(Pass::new(stage_pass_name(stage), PassKind::Post(*stage), inputs, vec![stage_resource(stage.output)]));
+            self.push(Pass::new(stage_pass_name(stage), PassKind::Post(PostPassKind(*stage)), inputs, vec![stage_resource(stage.output)]));
         }
     }
 
@@ -241,8 +250,34 @@ impl FrameGraph {
         self.passes.len()
     }
 
+    #[cfg(test)]
     pub(crate) fn pass(&self, index: usize) -> Option<&Pass> {
         self.passes.get(index)
+    }
+
+    /// Returns all scene-phase passes with their graph indices (compile-time typed as [`ScenePassKind`]).
+    pub(crate) fn scene_passes(&self) -> Vec<(usize, &'static str, ScenePassKind)> {
+        self.passes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| match p.kind {
+                PassKind::Scene(kind) => Some((i, p.name, kind)),
+                PassKind::Post(_) => None,
+            })
+            .collect()
+    }
+
+    /// Returns all post-phase passes from `first` onward with their graph indices (compile-time typed as [`PostPassKind`]).
+    pub(crate) fn post_passes(&self, first: usize) -> Vec<(usize, &'static str, PostPassKind)> {
+        self.passes
+            .iter()
+            .enumerate()
+            .skip(first)
+            .filter_map(|(i, p)| match p.kind {
+                PassKind::Post(post) => Some((i, p.name, post)),
+                PassKind::Scene(_) => None,
+            })
+            .collect()
     }
 
     /// The declared order as names (what the tests compare the executed order against, and what a debug build
@@ -701,12 +736,12 @@ mod tests {
     #[test]
     fn insert_after_places_the_pass_at_the_declared_position() {
         let mut graph = FrameGraph::scene(all_scene());
-        let copy = Pass::new("debug:copy", PassKind::SceneLayer, vec![Resource::SceneColor], vec![Resource::SceneColor]);
+        let copy = Pass::new("debug:copy", PassKind::Scene(ScenePassKind::SceneLayer), vec![Resource::SceneColor], vec![Resource::SceneColor]);
         graph.insert_after("scene", copy).expect("scene is declared");
         assert_eq!(graph.names(), ["sun_shadow", "light_shadow", "scene", "debug:copy", "depth_resolve", "occlusion", "scene_layer"]);
         assert_eq!(graph.index_of("debug:copy"), Some(3));
         assert_eq!(
-            graph.insert_after("nope", Pass::new("x", PassKind::SceneLayer, vec![], vec![])),
+            graph.insert_after("nope", Pass::new("x", PassKind::Scene(ScenePassKind::SceneLayer), vec![], vec![])),
             Err(GraphError::UnknownPass { name: "nope".into() })
         );
     }

@@ -223,6 +223,58 @@ fn features_list(features: wgpu::Features) -> String {
     if names.is_empty() { "none".into() } else { names.join(", ") }
 }
 
+
+// ---------------------------------------------------------------------------------------------------------
+// Centralized GPU & render-pipeline budgets/bindings (imported by clusters, gi_probes, ibl, occlusion,
+// uniforms, and stats so host-side allocations and WGSL bindings stay in one place).
+
+// --- Clustered forward lighting (clusters.rs) ---
+pub(crate) const GRID_X: u32 = 16;
+pub(crate) const GRID_Y: u32 = 9;
+pub(crate) const GRID_Z: u32 = 24;
+pub(crate) const CLUSTER_COUNT: usize = (GRID_X * GRID_Y) as usize * GRID_Z as usize;
+pub(crate) const MAX_CLUSTER_LIGHTS: usize = 128;
+pub(crate) const HEADER_WORDS: usize = 8;
+pub(crate) const RANGE_WORDS: usize = 2;
+pub(crate) const INDEX_BASE: usize = HEADER_WORDS + RANGE_WORDS * CLUSTER_COUNT;
+pub(crate) const INDEX_WORDS: usize = CLUSTER_COUNT * MAX_CLUSTER_LIGHTS;
+pub(crate) const CLUSTER_BUFFER_WORDS: usize = INDEX_BASE + INDEX_WORDS;
+pub(crate) const CLUSTER_BUFFER_SIZE: u64 = CLUSTER_BUFFER_WORDS as u64 * 4;
+
+// --- GI probe volume (gi_probes.rs) ---
+pub(crate) const PROBE_BUDGET: usize = 64;
+pub(crate) const MAX_PROBE_AXIS: usize = 32;
+pub(crate) const PROBES_BINDING: u32 = 17;
+
+// --- Image-based lighting (ibl.rs) ---
+pub(crate) const IBL_DIFFUSE_SIZE: u32 = 8;
+pub(crate) const IBL_SPECULAR_SIZE: u32 = 64;
+pub(crate) const IBL_SPECULAR_MIPS: u32 = 7;
+pub(crate) const IBL_LIVE_SPECULAR_SIZE: u32 = 32;
+pub(crate) const IBL_LIVE_SPECULAR_MIPS: u32 = 6;
+pub(crate) const IBL_LUT_SIZE: u32 = 32;
+
+// --- Hi-Z occlusion culling (occlusion.rs) ---
+pub(crate) const OCCLUSION_TILE: u32 = 16;
+pub(crate) const OCCLUSION_MAX_TILES: u32 = 512;
+pub(crate) const OCCLUSION_QUERY_SPAN: u32 = 4;
+pub(crate) const OCCLUSION_MARGIN_BASE: f32 = 0.05;
+pub(crate) const OCCLUSION_MARGIN_FRACTION: f32 = 0.01;
+
+// --- Scene lights, shadows, and indirect draws (uniforms.rs) ---
+pub(crate) const MAX_CASCADES: usize = 4;
+pub(crate) const MAX_LIGHTS: usize = spark_core::Light::MAX_VISIBLE;
+pub(crate) const LIGHT_BINDING: u32 = 6;
+pub(crate) const MAX_SHADOWED: usize = spark_core::Light::MAX_SHADOWED;
+pub(crate) const SHADOW_FACES: usize = MAX_SHADOWED * 6;
+pub(crate) const LIGHT_SHADOW_NEAR: f32 = 0.05;
+pub(crate) const CLUSTER_BINDING: u32 = 10;
+pub(crate) const INDIRECT_ARGS_WORDS: usize = 5;
+pub(crate) const INDIRECT_ARGS_BYTES: u64 = (INDIRECT_ARGS_WORDS * std::mem::size_of::<u32>()) as u64;
+
+// --- Frame pass timing ring (stats.rs) ---
+pub const MAX_PASS_TIMINGS: usize = 32;
+
 #[cfg(test)]
 mod tests {
     use super::*;

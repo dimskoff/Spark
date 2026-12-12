@@ -21,7 +21,7 @@ use spark_core::{Layer, PassSize, ShaderKind, TextureFilter, World};
 use crate::consts::*;
 use crate::gpu_util::*;
 use crate::limits::GpuProfile;
-use crate::pass_graph::{PassKind, fx_prefix};
+use crate::pass_graph::fx_prefix;
 use crate::renderer::*;
 use crate::resources::*;
 use crate::uniforms::*;
@@ -517,18 +517,8 @@ impl Renderer {
         // Timestamps are indexed by EXECUTED pass, not by declared index: a stage the frame skips leaves no query
         // pair, so the resolved times would otherwise be paired with the next pass's name.
         let mut slot = first;
-        for index in first..self.graph.len() {
-            // One pass of the frame's graph, in the declared order. A pass the graph cannot run is skipped with its
-            // log: a running game never goes down over one stage.
-            let Some(declared) = self.graph.pass(index).cloned() else {
-                log::error!("post: the pass graph has no pass at index {index}; skipping it");
-                continue;
-            };
-            let PassKind::Post(st) = declared.kind else {
-                log::error!("post: pass {} at index {index} is not a post stage; skipping it", declared.name);
-                continue;
-            };
-            let name = declared.name;
+        for (index, name, post_pass) in self.graph.post_passes(first) {
+            let st = post_pass.0;
             // One pass buffer per plan stage, in plan order: the post stages are the graph's tail.
             let i = index - first;
             let ran = 'stage: {

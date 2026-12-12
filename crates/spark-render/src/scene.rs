@@ -11,7 +11,7 @@ use crate::culling::*;
 use crate::gi_probes::{VoxelObject, world_bounds};
 use crate::gpu_util::*;
 use crate::lighting::*;
-use crate::pass_graph::{FrameGraph, PassKind, ScenePasses};
+use crate::pass_graph::{FrameGraph, ScenePassKind, ScenePasses};
 use crate::renderer::*;
 use crate::resources::*;
 use crate::stats::*;
@@ -781,21 +781,19 @@ impl Renderer {
         stats.canvas_draw_calls = canvas.draw_calls;
         stats.canvas_quads = canvas.quads;
 
-        // Execute the declared 3D passes in order: the graph, not this function, says what the frame encodes.
-        let count = self.graph.len();
-        for index in 0..count {
-            let Some(pass) = self.graph.pass(index).cloned() else { continue };
+        // Execute the declared 3D passes in order: typed as `ScenePassKind`, so post passes are excluded at compile time.
+        for (index, name, kind) in self.graph.scene_passes() {
             self.graph_pass_begin(encoder, index);
-            match pass.kind {
-                PassKind::SunShadow => self.draw_sun_shadows(encoder, shadows, &self.shadow_batches, &self.cascade_batches),
-                PassKind::LightShadow => {
+            match kind {
+                ScenePassKind::SunShadow => self.draw_sun_shadows(encoder, shadows, &self.shadow_batches, &self.cascade_batches),
+                ScenePassKind::LightShadow => {
                     self.draw_light_shadows(encoder, &light_render, &self.light_batches, &self.light_batch_owner, &self.light_batch_faces)
                 }
-                PassKind::SceneColor => self.encode_scene_color(encoder, world, ScenePhase::Opaque, transmission_on),
-                PassKind::Transmission => self.encode_transmission(encoder),
-                PassKind::SceneTransparent => self.encode_scene_color(encoder, world, ScenePhase::Transparent, true),
-                PassKind::DepthResolve => self.resolve_depth(encoder, world, samples),
-                PassKind::OcclusionRecord => {
+                ScenePassKind::SceneColor => self.encode_scene_color(encoder, world, ScenePhase::Opaque, transmission_on),
+                ScenePassKind::Transmission => self.encode_transmission(encoder),
+                ScenePassKind::SceneTransparent => self.encode_scene_color(encoder, world, ScenePhase::Transparent, true),
+                ScenePassKind::DepthResolve => self.resolve_depth(encoder, world, samples),
+                ScenePassKind::OcclusionRecord => {
                     // Record this frame's depth for the next frame's phase 2. It goes after the resolve: with MSAA the
                     // single sample depth is what the pyramid is built from.
                     if let Err(err) = self.occlusion_record(encoder, internal, samples, view_proj, cam.position, cam.near, cam.far) {
@@ -803,10 +801,9 @@ impl Renderer {
                     }
                 }
                 // The 2D "scene" layer is drawn into the 3D image, so it goes through the post passes.
-                PassKind::SceneLayer => self.draw_scene_canvas(encoder, world),
-                PassKind::Post(_) => log::error!("a post pass was declared in the 3D phase"),
+                ScenePassKind::SceneLayer => self.draw_scene_canvas(encoder, world),
             }
-            self.graph_pass_end(encoder, index, pass.name);
+            self.graph_pass_end(encoder, index, name);
         }
         // Meter this frame's resolved scene for the next frame's exposure. The readback never blocks (see
         // `exposure.rs`); the pass reads the single-sample color, which the scene pass resolved above.

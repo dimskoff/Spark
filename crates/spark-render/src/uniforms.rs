@@ -59,19 +59,19 @@ pub(crate) struct FrameUniform {
 }
 
 /// Cascades of the sun shadow map. Must match `shadow_cascades` in `common.wgsl`.
-pub(crate) const MAX_CASCADES: usize = 4;
+pub(crate) use crate::limits::MAX_CASCADES;
 
-pub(crate) const MAX_LIGHTS: usize = spark_core::Light::MAX_VISIBLE;
+pub(crate) use crate::limits::MAX_LIGHTS;
 /// Group-0 binding of the per-frame light storage buffer (`array<Light>` in `common.wgsl`).
-pub(crate) const LIGHT_BINDING: u32 = 6;
+pub(crate) use crate::limits::LIGHT_BINDING;
 /// Byte size of the light storage buffer: one 64-byte `Light` per visible slot.
 pub(crate) const LIGHTS_BUFFER_SIZE: u64 = (MAX_LIGHTS * std::mem::size_of::<LightUniform>()) as u64;
 /// Point / spot lights with a shadow cube: six faces each, layers of one depth texture array.
-pub(crate) const MAX_SHADOWED: usize = spark_core::Light::MAX_SHADOWED;
+pub(crate) use crate::limits::MAX_SHADOWED;
 /// Must match the array length of `light_shadow_view_proj` in `common.wgsl`.
-pub(crate) const SHADOW_FACES: usize = MAX_SHADOWED * 6;
+pub(crate) use crate::limits::SHADOW_FACES;
 /// Near plane of a light's shadow cube, meters.
-pub(crate) const LIGHT_SHADOW_NEAR: f32 = 0.05;
+pub(crate) use crate::limits::LIGHT_SHADOW_NEAR;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -105,7 +105,7 @@ pub(crate) fn light_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayo
 /// Group-0 binding of the cluster grid storage buffer (`array<u32>` in `surface.wgsl`; the layout and the
 /// builder are in [`crate::clusters`]). Bindings 0 to 9 of group 0 were taken and all four bind groups of the mesh
 /// pipeline are bound, so the third storage buffer lives here instead of in a fifth group.
-pub(crate) const CLUSTER_BINDING: u32 = 10;
+pub(crate) use crate::limits::CLUSTER_BINDING;
 
 /// Layout entry of the cluster grid (group 0, binding [`CLUSTER_BINDING`]).
 ///
@@ -212,9 +212,9 @@ pub(crate) struct GpuCullRecord {
 
 /// Words of one `DrawIndexedIndirect` argument block: index count, instance count, first index, base vertex,
 /// first instance.
-pub(crate) const INDIRECT_ARGS_WORDS: usize = 5;
+pub(crate) use crate::limits::INDIRECT_ARGS_WORDS;
 /// Bytes of one `DrawIndexedIndirect` argument block.
-pub(crate) const INDIRECT_ARGS_BYTES: u64 = (INDIRECT_ARGS_WORDS * std::mem::size_of::<u32>()) as u64;
+pub(crate) use crate::limits::INDIRECT_ARGS_BYTES;
 
 /// One `DrawIndexedIndirect` argument block, four bytes each.
 pub(crate) fn indirect_args(index_count: u32, instance_count: u32, first_instance: u32) -> [u32; INDIRECT_ARGS_WORDS] {

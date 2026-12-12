@@ -27,16 +27,16 @@ use spark_core::{Aabb, Mat4, Vec3, Vec4};
 use crate::renderer::Renderer;
 
 /// Tile edge in scene pixels at the internal resolution. `shaders/occlusion.wgsl` reads the same number.
-const TILE: u32 = 16;
+const TILE: u32 = crate::limits::OCCLUSION_TILE;
 /// The grid never has more tiles than this per axis: the tile edge doubles until it fits, so the reduce pass costs a
 /// bounded amount whatever the internal resolution is.
-const MAX_TILES: u32 = 512;
+const MAX_TILES: u32 = crate::limits::OCCLUSION_MAX_TILES;
 /// A box is tested at the smallest level where its screen rectangle spans at most this many tiles per axis.
-const QUERY_SPAN: u32 = 4;
+const QUERY_SPAN: u32 = crate::limits::OCCLUSION_QUERY_SPAN;
 /// A tile hides a box only when the tile's far distance plus this margin is still nearer than the box: 5 cm plus 1 %
 /// of the distance (depth precision, tessellation and the one frame of lag all fit inside it).
-pub(crate) const MARGIN_BASE: f32 = 0.05;
-pub(crate) const MARGIN_FRACTION: f32 = 0.01;
+pub(crate) use crate::limits::OCCLUSION_MARGIN_BASE as MARGIN_BASE;
+pub(crate) use crate::limits::OCCLUSION_MARGIN_FRACTION as MARGIN_FRACTION;
 /// Below this a depth is not a surface: the scene pass clears depth to 0.0, which is the far plane of reversed-Z.
 const DEPTH_EPSILON: f32 = 1e-6;
 /// Clear value of the reduce target. Not a valid depth, so a tile no draw wrote decodes to "no surface".

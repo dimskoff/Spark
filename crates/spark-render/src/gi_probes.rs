@@ -20,9 +20,9 @@ use crate::ibl::f32_to_half;
 
 /// Probes traced per frame. This is the whole per-frame CPU budget of the feature: every probe costs
 /// [`DIRECTIONS`] rays, each marching at most [`RAY_RANGE`] metres.
-pub(crate) const PROBE_BUDGET: usize = 64;
+pub(crate) use crate::limits::PROBE_BUDGET;
 /// A probe grid axis never exceeds this many cells, which bounds the GPU texture and the CPU work.
-pub(crate) const MAX_PROBE_AXIS: usize = 32;
+pub(crate) use crate::limits::MAX_PROBE_AXIS;
 /// Voxels per axis of the coarse scene, independent of the probe resolution.
 const MAX_VOXEL_AXIS: usize = 48;
 /// Directions traced per probe: one L1 estimate, so 48 sample points over the sphere are plenty.
@@ -422,7 +422,7 @@ fn fibonacci(i: usize, n: usize) -> Vec3 {
 // ─── GPU side ────────────────────────────────────────────────
 
 /// Group-0 binding of the probe texture (next to the screen-space GI at 15 and glass at 16).
-pub(crate) const PROBES_BINDING: u32 = 17;
+pub(crate) use crate::limits::PROBES_BINDING;
 /// Texels per probe in z: (c0, mean+X), (c1, mean-X), (c2, mean+Y), (c3, mean-Y), (mean+Z, mean-Z, valid, -).
 const TEXELS_PER_PROBE: usize = 5;
 /// Packed texture size: a fixed axis so the bind group never changes; unused cells stay zero.

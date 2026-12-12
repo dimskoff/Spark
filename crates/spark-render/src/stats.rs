@@ -16,7 +16,7 @@ impl std::fmt::Display for GpuInfo {
 }
 
 /// Most passes one frame can report a timing for: every 3D pass plus the longest post chain with room to spare.
-pub const MAX_PASS_TIMINGS: usize = 32;
+pub use crate::limits::MAX_PASS_TIMINGS;
 
 /// The GPU time one pass of the frame took, filled only when per-pass timings are turned on (see
 /// [`Renderer::set_pass_timings`](crate::Renderer::set_pass_timings)); the debug flag SPARK_PASS_TIMINGS=1 turns them on

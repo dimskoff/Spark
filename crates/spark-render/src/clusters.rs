@@ -14,31 +14,31 @@ use spark_core::{Camera, Mat4, Vec3};
 use crate::uniforms::{LightUniform, MAX_LIGHTS};
 
 /// Screen tiles across the view, horizontally.
-pub(crate) const GRID_X: u32 = 16;
+pub(crate) use crate::limits::GRID_X;
 /// Screen tiles down the view: a 16:9-ish view keeps the tiles roughly square.
-pub(crate) const GRID_Y: u32 = 9;
+pub(crate) use crate::limits::GRID_Y;
 /// Logarithmic depth slices between the camera near and far plane.
-pub(crate) const GRID_Z: u32 = 24;
+pub(crate) use crate::limits::GRID_Z;
 /// Clusters of the grid.
-pub(crate) const CLUSTER_COUNT: usize = (GRID_X * GRID_Y) as usize * GRID_Z as usize;
+pub(crate) use crate::limits::CLUSTER_COUNT;
 /// Most light indices one cluster lists. Sized so every light of the frame budget (256) with a moderate range fits:
 /// 128 candidates cover 256 lights of range 12 to 20 spread over the default grid (the dense ring tested is 78 at
 /// most); a denser stack keeps its most important [`MAX_CLUSTER_LIGHTS`] and counts the rest in
 /// [`ClusterGrid::overflow`].
-pub(crate) const MAX_CLUSTER_LIGHTS: usize = 128;
+pub(crate) use crate::limits::MAX_CLUSTER_LIGHTS;
 /// Header words: grid x, y, z, words per range, range base, index base, lights laid out, reserved.
-pub(crate) const HEADER_WORDS: usize = 8;
+pub(crate) use crate::limits::HEADER_WORDS;
 /// Words one cluster's `(offset, count)` range takes.
-pub(crate) const RANGE_WORDS: usize = 2;
+pub(crate) use crate::limits::RANGE_WORDS;
 /// First word of the index page: the header and one range per cluster come first.
-pub(crate) const INDEX_BASE: usize = HEADER_WORDS + RANGE_WORDS * CLUSTER_COUNT;
+pub(crate) use crate::limits::INDEX_BASE;
 /// Words of the index page: one fixed stride of [`MAX_CLUSTER_LIGHTS`] per cluster, so a cluster's offset is
 /// `INDEX_BASE + c * MAX_CLUSTER_LIGHTS` and no prefix sum has to be built.
-pub(crate) const INDEX_WORDS: usize = CLUSTER_COUNT * MAX_CLUSTER_LIGHTS;
+pub(crate) use crate::limits::INDEX_WORDS;
 /// The whole block, in words.
-pub(crate) const CLUSTER_BUFFER_WORDS: usize = INDEX_BASE + INDEX_WORDS;
+pub(crate) use crate::limits::CLUSTER_BUFFER_WORDS;
 /// The whole block, in bytes: what one storage binding has to reach (the widest of the three the 3D pass binds).
-pub(crate) const CLUSTER_BUFFER_SIZE: u64 = CLUSTER_BUFFER_WORDS as u64 * 4;
+pub(crate) use crate::limits::CLUSTER_BUFFER_SIZE;
 /// NDC slack kept around a cluster's tile. A fragment's tile comes from the jittered view-projection and the
 /// builder's from the plain one (a TAA sub-pixel shift apart), and the loop owns rounding either way, so a light is
 /// listed in the neighbour tiles it can reach rather than dropping out of one side of a boundary.
