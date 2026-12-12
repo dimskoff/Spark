@@ -8,10 +8,11 @@
 //! A report only covers frames that already ended, so the table never shows a half-filled frame. A paused or stopped
 //! game keeps the last report on screen and says so, instead of showing the zeros of a game that is not measuring.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
-use engine::{FrameProfile, FrameReport};
+use engine::{FrameProfile, FrameReport, FrameStats};
 
 use super::Action;
 use crate::i18n::{t, tf};
@@ -20,6 +21,130 @@ use crate::theme::{self, icon};
 /// How often a running game's report is read. Building one allocates (the report's one allocation), so the panel
 /// reads it at a human pace instead of once per editor frame.
 const REFRESH: Duration = Duration::from_millis(200);
+
+/// Keep bounded samples only while the user is profiling. Recording includes command submission, not GPU completion.
+const WINDOW: usize = 512;
+// A tail needs at least one observation beyond its rank. Do not label the first, often
+// shader-compiling, frame as the run's p99. Keep an actual sample count in exported reports.
+const P95_MIN: usize = 20;
+pub(super) const P99_MIN: usize = 100;
+
+#[derive(serde::Serialize)]
+struct Timing {
+    samples: usize,
+    p50: f64,
+    p95: Option<f64>,
+    p99: Option<f64>,
+    max: f64,
+}
+
+impl Timing {
+    fn summarize(values: &VecDeque<f64>) -> Option<Self> {
+        let samples = values.len();
+        if samples == 0 {
+            return None;
+        }
+        let (p50, p95, p99, max) = engine::bench::distribution(&values.iter().copied().collect::<Vec<_>>());
+        Some(Self { samples, p50, p95: (samples >= P95_MIN).then_some(p95), p99: (samples >= P99_MIN).then_some(p99), max })
+    }
+
+    fn label(&self, key: &'static str) -> String {
+        let timing = match (self.p95, self.p99) {
+            (Some(p95), Some(p99)) => format!("p95 {p95:.2} / p99 {p99:.2}"),
+            (Some(p95), _) => format!("p50 {:.2} / p95 {p95:.2}", self.p50),
+            _ => format!("p50 {:.2}", self.p50),
+        };
+        format!("{} · {timing} ms · n={}", t(key), self.samples)
+    }
+}
+
+#[derive(serde::Serialize)]
+struct RenderReport {
+    cpu_submit_ms: Timing,
+    probe_latency_ms: Option<Timing>,
+    draw_calls_3d: u32,
+    draw_calls_2d: u32,
+    instances: u32,
+    probes_discarded: u64,
+    probes_failed: u64,
+    probe_pending: bool,
+}
+
+#[derive(Default)]
+pub(super) struct RenderHistory {
+    records: VecDeque<f64>,
+    publications: VecDeque<f64>,
+    contiguous: u64,
+    last: FrameStats,
+    failed: u64,
+    stale: u64,
+}
+
+impl RenderHistory {
+    pub(super) fn interrupt(&mut self) {
+        self.contiguous = 0;
+    }
+
+    pub(super) fn record(&mut self, elapsed: Duration, stats: FrameStats) {
+        let push = |samples: &mut VecDeque<f64>, duration: Duration| {
+            if samples.len() == WINDOW {
+                samples.pop_front();
+            }
+            samples.push_back(duration.as_secs_f64() * 1_000.0);
+        };
+        push(&mut self.records, elapsed);
+        let refresh = stats.probe_refresh;
+        // A probe spanning a pause or the time the tab was closed is not an observed latency.
+        if let Some(duration) = refresh.async_latency
+            && refresh.async_frames <= self.contiguous
+        {
+            push(&mut self.publications, duration);
+        }
+        self.contiguous += 1;
+        self.failed += u64::from(refresh.failed);
+        self.stale += u64::from(refresh.stale);
+        self.last = stats;
+    }
+
+    fn summary(&self) -> Option<RenderReport> {
+        Some(RenderReport {
+            cpu_submit_ms: Timing::summarize(&self.records)?,
+            probe_latency_ms: Timing::summarize(&self.publications),
+            draw_calls_3d: self.last.draw_calls,
+            draw_calls_2d: self.last.canvas_draw_calls,
+            instances: self.last.instances,
+            probes_discarded: self.stale,
+            probes_failed: self.failed,
+            probe_pending: self.last.probe_refresh.pending,
+        })
+    }
+}
+
+impl RenderReport {
+    fn lines(&self) -> Vec<String> {
+        let mut lines = vec![self.cpu_submit_ms.label("profiler.record")];
+        lines.push(format!(
+            "{} · 3D {} / 2D {} · {} {}",
+            t("stats.draw_calls"),
+            self.draw_calls_3d,
+            self.draw_calls_2d,
+            self.instances,
+            t("profiler.instances")
+        ));
+        if let Some(timing) = &self.probe_latency_ms {
+            lines.push(timing.label("profiler.probes"));
+        }
+        if self.probes_discarded != 0 || self.probes_failed != 0 || self.probe_pending {
+            let mut status = format!("{} {} · {} {}", t("profiler.stale"), self.probes_discarded, t("profiler.failed"), self.probes_failed);
+            if self.probe_pending {
+                status.push_str(" · ");
+                status.push_str(t("profiler.pending"));
+            }
+            lines.push(status);
+        }
+        lines
+    }
+}
 
 /// What the in-editor game is doing, from the report's point of view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -79,6 +204,8 @@ pub struct ProfilerPanel {
     report: Option<FrameReport>,
     /// The table of that report: formatted once per read, not once per editor frame.
     rows: Vec<Row>,
+    render: Vec<String>,
+    render_report: Option<RenderReport>,
     /// Frames the cached report covers (a paused game is not read again).
     frames: u64,
     /// When the report was read; `None` = read on the next draw.
@@ -127,6 +254,8 @@ impl ProfilerPanel {
     fn clear(&mut self) {
         self.report = None;
         self.rows.clear();
+        self.render.clear();
+        self.render_report = None;
         self.frames = 0;
         self.read_at = None;
     }
@@ -156,18 +285,27 @@ impl ProfilerPanel {
         self.read_at = Some(now);
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, profile: Option<&FrameProfile>, run: GameRun, actions: &mut Vec<Action>) {
+    pub(super) fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        profile: Option<&FrameProfile>,
+        render: &RenderHistory,
+        run: GameRun,
+        actions: &mut Vec<Action>,
+    ) {
+        let last = self.read_at;
         self.observe(profile, run, Instant::now());
-        ui.horizontal(|ui| {
+        if self.read_at != last {
+            self.render_report = render.summary();
+            self.render = self.render_report.as_ref().map(RenderReport::lines).unwrap_or_default();
+        }
+        ui.horizontal_wrapped(|ui| {
             let (label, color) = self.run().badge();
             ui.label(RichText::new(format!("{} {label}", icon::DOT)).color(color).strong());
             if let Some(report) = self.report() {
                 let header = tf("profiler.frames", &[("frames", &report.frames), ("mean", &format!("{:.3}", report.mean_ms()))]);
                 ui.label(RichText::new(header).monospace().small().color(theme::TEXT_DIM));
             }
-        });
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
             let ready = self.report().is_some();
             if ui
                 .add_enabled(ready, egui::Button::new(format!("{} {}", icon::RELOAD, t("profiler.reset"))))
@@ -182,6 +320,12 @@ impl ProfilerPanel {
                 // The same string `spark profile --json` prints: an agent or a bug report gets the identical shape.
                 ui.ctx().copy_text(report.to_json());
             }
+            if let Some(render) = &self.render_report
+                && ui.button(t("profiler.copy_render")).on_hover_text(t("profiler.render_hint")).clicked()
+                && let Ok(json) = serde_json::to_string(render)
+            {
+                ui.ctx().copy_text(json);
+            }
         });
 
         let Some(report) = self.report() else {
@@ -194,12 +338,15 @@ impl ProfilerPanel {
             ui.vertical_centered(|ui| ui.label(RichText::new(t("profiler.no_frames")).color(theme::TEXT_DIM)));
             return;
         }
-        if report.timer_overhead > Duration::ZERO {
-            let ms = report.timer_overhead_per_frame().as_secs_f64() * 1000.0;
-            ui.label(RichText::new(tf("profiler.overhead", &[("ms", &format!("{:.4}", ms))])).small().color(theme::TEXT_DIM));
-        }
         ui.add_space(4.0);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+            for line in &self.render {
+                ui.label(RichText::new(line).monospace().small()).on_hover_text(t("profiler.render_hint"));
+            }
+            if report.timer_overhead > Duration::ZERO {
+                let ms = report.timer_overhead_per_frame().as_secs_f64() * 1000.0;
+                ui.label(RichText::new(tf("profiler.overhead", &[("ms", &format!("{:.4}", ms))])).small().color(theme::TEXT_DIM));
+            }
             egui::Grid::new("profiler-table").num_columns(5).spacing([14.0, 3.0]).striped(true).show(ui, |ui| {
                 for head in ["profiler.system", "profiler.calls", "profiler.mean", "profiler.last", "profiler.share"] {
                     ui.label(RichText::new(t(head)).small().color(theme::TEXT_DIM));
@@ -222,6 +369,32 @@ impl ProfilerPanel {
 mod tests {
     use super::*;
     use engine::Phase;
+
+    #[test]
+    fn live_render_window_does_not_report_a_probe_that_spanned_pause() {
+        let mut history = RenderHistory::default();
+        let ms = Duration::from_millis(1);
+        let mut stats = FrameStats::default();
+        stats.probe_refresh.async_latency = Some(2 * ms);
+        stats.probe_refresh.async_frames = 1;
+        history.record(ms, FrameStats::default());
+        history.interrupt();
+        history.record(ms, stats);
+        assert!(history.publications.is_empty());
+        history.record(ms, stats);
+        assert_eq!(history.publications, [2.0]);
+        let report = history.summary().unwrap();
+        assert!(report.cpu_submit_ms.p95.is_none());
+        assert!(report.probe_latency_ms.unwrap().p99.is_none());
+        for _ in 0..WINDOW {
+            history.record(3 * ms, FrameStats::default());
+        }
+        assert_eq!(history.records.len(), WINDOW);
+        assert!(history.records.iter().all(|&value| value == 3.0));
+        let report = history.summary().unwrap();
+        assert_eq!(report.cpu_submit_ms.p99, Some(3.0));
+        assert!(report.probe_latency_ms.unwrap().p99.is_none());
+    }
 
     /// Two 10 ms frames (the mean frame time is 10 ms), with three phases that ran.
     fn profile() -> FrameProfile {

@@ -52,7 +52,7 @@ pub struct EditorApp {
 /// A screenshot of the editor for the docs and for reviewing the UI.
 struct Shot {
     path: PathBuf,
-    /// `SPARK_EDITOR_SHOT_STATE`: comma-separated things to set up first: `palette`, `insert`, `select`, `game`, `script`.
+    /// `SPARK_EDITOR_SHOT_STATE`: comma-separated setup steps, such as `select`, `script`, `game` or `play`.
     state: String,
     frame: u32,
     requested: bool,
@@ -60,8 +60,17 @@ struct Shot {
 
 impl EditorApp {
     pub fn new(cc: &eframe::CreationContext<'_>, target: Option<PathBuf>, smoke: Option<Rc<Cell<bool>>>) -> Self {
-        let isolated = smoke.is_some() || std::env::var_os("SPARK_EDITOR_SCREENSHOT").is_some();
-        let settings = if isolated { Settings::default() } else { Settings::load() };
+        let screenshot = std::env::var_os("SPARK_EDITOR_SCREENSHOT");
+        let mut settings = if smoke.is_some() || screenshot.is_some() { Settings::default() } else { Settings::load() };
+        if screenshot.is_some() {
+            settings.language =
+                std::env::var("SPARK_EDITOR_SHOT_LANG").ok().and_then(|code| i18n::Lang::ALL.into_iter().find(|lang| lang.code() == code));
+            if let Some(scale) = std::env::var("SPARK_EDITOR_SHOT_SCALE").ok().and_then(|scale| scale.parse::<f32>().ok())
+                && (0.75..=2.5).contains(&scale)
+            {
+                settings.ui_scale = scale;
+            }
+        }
         i18n::set_lang(settings.language());
         theme::apply(&cc.egui_ctx, settings.ui_scale);
         let mut app = Self {
@@ -74,7 +83,7 @@ impl EditorApp {
             quit_confirmed: false,
             smoke,
             screenshot_requested: false,
-            shot: std::env::var_os("SPARK_EDITOR_SCREENSHOT").map(|p| Shot {
+            shot: screenshot.map(|p| Shot {
                 path: PathBuf::from(p),
                 state: std::env::var("SPARK_EDITOR_SHOT_STATE").unwrap_or_default(),
                 frame: 0,
@@ -143,7 +152,9 @@ impl EditorApp {
         if !matches!(&self.screen, Screen::Workspace(ws) if ws.has_open_scene()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Screenshot { image, .. } if !image.pixels.is_empty()))) {
-            rendered.set(true);
+            // A GPU error card is a nonempty editor screenshot too: require
+            // the scene renderer to have produced the view, not only egui.
+            rendered.set(matches!(&self.screen, Screen::Workspace(ws) if ws.rendered_scene()));
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if !self.screenshot_requested {
             self.screenshot_requested = true;
@@ -164,14 +175,14 @@ impl EditorApp {
                 None => (shot.state.as_str(), None),
             };
             for step in steps.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                ws.prepare_shot(step);
+                ws.prepare_shot(step, &mut self.settings, &mut self.toasts);
             }
             if let Some(text) = ask {
                 ws.shot_ask = Some(text);
             }
         }
-        // A question to the assistant: wait (up to 10 minutes) until it has answered.
-        let waiting = matches!(&self.screen, Screen::Workspace(ws) if ws.shot_waiting()) && shot.frame < 60 * 600;
+        // Wait for the requested content, not a placeholder or the first isolated timing sample.
+        let waiting = matches!(&self.screen, Screen::Workspace(ws) if ws.shot_waiting(shot.frame < 600)) && shot.frame < 60 * 600;
         if waiting {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
             return;
@@ -195,7 +206,7 @@ impl EditorApp {
                 && !shot.path.to_string_lossy().contains("-undo")
                 && let Screen::Workspace(ws) = &mut self.screen
             {
-                ws.prepare_shot("undo");
+                ws.prepare_shot("undo", &mut self.settings, &mut self.toasts);
                 let stem = shot.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 shot.path = shot.path.with_file_name(format!("{stem}-undo.png"));
                 shot.requested = false;
@@ -283,6 +294,23 @@ impl EditorApp {
 }
 
 impl eframe::App for EditorApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        // The desktop pointer may be over any dock when an automated capture starts. Do not let
+        // an unrelated hover tooltip cover the scene, or move the user's actual pointer.
+        if self.shot.is_some() {
+            input.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::PointerMoved(_)
+                        | egui::Event::PointerButton { .. }
+                        | egui::Event::MouseMoved(_)
+                        | egui::Event::MouseWheel { .. }
+                        | egui::Event::Touch { .. }
+                )
+            });
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let action = match &mut self.screen {

@@ -15,13 +15,15 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Pos2, Rect, RichText};
 use eframe::egui_wgpu::{self, wgpu};
 use engine::script::ScriptGame;
-use engine::{Camera, FrameProfile, Game, Key as SKey, MouseButton as SButton, Quat, Renderer, Vec2, Vec3, World, run_frame};
+use engine::{Camera, FrameProfile, Game, Key as SKey, MouseButton as SButton, ObjectId, Quat, Renderer, Vec2, Vec3, World, run_frame};
+use spark_devtools::{ObjectInfo, Stats};
+use spark_project::manifest::Manifest;
 
 use crate::i18n::{t, tf};
 use crate::process::{JobKind, Level, LogLine, editor_line};
 use crate::theme::{self, icon};
 
-use super::Action;
+use super::{Action, game};
 
 /// The view the engine draws into (same as a window surface: sRGB).
 const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -41,7 +43,7 @@ pub enum Mode {
 }
 
 pub enum ViewportEvent {
-    /// The in-editor game hit a script error (`Some`) or is fine again (`None`).
+    /// The project manifest or a script failed (`Some`) or is fine again (`None`).
     Error(Option<String>),
     /// The game or the engine panicked inside the editor; the game was stopped (text is ready to show).
     Panicked(String),
@@ -80,9 +82,14 @@ struct Built(Session);
 #[allow(unsafe_code)] // the one place: see the SAFETY note above
 unsafe impl Send for Built {}
 
+enum BuildError {
+    Manifest(String),
+    Panic(String),
+}
+
 /// A build running on the worker thread.
 struct Pending {
-    rx: std::sync::mpsc::Receiver<Result<Built, String>>,
+    rx: std::sync::mpsc::Receiver<Result<Built, BuildError>>,
     play: bool,
 }
 
@@ -144,12 +151,148 @@ impl FlyCam {
     }
 }
 
+/// Read-only side panels for script-only projects. Keep generational handles, never serialized
+/// copies of the game or editor node ids. Only visible rows read names; a selected pose is live.
+#[derive(Default)]
+struct PlayTree {
+    level: u64,
+    scanned: Option<(u64, Instant)>,
+    rows: Vec<(ObjectId, usize)>,
+    toggled: HashSet<ObjectId>,
+    selected: Option<ObjectId>,
+    query: String,
+    count: usize,
+}
+
+impl PlayTree {
+    fn expanded(&self, id: ObjectId, depth: usize) -> bool {
+        (depth == 0) != self.toggled.contains(&id)
+    }
+
+    fn refresh(&mut self, world: &World) {
+        let level = world.level().generation;
+        if self.level != level {
+            *self = Self { level, ..Default::default() };
+        }
+        let scene = &world.scene;
+        if self.selected.is_some_and(|id| !scene.contains(id)) {
+            self.selected = None;
+        }
+        // Moving physics objects change scene.revision() every frame, but the tree is a tool.
+        // Like the external Live Scene, scan at most four times per second while it's changing.
+        if self.scanned.is_some_and(|(revision, time)| revision == scene.revision() || time.elapsed() < Duration::from_millis(250)) {
+            return;
+        }
+        self.toggled.retain(|id| scene.contains(*id));
+        self.rows.clear();
+        self.count = scene.objects().count();
+        let query = self.query.trim().to_lowercase();
+        if query.is_empty() {
+            let mut pending: Vec<_> = scene.roots().into_iter().rev().map(|id| (id, 0)).collect();
+            while let Some((id, depth)) = pending.pop() {
+                let Some(obj) = scene.get(id).filter(|o| !o.is_transient()) else {
+                    continue;
+                };
+                self.rows.push((id, depth));
+                if self.expanded(id, depth) {
+                    pending.extend(obj.child_ids().iter().rev().map(|&child| (child, depth + 1)));
+                }
+            }
+        } else {
+            self.rows.extend(scene.objects().filter_map(|(id, obj)| {
+                let hit = if obj.name.is_empty() {
+                    format!("#{}", id.index()).contains(&query)
+                } else {
+                    obj.name.to_lowercase().contains(&query)
+                };
+                hit.then_some((id, 0))
+            }));
+        }
+        self.scanned = Some((scene.revision(), Instant::now()));
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, world: &World) {
+        self.refresh(world);
+        let panel_id = ui.make_persistent_id(("play-tree", self.level));
+        let count = tf("scene.count", &[("count", &self.count)]);
+        let changed = game::runtime_filter(ui, panel_id, &mut self.query, count, false);
+        let mut scroll =
+            egui::ScrollArea::vertical().id_salt(panel_id).auto_shrink(false).min_scrolled_height(ui.spacing().interact_size.y);
+        if changed {
+            self.scanned = None;
+            self.refresh(world);
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        let filtered = !self.query.trim().is_empty();
+        scroll.show_rows(ui, ui.spacing().interact_size.y, self.rows.len(), |ui, range| {
+            for index in range {
+                let (id, depth) = self.rows[index];
+                let Some(object) = world.scene.get(id) else {
+                    // A removed row may still be in the throttled index. Don't shift the click to
+                    // the object underneath it or to a new occupant of the same slot.
+                    ui.allocate_space(egui::vec2(1.0, ui.spacing().interact_size.y));
+                    continue;
+                };
+                ui.push_id(panel_id.with(id), |ui| {
+                    ui.horizontal(|ui| {
+                        let branch = !filtered && !object.child_ids().is_empty();
+                        let open = branch.then(|| self.expanded(id, depth));
+                        if game::tree_gutter(ui, depth, open, filtered) {
+                            if !self.toggled.remove(&id) {
+                                self.toggled.insert(id);
+                            }
+                            self.scanned = None;
+                        }
+                        let kind = if object.body2d.is_some() {
+                            icon::BODY_2D
+                        } else if object.body.is_some() {
+                            icon::BODY
+                        } else if object.light.is_some() {
+                            icon::POINT_LIGHT
+                        } else if object.mesh.is_some() {
+                            icon::MODEL
+                        } else if branch {
+                            icon::FOLDER
+                        } else {
+                            icon::EMPTY
+                        };
+                        let name = if object.name.is_empty() { format!("#{}", id.index()) } else { object.name.clone() };
+                        let mut text = RichText::new(format!("{kind}  {name}"));
+                        if !object.visible {
+                            text = text.color(theme::TEXT_DIM).italics();
+                        }
+                        let selected = self.selected == Some(id);
+                        if ui.add(egui::Button::selectable(selected, text).truncate()).on_hover_text(name).clicked() {
+                            self.selected = (!selected).then_some(id);
+                        }
+                    })
+                });
+            }
+        });
+    }
+
+    fn selected_object(&self, world: &World) -> Option<ObjectInfo> {
+        let id = self.selected.filter(|_| self.level == world.level().generation)?;
+        let obj = world.scene.get(id)?;
+        Some(ObjectInfo {
+            id: id.index(),
+            name: obj.name.clone(),
+            position: obj.transform.position.to_array().map(Some),
+            world_position: world.scene.world_position(id).to_array().map(Some),
+            rotation_deg: obj.euler().to_array().map(|a| Some(a.to_degrees())),
+            scale: obj.transform.scale.to_array().map(Some),
+            ..Default::default()
+        })
+    }
+}
+
 pub struct Viewport {
     entry: PathBuf,
     gpu: Option<egui_wgpu::RenderState>,
     renderer: Option<Renderer>,
     target: Option<Target>,
     session: Option<Session>,
+    play_tree: PlayTree,
     /// A build that is still running (a newer one replaces it; the result of the older is thrown away).
     pending: Option<Pending>,
     mode: Mode,
@@ -167,8 +310,9 @@ pub struct Viewport {
     gpu_error: Option<String>,
     /// The Profiler panel is open: the running game times its phases (a game built from now on starts with timing on).
     profiling: bool,
-    /// The game panicked: no automatic rebuild until Play / Stop / a saved file.
-    crashed: bool,
+    pub(super) render_history: super::profiler::RenderHistory,
+    /// Invalid project or panic: no automatic rebuild until Play / Stop / a saved file.
+    retry_blocked: bool,
     events: Vec<ViewportEvent>,
     fps: f32,
     fps_frames: u32,
@@ -183,6 +327,7 @@ impl Viewport {
             renderer: None,
             target: None,
             session: None,
+            play_tree: PlayTree::default(),
             pending: None,
             mode: Mode::Edit,
             cam: FlyCam::default(),
@@ -197,7 +342,8 @@ impl Viewport {
             last_error: None,
             gpu_error: None,
             profiling: false,
-            crashed: false,
+            render_history: Default::default(),
+            retry_blocked: false,
             events: Vec::new(),
             fps: 0.0,
             fps_frames: 0,
@@ -214,12 +360,66 @@ impl Viewport {
 
     /// The game is playing and has the keyboard: editor shortcuts must not steal its keys.
     pub fn wants_keyboard(&self) -> bool {
-        self.mode == Mode::Play && self.focused
+        self.mode == Mode::Play && self.focused && !self.is_starting_play()
     }
 
     /// The frozen preview: nothing is running in the panel.
     pub fn is_edit(&self) -> bool {
         self.mode == Mode::Edit
+    }
+
+    /// The panel still displays the previous frame until the replacement game is ready.
+    pub fn is_starting_play(&self) -> bool {
+        self.pending.as_ref().is_some_and(|pending| pending.play)
+    }
+
+    /// Stop and Restart must target the viewport even before the first Play frame arrives.
+    pub fn play_active(&self) -> bool {
+        !self.is_edit() || self.is_starting_play()
+    }
+
+    pub(super) fn play_hierarchy_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(session) = self.session.as_ref().filter(|_| !self.is_edit() && !self.is_starting_play()) {
+            self.play_tree.ui(ui, &session.world);
+        } else {
+            ui.weak(t("viewport.building"));
+        }
+    }
+
+    pub(super) fn play_inspector_ui(&self, ui: &mut egui::Ui) {
+        let Some(session) = self.session.as_ref().filter(|_| !self.is_edit() && !self.is_starting_play()) else {
+            ui.weak(t("viewport.building"));
+            return;
+        };
+        let world = &session.world;
+        if let Some(object) = self.play_tree.selected_object(world) {
+            game::runtime_object(ui, &object);
+        } else {
+            let stats = Stats {
+                frame: world.time.frame,
+                time: world.time.elapsed,
+                fps: self.fps,
+                objects: world.scene.len(),
+                internal_size: self.target.as_ref().map_or((0, 0), |t| t.size),
+                paused: self.is_paused(),
+                ..Default::default()
+            };
+            game::runtime_summary(ui, t("status.embedded"), &stats);
+        }
+    }
+
+    /// A hidden panel no longer receives input events, including the key-up after switching tabs.
+    pub fn release_focus(&mut self, ctx: &egui::Context) {
+        if self.focused
+            && let Some(session) = &mut self.session
+        {
+            session.world.input.release_all();
+        }
+        self.focused = false;
+        self.focus_next = false;
+        if self.grab != Grab::None {
+            self.set_cursor(ctx, Grab::None);
+        }
     }
 
     /// Playing, held on the current frame.
@@ -235,6 +435,7 @@ impl Viewport {
             return;
         }
         self.profiling = on;
+        self.render_history.interrupt();
         if self.mode != Mode::Edit
             && let Some(session) = &mut self.session
         {
@@ -249,6 +450,7 @@ impl Viewport {
 
     /// Clears the counters (the Profiler panel's Reset). The enabled flag stays: timing goes on.
     pub fn reset_profile(&mut self) {
+        self.render_history = Default::default();
         if let Some(session) = &mut self.session {
             session.world.profile.reset();
         }
@@ -298,16 +500,25 @@ impl Viewport {
 
     /// Rebuilds from the files on disk: the frozen preview in Edit mode, a fresh Play otherwise.
     pub fn reload(&mut self) {
-        if self.mode == Mode::Edit { self.build(false) } else { self.play() }
+        self.build(self.play_active());
     }
 
     pub fn toggle_pause(&mut self) {
+        if self.is_starting_play() {
+            return;
+        }
         match self.mode {
-            Mode::Play => self.mode = Mode::Pause,
+            Mode::Play => {
+                self.mode = Mode::Pause;
+                // Key-up events while paused are handled by the fly camera, not the game.
+                if let Some(session) = &mut self.session {
+                    session.world.input.release_all();
+                }
+            }
             Mode::Pause => {
                 self.mode = Mode::Play;
                 self.focus_next = true;
-                self.last_frame = Instant::now();
+                self.reset_timing();
             }
             Mode::Edit => {}
         }
@@ -315,8 +526,11 @@ impl Viewport {
 
     /// One frame of game logic while paused.
     pub fn step(&mut self) {
+        if self.is_starting_play() {
+            return;
+        }
         if self.mode == Mode::Play {
-            self.mode = Mode::Pause;
+            self.toggle_pause();
         }
         if self.mode == Mode::Pause {
             self.advance(EDIT_DT);
@@ -327,7 +541,9 @@ impl Viewport {
     /// [`Self::poll_build`]. A panic anywhere in the game / engine is caught (see [`run_guarded`]): the viewport stops,
     /// the editor lives.
     fn build(&mut self, play: bool) {
-        self.crashed = false;
+        // Disconnect the superseded worker even if spawning its replacement fails.
+        self.pending = None;
+        self.retry_blocked = false;
         self.stale_since = None;
         crate::logcap::capture(true);
         let (entry, mute, size) = (self.entry.clone(), self.mute, self.target.as_ref().map(|t| t.size));
@@ -335,7 +551,10 @@ impl Viewport {
         // The frozen preview never runs frames, so only a played game pays for timing.
         let profile = play && self.profiling;
         let spawned = std::thread::Builder::new().name("spark-viewport-build".into()).spawn(move || {
-            let built = run_guarded(move || build_session(entry, play, mute, size, profile)).map(Built);
+            let built = match run_guarded(move || build_session(entry, play, mute, size, profile)) {
+                Ok(result) => result.map(Built).map_err(BuildError::Manifest),
+                Err(message) => Err(BuildError::Panic(message)),
+            };
             // A newer build replaced this one: the receiver is gone and the session is dropped here.
             let _ = tx.send(built);
         });
@@ -351,12 +570,13 @@ impl Viewport {
         let result = match pending.rx.try_recv() {
             Ok(r) => r,
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the build thread ended without a game".to_string()),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(BuildError::Panic("the build thread ended without a game".into())),
         };
         let play = pending.play;
         self.pending = None;
         match result {
             Ok(Built(session)) => {
+                self.play_tree = PlayTree::default();
                 if !self.cam.ready {
                     self.cam = FlyCam::from_camera(&session.world.scene.camera, self.cam.speed);
                 }
@@ -368,20 +588,32 @@ impl Viewport {
                     apply_profiling(&mut session.world.profile, play && self.profiling);
                 }
                 if play {
+                    self.render_history = Default::default();
                     self.mode = Mode::Play;
                     self.focus_next = true;
                 }
             }
-            Err(message) => {
+            Err(BuildError::Manifest(message)) => {
+                // A failed restart must not resume the old game. Keep changes saved during this build eligible for a retry.
+                self.stop_failed_session();
+                self.set_project_error(Some(format!("SPK-1104: {message}")));
+                return true;
+            }
+            Err(BuildError::Panic(message)) => {
                 self.on_panic("start", message);
                 return true;
             }
         }
-        self.last_frame = Instant::now();
-        self.fps_frames = 0;
-        self.fps_timer = self.last_frame;
+        self.reset_timing();
         self.report_error();
         true
+    }
+
+    fn reset_timing(&mut self) {
+        self.last_frame = Instant::now();
+        self.fps = 0.0;
+        self.fps_frames = 0;
+        self.fps_timer = self.last_frame;
     }
 
     fn advance(&mut self, dt: f32) {
@@ -396,15 +628,19 @@ impl Viewport {
         }
     }
 
-    /// The game (or the renderer) panicked: drop the game, show why, keep the editor alive. Nothing is rebuilt until
-    /// the user presses Play / Stop or saves a file.
-    fn on_panic(&mut self, stage: &str, message: String) {
+    fn stop_failed_session(&mut self) {
         if let Some(s) = self.session.take() {
             // The state may be half-updated: dropping it can panic again, which must not escape either.
             let _ = run_guarded(move || drop(s));
         }
-        self.crashed = true;
+        self.retry_blocked = true;
+        self.focus_next = false;
         self.mode = Mode::Edit;
+    }
+
+    /// The game (or the renderer) panicked: drop the game, show why, keep the editor alive.
+    fn on_panic(&mut self, stage: &str, message: String) {
+        self.stop_failed_session();
         self.stale_since = None;
         let text = tf("viewport.panicked", &[("stage", &stage), ("message", &message)]);
         self.last_error = Some(text.clone());
@@ -413,6 +649,10 @@ impl Viewport {
 
     fn report_error(&mut self) {
         let error = self.session.as_ref().and_then(|s| s.game.error()).map(str::to_string);
+        self.set_project_error(error);
+    }
+
+    fn set_project_error(&mut self, error: Option<String>) {
         if error != self.last_error {
             self.last_error = error.clone();
             self.events.push(ViewportEvent::Error(error));
@@ -471,7 +711,13 @@ impl Viewport {
             cam.position = self.cam.pos;
             cam.rotation = self.cam.rotation();
         }
+        let start = (self.profiling && self.mode == Mode::Play).then(Instant::now);
         let result = run_guarded(|| r.render_to_view(&s.world, &target.view, VIEW_FORMAT));
+        if let (Some(start), Ok(Ok(stats))) = (start, &result) {
+            self.render_history.record(start.elapsed(), *stats);
+        } else {
+            self.render_history.interrupt();
+        }
         s.world.scene.camera = game_camera;
         match result {
             Ok(Ok(_)) => self.gpu_error = None,
@@ -506,33 +752,44 @@ impl Viewport {
 
     // ------------------------------------------------------------------ ui
 
+    fn renderer_unavailable(&mut self, ctx: &egui::Context) {
+        // No frame can consume a Play result without a renderer. Don't leave the transport stuck
+        // in Starting (or a screenshot waiting forever for a frame that cannot be shown).
+        self.pending = None;
+        self.release_focus(ctx);
+        self.mode = Mode::Edit;
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let ctx = ui.ctx().clone();
         self.toolbar(ui, actions);
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         if self.gpu.is_none() {
+            self.renderer_unavailable(&ctx);
             ui.put(rect, egui::Label::new(RichText::new(t("viewport.no_gpu")).color(theme::TEXT_DIM)));
             return;
         }
         let ppp = ctx.pixels_per_point();
         let size = ((rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32);
-        if rect.width() < 2.0 || rect.height() < 2.0 || !self.ensure_gpu(size) {
+        if rect.width() < 2.0 || rect.height() < 2.0 {
+            self.release_focus(&ctx);
+            return;
+        }
+        if !self.ensure_gpu(size) {
+            self.renderer_unavailable(&ctx);
             // A refused device (`SPK-1501`) builds no renderer, so the overlay never draws: show the message here.
             if let Some(e) = &self.gpu_error {
                 ui.put(rect, egui::Label::new(RichText::new(e).color(theme::ERROR)).wrap());
             }
             return;
         }
-        // After a crash nothing is rebuilt on its own (that would crash every frame): Play, Stop or a saved file retries.
-        if self.session.is_none() && !self.crashed && self.pending.is_none() {
+        // Do not retry a failed build every frame: Play, Stop or a saved file retries.
+        if self.session.is_none() && !self.retry_blocked && self.pending.is_none() {
             self.build(false);
         }
         // A saved file never replaces a running Play build (Play would silently turn into Edit).
-        if self.mode == Mode::Edit
-            && !self.pending.as_ref().is_some_and(|p| p.play)
-            && self.stale_since.is_some_and(|s| s.elapsed() >= RELOAD_DELAY)
-        {
+        if !self.play_active() && self.stale_since.is_some_and(|s| s.elapsed() >= RELOAD_DELAY) {
             self.build(false);
         }
         self.poll_build();
@@ -541,6 +798,13 @@ impl Viewport {
         }
         if self.pending.is_some() {
             ctx.request_repaint_after(Duration::from_millis(30));
+        }
+        if self.is_starting_play() {
+            // A restart keeps only the old picture. Its game must not consume F5 / Ctrl+F5 or
+            // request Quit and inadvertently cancel the next game while the worker is running.
+            self.release_focus(&ctx);
+            self.paint_frame(ui, rect);
+            return;
         }
 
         // Focus: a click in the panel gives the game (or the fly camera) the keyboard.
@@ -557,11 +821,8 @@ impl Viewport {
                 )
             });
         }
-        if self.focused
-            && !focused
-            && let Some(s) = &mut self.session
-        {
-            s.world.input.release_all();
+        if self.focused && !focused {
+            self.release_focus(&ctx);
         }
         self.focused = focused;
 
@@ -595,11 +856,19 @@ impl Viewport {
             ctx.set_cursor_icon(egui::CursorIcon::None);
         }
         self.render();
+        self.paint_frame(ui, rect);
+        self.overlay(ui, rect);
+    }
+
+    fn paint_frame(&self, ui: &egui::Ui, rect: Rect) {
         if let Some(target) = &self.target {
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
             ui.painter().image(target.id, rect, uv, egui::Color32::WHITE);
         }
-        self.overlay(ui, rect, focused);
+    }
+
+    pub(super) fn has_fps_sample(&self) -> bool {
+        self.fps > 0.0
     }
 
     fn count_fps(&mut self, now: Instant) {
@@ -629,17 +898,29 @@ impl Viewport {
             let sound = if self.mute { icon::MUTE } else { icon::VOLUME };
             if theme::icon_button_sized(ui, sound, self.mute, t("viewport.sound_hint"), 22.0).clicked() {
                 self.mute = !self.mute;
-                if self.mode == Mode::Edit {
-                    self.build(false);
-                } else {
-                    self.play();
-                }
+                self.reload();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.pending.is_some() {
                     ui.label(RichText::new(t("viewport.building")).size(11.5).color(theme::WARN));
                 } else if self.mode == Mode::Play {
-                    ui.label(RichText::new(format!("{:.0} FPS", self.fps)).size(11.5).color(theme::OK).monospace());
+                    if self.fps > 0.0 {
+                        let fps = game::fps_label(self.fps);
+                        ui.label(RichText::new(format!("{fps} FPS")).size(11.5).color(theme::OK).monospace());
+                    }
+                    // Keep the entire scene usable: even a bottom banner can obscure a platform
+                    // or the HUD. The hint is also a real way to give the game focus.
+                    if !self.focused && ui.available_width() >= 24.0 {
+                        let hint = t("viewport.click_to_play");
+                        let text = RichText::new(format!("{}  {hint}", icon::VIEWPORT)).size(11.5).color(theme::TEXT_DIM);
+                        if ui
+                            .add_sized([ui.available_width(), 22.0], egui::Button::new(text).frame(false).truncate())
+                            .on_hover_text(hint)
+                            .clicked()
+                        {
+                            self.focus_next = true;
+                        }
+                    }
                 } else if self.mode == Mode::Pause {
                     ui.label(RichText::new(t("viewport.mode_pause")).size(11.5).color(theme::WARN));
                 }
@@ -647,7 +928,7 @@ impl Viewport {
         });
     }
 
-    fn overlay(&self, ui: &mut egui::Ui, rect: Rect, focused: bool) {
+    fn overlay(&self, ui: &mut egui::Ui, rect: Rect) {
         let painter = ui.painter_at(rect);
         // Play Mode 2px frame around the viewport (s&box / Unreal style).
         match self.mode {
@@ -700,13 +981,6 @@ impl Viewport {
                     painter.rect_filled(bg, 4.0, egui::Color32::from_black_alpha(150));
                     painter.galley(pos, galley, egui::Color32::WHITE);
                 }
-            }
-            Mode::Play if !focused => {
-                let text = t("viewport.click_to_play");
-                let galley = painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(14.0), egui::Color32::WHITE);
-                let bg = Rect::from_center_size(rect.center(), galley.size() + egui::vec2(24.0, 14.0));
-                painter.rect_filled(bg, 6.0, egui::Color32::from_black_alpha(170));
-                painter.galley(rect.center() - galley.size() / 2.0, galley, egui::Color32::WHITE);
             }
             Mode::Play => {}
         }
@@ -766,7 +1040,13 @@ impl Viewport {
                     m.surrender_focus(id);
                 }
             });
-            self.focused = false;
+            self.release_focus(ui.ctx());
+            // Losing focus deliberately cancels pending presses. Esc was the cause,
+            // not a stale control: pass its edge to this update without holding it.
+            if let Some(session) = &mut self.session {
+                session.world.input.key_event(SKey::Escape, true);
+                session.world.input.key_event(SKey::Escape, false);
+            }
         }
     }
 
@@ -899,9 +1179,14 @@ fn apply_profiling(profile: &mut FrameProfile, on: bool) {
 }
 
 /// The game of a build (runs on the build thread). `profile`: the Profiler panel is open and this is a played game.
-fn build_session(entry: PathBuf, play: bool, mute: bool, size: Option<(u32, u32)>, profile: bool) -> Session {
+fn build_session(entry: PathBuf, play: bool, mute: bool, size: Option<(u32, u32)>, profile: bool) -> Result<Session, String> {
+    let manifest = Manifest::load(entry.parent().unwrap_or_else(|| Path::new(".")))?;
     // The watchdog turns `while true do end` into a script error instead of a build that never ends.
-    let mut game = ScriptGame::new(entry).hot_reload(play).network(play).timeout(Some(SCRIPT_TIMEOUT));
+    let mut game = ScriptGame::new(entry)
+        .hot_reload(play)
+        .network(play)
+        .asset_memory_limit(manifest.asset_memory_limit_bytes())
+        .timeout(Some(SCRIPT_TIMEOUT));
     let mut world = World::new();
     engine::physics::install(&mut world);
     if profile {
@@ -917,7 +1202,7 @@ fn build_session(entry: PathBuf, play: bool, mute: bool, size: Option<(u32, u32)
     if !play {
         run_frame(&mut game, &mut world, EDIT_DT);
     }
-    Session { game, world }
+    Ok(Session { game, world })
 }
 
 impl Drop for Viewport {
@@ -1039,6 +1324,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(entry.parent().unwrap());
     }
 
+    #[test]
+    fn invalid_manifest_stops_play_without_a_panic_and_a_fix_restores_preview() {
+        let entry = slow_game("manifest", 0.0);
+        let manifest = entry.with_file_name("game.toml");
+        let mut v = Viewport::new(&entry);
+        v.mute = true;
+        std::fs::write(&manifest, "asset_memory_limit_kib = 3").unwrap();
+        v.play();
+        finish(&mut v);
+        assert_eq!(v.session.as_ref().unwrap().world.assets.asset_memory_limit, Some(3072));
+        std::fs::write(&manifest, "asset_memory_limit_kib = 0").unwrap();
+        v.reload();
+        finish(&mut v);
+        assert!(v.session.is_none() && v.is_edit() && !v.play_active() && v.retry_blocked);
+        assert!(matches!(v.take_events().as_slice(), [ViewportEvent::Error(Some(e))] if e.contains("SPK-1104") && e.contains("game.toml")));
+
+        std::fs::write(&manifest, "asset_memory_limit_kib = 4").unwrap();
+        v.files_changed(&HashSet::from([manifest]));
+        assert!(v.stale_since.is_some());
+        v.reload();
+        finish(&mut v);
+        assert_eq!(v.session.as_ref().unwrap().world.assets.asset_memory_limit, Some(4096));
+        assert!(matches!(v.take_events().as_slice(), [ViewportEvent::Error(None)]));
+        let _ = std::fs::remove_dir_all(entry.parent().unwrap());
+    }
+
     /// Play starts playing only once its game is built; a later build replaces an earlier one.
     #[test]
     fn play_waits_for_its_game_and_newer_builds_win() {
@@ -1048,10 +1359,160 @@ mod tests {
         v.build(false);
         v.play();
         assert_eq!(v.mode, Mode::Edit, "not playing before the game exists");
+        assert!(v.play_active() && v.is_starting_play());
         finish(&mut v);
         assert_eq!(v.mode, Mode::Play);
+        assert!(v.play_active() && !v.is_starting_play());
         assert!(v.pending.is_none(), "the replaced Edit build is not applied after Play");
         let _ = std::fs::remove_dir_all(entry.parent().unwrap());
+    }
+
+    #[test]
+    fn reload_keeps_pending_play_and_stop_discards_it() {
+        let entry = slow_game("restart", 0.0);
+        let mut v = Viewport::new(&entry);
+        v.mute = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        v.pending = Some(Pending { rx, play: true });
+        v.reload();
+        assert!(v.is_edit() && v.is_starting_play());
+        assert!(tx.send(Err(BuildError::Panic("late".into()))).is_err());
+        finish(&mut v);
+        assert_eq!(v.mode, Mode::Play);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        v.focused = true;
+        assert!(v.wants_keyboard());
+        v.pending = Some(Pending { rx, play: true });
+        assert!(!v.wants_keyboard(), "Ctrl+F5 and F5 must reach the editor while restarting");
+        v.toggle_pause();
+        v.step();
+        assert_eq!(v.mode, Mode::Play, "do not pause or step the old game during a restart");
+        v.stop();
+        assert!(!v.play_active());
+        assert!(tx.send(Err(BuildError::Panic("late".into()))).is_err());
+        finish(&mut v);
+        assert!(v.is_edit() && !v.play_active());
+        let _ = std::fs::remove_dir_all(entry.parent().unwrap());
+    }
+
+    #[test]
+    fn a_missing_renderer_cannot_leave_play_starting_forever() {
+        let mut v = Viewport::new(Path::new("main.luau"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        v.pending = Some(Pending { rx, play: true });
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| v.ui(ui, &mut Vec::new()));
+        out.textures_delta.clear();
+        assert!(!v.play_active());
+        assert!(tx.send(Err(BuildError::Panic("late".into()))).is_err());
+    }
+
+    #[test]
+    fn escape_releases_the_grab_and_held_input_but_reaches_the_game() {
+        let mut v = Viewport::new(Path::new("main.luau"));
+        v.mode = Mode::Play;
+        v.focused = true;
+        v.grab = Grab::Game { anchor: Pos2::ZERO, last: None };
+        let mut world = World::new();
+        world.input.key_event(SKey::W, true);
+        world.input.mouse_button_event(SButton::Left, true);
+        v.session = Some(Session { game: ScriptGame::new("main.luau"), world });
+        let raw = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(raw, |ui| v.feed_input(ui, ui.max_rect(), None));
+        out.textures_delta.clear();
+        assert!(!v.wants_keyboard());
+        assert_eq!(v.grab, Grab::None);
+        let input = &v.session.as_ref().unwrap().world.input;
+        assert!(input.pressed(SKey::Escape) && !input.down(SKey::Escape));
+        assert!(input.released(SKey::W) && !input.down(SKey::W));
+        assert!(!input.mouse_down(SButton::Left));
+    }
+
+    #[test]
+    fn play_tree_follows_live_transforms_without_retargeting_a_reused_slot() {
+        let mut world = World::new();
+        let parent = world.scene.add(engine::Object::empty());
+        world.scene[parent].transform.position = Vec3::X;
+        let runner = world.scene.add(engine::Object::empty());
+        world.scene[runner].name = "Runner".into();
+        world.scene.set_parent(runner, Some(parent)).unwrap();
+        let mut tree = PlayTree::default();
+        let revision = world.scene.revision();
+        tree.refresh(&world);
+        assert_eq!(tree.rows, [(parent, 0), (runner, 1)]);
+        tree.selected = Some(runner);
+        assert_eq!(tree.selected_object(&world).unwrap().world_position[0], Some(1.0));
+        assert_eq!(world.scene.revision(), revision, "inspection must not modify the scene");
+        world.scene[runner].transform.position = Vec3::X;
+        assert_eq!(tree.selected_object(&world).unwrap().world_position[0], Some(2.0));
+        assert!(world.destroy_object(runner));
+        let other = world.scene.add(engine::Object::empty());
+        assert_eq!(other.index(), runner.index());
+        assert_ne!(other, runner);
+        assert!(tree.selected_object(&world).is_none());
+        tree.refresh(&world);
+        assert!(tree.selected.is_none());
+
+        tree.query = "Runner".into();
+        tree.selected = Some(other);
+        world.note_scene_loaded("another.scene", true);
+        assert!(tree.selected_object(&world).is_none());
+        tree.refresh(&world);
+        assert!(tree.query.is_empty() && tree.selected.is_none());
+        assert_eq!(tree.rows, [(parent, 0), (other, 0)]);
+    }
+
+    #[test]
+    fn play_hint_stays_above_the_game_and_side_panels_show_actual_objects() {
+        let mut v = Viewport::new(Path::new("main.luau"));
+        let mut world = World::new();
+        let runner = world.scene.add(engine::Object::empty());
+        world.scene[runner].name = "Runner".into();
+        v.session = Some(Session { game: ScriptGame::new("main.luau"), world });
+        v.mode = Mode::Play;
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, 1.5);
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(910.0, 512.0));
+        let game_rect = Rect::from_min_max(egui::pos2(0.0, 30.0), egui::pos2(620.0, 280.0));
+        let tree_rect = Rect::from_min_size(egui::pos2(640.0, 0.0), egui::vec2(260.0, 100.0));
+        let details_rect = Rect::from_min_size(egui::pos2(640.0, 120.0), egui::vec2(260.0, 140.0));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut child = |name, rect| {
+                let mut child = ui.new_child(egui::UiBuilder::new().id_salt(name).max_rect(rect));
+                child.set_clip_rect(rect);
+                child
+            };
+            let mut toolbar = child("toolbar", Rect::from_min_size(Pos2::ZERO, egui::vec2(620.0, 26.0)));
+            v.toolbar(&mut toolbar, &mut Vec::new());
+            v.play_hierarchy_ui(&mut child("tree", tree_rect));
+            v.play_inspector_ui(&mut child("details", details_rect));
+            v.overlay(ui, game_rect);
+        });
+        out.textures_delta.clear();
+        for (needle, bounds) in [(t("viewport.click_to_play"), screen), ("Runner", tree_rect), (t("stats.objects"), details_rect)] {
+            let mut seen = false;
+            for shape in &out.shapes {
+                if let egui::Shape::Text(text) = &shape.shape
+                    && text.galley.text().contains(needle)
+                {
+                    let rect = text.visual_bounding_rect();
+                    assert!(bounds.contains_rect(rect) && !game_rect.intersects(rect), "misplaced {needle}: {rect:?}");
+                    seen = true;
+                }
+            }
+            assert!(seen, "missing {needle}");
+        }
     }
 
     #[test]

@@ -2,17 +2,25 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use engine::file_tx::{self, Revision};
 use serde_json::{Value, json};
 use spark_devtools::command_json::{command_from_json, widen_ints};
 
 use super::{Tab, Workspace, game, palette};
 use crate::ai::mcp::ToolOutput;
-use crate::ai::panel::{PanelAction, PendingWrite};
+use crate::ai::panel::{PanelAction, PendingWrite, SceneTarget};
 use crate::ai::{self, Agent, Event, Setup, claude};
+use crate::i18n::{t, tf};
+use crate::scene::document::SceneDocument;
 use crate::settings::Settings;
 
 /// Files the assistant reads or writes in one go.
 const FILE_LIMIT: u64 = 512 * 1024;
+
+/// Only an explicit opt-in on a screenshot's scripted question, never an interactive editor session.
+fn shot_write_opt_in(shot_asked: bool, value: Option<&str>) -> bool {
+    shot_asked && value == Some("1")
+}
 
 /// `rel` inside the project root, or why not (absolute paths, `..`, hidden folders).
 pub fn project_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
@@ -30,6 +38,44 @@ pub fn project_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(root.join(path))
 }
 
+/// Check the nearest existing ancestor too: a new script can be under a linked directory.
+/// Re-run this at approval, not just when constructing the preview.
+fn project_file(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let path = project_path(root, rel)?;
+    let project = root.canonicalize().map_err(|e| e.to_string())?;
+    for ancestor in path.ancestors() {
+        match std::fs::symlink_metadata(ancestor) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.to_string()),
+            Ok(_) => {
+                if ancestor.canonicalize().is_ok_and(|p| p.starts_with(&project)) {
+                    return Ok(path);
+                }
+                break;
+            }
+        }
+    }
+    Err(tf("ai.outside_project", &[("path", &rel)]))
+}
+
+impl From<&SceneDocument> for SceneTarget {
+    fn from(doc: &SceneDocument) -> Self {
+        Self { path: doc.path().into(), revision: doc.revision(), disk: doc.disk_revision() }
+    }
+}
+
+impl SceneTarget {
+    /// Also catches external saves before the editor's debounced watcher has fired.
+    fn matches(&self, doc: &SceneDocument) -> bool {
+        !doc.conflict && *self == Self::from(doc) && file_tx::read_revision(doc.path()).is_ok_and(|disk| disk == self.disk)
+    }
+}
+
+/// Open editors return normalized text; the preview and final save still compare exact bytes.
+fn text_revision(text: &str) -> Revision {
+    if text.contains("\r\n") { Revision::of(text.replace("\r\n", "\n").as_bytes()) } else { Revision::of(text.as_bytes()) }
+}
+
 impl Workspace {
     /// Credentials for the assistant, looked up once (the `ant` CLI is slow to start).
     pub(super) fn assistant_credentials(&mut self) -> Result<(), &str> {
@@ -40,24 +86,24 @@ impl Workspace {
     /// What the panel asked for this frame.
     pub(super) fn assistant_action(&mut self, action: PanelAction, settings: &Settings) {
         match action {
-            PanelAction::Send(text) => self.assistant_send(text, settings),
+            PanelAction::Send(text) => self.assistant_send(text, settings, false),
             PanelAction::UndoTurn => self.undo_assistant_turn(),
-            PanelAction::Write(write) => {
-                let out = self.write_project_file(&write.path, &write.content);
-                let _ = write.reply.send(out);
-            }
+            PanelAction::Write(write) => self.approve_write(write),
         }
     }
 
-    /// Takes back every scene edit of the assistant's last answer.
+    /// Only the exact scene step produced by the last answer may be undone, never a later manual edit.
     pub(crate) fn undo_assistant_turn(&mut self) {
-        let steps = std::mem::take(&mut self.assistant.scene_steps);
-        if let Some(doc) = &mut self.scene {
-            for _ in 0..steps {
-                if doc.undo().is_err() {
-                    break;
-                }
-            }
+        if self.assistant.is_busy() || self.assistant.scene_steps != 1 {
+            return;
+        }
+        let Some(doc) = self.scene.as_mut().filter(|doc| doc.can_undo_assistant()) else {
+            self.assistant.scene_steps = 0;
+            return;
+        };
+        match doc.undo() {
+            Ok(_) => self.assistant.scene_steps = 0,
+            Err(error) => self.assistant.error(error),
         }
     }
 
@@ -70,7 +116,12 @@ impl Workspace {
         self.assistant_credentials().map_err(str::to_string)
     }
 
-    pub(super) fn assistant_send(&mut self, text: String, settings: &Settings) {
+    pub(super) fn assistant_send(&mut self, text: String, settings: &Settings, scripted: bool) {
+        if self.assistant.is_busy() {
+            return;
+        }
+        // Screenshot permissions belong only to the scripted turn that was actually queued.
+        self.shot_asked = false;
         if let Err(e) = self.assistant_ready() {
             return self.assistant.error(e);
         }
@@ -108,9 +159,12 @@ impl Workspace {
             self.ai_agent_for = Some(wanted);
         }
         if let Some(agent) = &self.assistant.agent {
-            self.assistant.scene_steps = 0;
-            agent.send(text.clone(), setup);
-            self.assistant.started(text);
+            if !agent.send(text.clone(), setup) {
+                self.assistant.agent = None;
+                return self.assistant.error(crate::i18n::t("ai.disconnected").into());
+            }
+            self.shot_asked = scripted;
+            self.assistant.started(text, self.scene.as_ref().map(SceneTarget::from));
         }
     }
 
@@ -121,16 +175,19 @@ impl Workspace {
         for event in events {
             match event {
                 Event::Editor { name, input, reply } => {
+                    // This request may have been queued just before Stop, including a scene edit.
+                    if self.assistant.is_stopped() {
+                        let _ = reply.send(ToolOutput::error(t("ai.stopped")));
+                        continue;
+                    }
                     if name == "write_file" {
                         match self.prepare_write(&input) {
                             Ok((path, content, old)) => {
                                 self.assistant.ask_write(PendingWrite { path, content, old, reply });
-                                // `SPARK_EDITOR_SHOT_APPROVE=1` (review runs only): every change is applied as if approved.
-                                if std::env::var_os("SPARK_EDITOR_SHOT_APPROVE").is_some()
+                                if shot_write_opt_in(self.shot_asked, std::env::var("SPARK_EDITOR_SHOT_APPROVE").ok().as_deref())
                                     && let Some(w) = self.assistant.take_pending()
                                 {
-                                    let out = self.write_project_file(&w.path, &w.content);
-                                    let _ = w.reply.send(out);
+                                    self.approve_write(w);
                                 }
                             }
                             Err(e) => {
@@ -142,6 +199,7 @@ impl Workspace {
                     }
                 }
                 Event::Idle => {
+                    self.shot_asked = false;
                     // The answer is over: its scene edits become one undo step.
                     if let Some(doc) = &mut self.scene {
                         doc.end_group();
@@ -153,12 +211,22 @@ impl Workspace {
         }
         if self.assistant.is_busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        } else if !self.scene.as_ref().is_some_and(|doc| doc.can_undo_assistant()) {
+            self.assistant.scene_steps = 0;
         }
     }
 
     /// Runs one editor tool (all but `write_file`, which waits for the user).
     pub(super) fn editor_tool(&mut self, name: &str, input: &Value) -> ToolOutput {
         let root = self.project.root.clone();
+        // A queued scene edit must never follow the user into a different tab or overwrite
+        // a manual edit made while reviewing a script. Only our own edits advance the target.
+        if self.assistant.is_busy()
+            && matches!(name, "scene_apply" | "select")
+            && !self.assistant.scene_target.as_ref().zip(self.scene.as_ref()).is_some_and(|(target, doc)| target.matches(doc))
+        {
+            return ToolOutput::error(t("ai.scene_changed"));
+        }
         match name {
             "editor_state" => {
                 let (scene, selection) = match &self.scene {
@@ -169,7 +237,7 @@ impl Workspace {
                     None => (Value::Null, Vec::new()),
                 };
                 let active = self.active_doc.as_ref().map(|p| p.strip_prefix(&root).unwrap_or(p).to_string_lossy().replace('\\', "/"));
-                let (_, state) = game::state_label(self.game.state());
+                let (_, state) = game::state_label(self.transport_state());
                 ToolOutput::ok(
                     json!({
                         "project": root.display().to_string(),
@@ -178,7 +246,7 @@ impl Workspace {
                         "selection": selection,
                         "active_file": active,
                         "game": state,
-                        "playing_in_editor": !self.viewport.is_edit(),
+                        "playing_in_editor": self.viewport.play_active(),
                     })
                     .to_string(),
                 )
@@ -203,24 +271,23 @@ impl Workspace {
                     Ok(c) => c,
                     Err(e) => return ToolOutput::error(format!("bad command: {e}")),
                 };
-                // All edits of one answer are one undo step (closed when the answer ends).
-                if !doc.in_group() {
-                    doc.begin_group(crate::i18n::t("ai.undo_label"));
-                }
+                let first = self.assistant.scene_steps == 0;
+                let mut apply = |cmd| doc.apply_assistant(cmd, crate::i18n::t("ai.undo_label"), first);
                 // JSON has one number type: `5` is an integer, and a float field rejects it. Retry with floats.
-                let result = match doc.apply(cmd.clone()) {
+                let result = match apply(cmd.clone()) {
                     Err(e) => match widen_ints(&cmd) {
-                        Some(wide) => doc.apply(wide).map_err(|_| e),
+                        Some(wide) => apply(wide).map_err(|_| e),
                         None => Err(e),
                     },
                     ok => ok,
                 };
                 if result.is_ok() {
                     self.assistant.scene_steps = 1;
+                    self.assistant.scene_target = Some(SceneTarget::from(&*doc));
                 }
                 match result {
                     Ok(changed) => ToolOutput::ok(
-                        json!({ "ok": true, "changed": changed.iter().map(ToString::to_string).collect::<Vec<_>>(), "undo": "the user can press Ctrl+Z" })
+                        json!({ "ok": true, "scene": doc.game_path(), "changed": changed.iter().map(ToString::to_string).collect::<Vec<_>>(), "undo": "the user can press Ctrl+Z" })
                             .to_string(),
                     ),
                     Err(e) => ToolOutput::error(json!({ "ok": false, "error": e }).to_string()),
@@ -258,66 +325,163 @@ impl Workspace {
             }
             "read_file" => {
                 let rel = input.get("path").and_then(Value::as_str).unwrap_or("");
-                let path = match project_path(&root, rel) {
+                let path = match project_file(&root, rel) {
                     Ok(p) => p,
                     Err(e) => return ToolOutput::error(e),
                 };
-                if let Some(doc) = self.docs.get(&path) {
-                    return ToolOutput::ok(doc.text.clone());
+                if self.scene.as_ref().is_some_and(|doc| doc.path() == path) {
+                    return self.editor_tool("scene_read", &Value::Null);
                 }
-                match std::fs::metadata(&path) {
-                    Ok(m) if m.len() > FILE_LIMIT => ToolOutput::error(format!("'{rel}' is larger than {} KB", FILE_LIMIT / 1024)),
-                    Ok(_) => std::fs::read_to_string(&path).map_or_else(|e| ToolOutput::error(format!("'{rel}': {e}")), ToolOutput::ok),
-                    Err(e) => ToolOutput::error(format!("'{rel}': {e}")),
+                let text = if let Some(doc) = self.docs.get(&path) {
+                    doc.text.clone()
+                } else {
+                    if std::fs::metadata(&path).is_ok_and(|m| m.len() > FILE_LIMIT) {
+                        return ToolOutput::error(format!("'{rel}' is larger than {} KB", FILE_LIMIT / 1024));
+                    }
+                    match std::fs::read_to_string(&path) {
+                        Ok(text) => text,
+                        Err(e) => return ToolOutput::error(format!("'{rel}': {e}")),
+                    }
+                };
+                if self.assistant.is_busy() {
+                    self.assistant.files_read.insert(path, text_revision(&text));
                 }
+                ToolOutput::ok(text)
             }
             other => ToolOutput::error(format!("unknown editor tool '{other}'")),
         }
     }
 
-    /// Checks a `write_file` before the user is asked: `(path, content, current text)`.
-    pub(super) fn prepare_write(&self, input: &Value) -> Result<(String, String, Option<String>), String> {
-        let rel = input.get("path").and_then(Value::as_str).unwrap_or("").to_string();
-        let content = input.get("content").and_then(Value::as_str).ok_or("`content` is missing")?.to_string();
-        let path = project_path(&self.project.root, &rel)?;
+    /// Run both before showing the preview and again when approval arrives: tabs and buffers may have changed.
+    fn write_target(&self, rel: &str, content: &str) -> Result<PathBuf, String> {
+        let path = project_file(&self.project.root, rel)?;
         if content.len() as u64 > FILE_LIMIT {
             return Err(format!("the content is larger than {} KB", FILE_LIMIT / 1024));
         }
-        if self.scene.as_ref().is_some_and(|d| d.path() == path) {
-            return Err("this scene is open in the editor: change it with scene_apply".into());
+        // A different spelling of the same existing file (notably letter case on Windows) also counts.
+        let target = path.canonicalize().ok();
+        let same_file =
+            |other: &Path| other == path || target.as_ref().is_some_and(|p| other.canonicalize().as_ref().is_ok_and(|o| o == p));
+        if self.scene.as_ref().is_some_and(|d| same_file(d.path())) {
+            return Err(t("ai.use_scene_apply").into());
         }
-        if self.docs.get(&path).is_some_and(|d| d.is_dirty()) {
-            return Err(format!("'{rel}' has unsaved edits in the editor; ask the user to save or discard them first"));
+        if self.docs.iter().any(|d| d.requires_review() && same_file(&d.path)) {
+            return Err(tf("ai.unsaved_file", &[("path", &rel)]));
         }
-        let old = std::fs::read_to_string(&path).ok();
-        Ok((rel, content, old))
+        Ok(path)
     }
 
-    /// Writes an approved file and reloads it if it is open.
-    pub(super) fn write_project_file(&mut self, rel: &str, content: &str) -> ToolOutput {
-        let path = match project_path(&self.project.root, rel) {
-            Ok(p) => p,
-            Err(e) => return ToolOutput::error(e),
-        };
-        if let Some(dir) = path.parent()
-            && let Err(e) = std::fs::create_dir_all(dir)
+    /// Keep the exact disk bytes (including CRLF) behind the preview. Only an absent file means a new file.
+    pub(super) fn prepare_write(&self, input: &Value) -> Result<(String, String, Option<String>), String> {
+        let rel = input.get("path").and_then(Value::as_str).unwrap_or("");
+        let content = input.get("content").and_then(Value::as_str).ok_or("`content` is missing")?;
+        let path = self.write_target(rel, content)?;
+        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.len() > FILE_LIMIT) {
+            return Err(format!("'{rel}' is larger than {} KB", FILE_LIMIT / 1024));
+        }
+        let old = file_tx::read_optional(&path)
+            .map_err(|e| format!("'{rel}': {e}"))?
+            .map(String::from_utf8)
+            .transpose()
+            .map_err(|_| format!("'{rel}' is not UTF-8 text"))?;
+        if let Some(read) = self.assistant.files_read.get(&path)
+            && old.as_deref().map(text_revision) != Some(*read)
         {
-            return ToolOutput::error(format!("'{rel}': {e}"));
+            return Err(tf("ai.file_changed", &[("path", &rel)]));
         }
-        if let Err(e) = std::fs::write(&path, content) {
-            return ToolOutput::error(format!("'{rel}': {e}"));
+        Ok((rel.to_owned(), content.to_owned(), old))
+    }
+
+    /// A user approved this specific change, not a replacement of whatever is on disk at click time.
+    fn approve_write(&mut self, write: PendingWrite) {
+        let PendingWrite { path: rel, content, old, reply } = write;
+        if self.assistant.is_stopped() {
+            let _ = reply.send(ToolOutput::error(t("ai.stopped")));
+            return;
         }
-        if let Some(doc) = self.docs.get_mut(&path) {
-            doc.reload();
-        }
-        self.explorer.invalidate();
-        ToolOutput::ok(format!("wrote {rel} ({} lines)", content.lines().count()))
+        let result = self.write_target(&rel, &content).and_then(|path| {
+            let expected = old.as_deref().map(|text| Revision::of(text.as_bytes()));
+            file_tx::save(&path, expected, content.as_bytes())
+                .map_err(|e| if e.needs_review() { tf("ai.file_changed", &[("path", &rel)]) } else { e.to_string() })?;
+            self.explorer.invalidate();
+            if let Some(doc) = self.docs.get_mut(&path)
+                && !doc.reload()
+            {
+                return Err(tf("ai.reload_failed", &[("path", &rel)]));
+            }
+            if self.assistant.is_busy() {
+                self.assistant.files_read.insert(path, text_revision(&content));
+            }
+            Ok(tf("ai.saved_file", &[("path", &rel)]))
+        });
+        let _ = reply.send(result.map_or_else(ToolOutput::error, ToolOutput::ok));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mixed_answer_only_edits_the_original_scene_and_the_script_it_read() {
+        let stamp = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("spark-editor-review-{}-{stamp}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(dir.join("scenes")).unwrap();
+        std::fs::write(dir.join("game.toml"), "title = \"T\"\nspark = \"1.0\"\n").unwrap();
+        std::fs::write(dir.join("main.luau"), "-- one\r\n").unwrap();
+        let text = "[scene]\nformat_version = 2\n\n[[node]]\nid = \"door\"\nname = \"Door\"\n";
+        std::fs::write(dir.join("scenes/main.scene"), text).unwrap();
+        let project = spark_project::detect(&dir).unwrap();
+        let root = project.root.clone();
+        let mut ws = Workspace::open(project, &Settings::default(), &mut crate::toasts::Toasts::default());
+        let original = root.join("scenes/main.scene");
+        let alternate = root.join("scenes/room.scene");
+        std::fs::write(&alternate, text).unwrap();
+        ws.assistant.started("edit the door".into(), ws.scene.as_ref().map(SceneTarget::from));
+        let request = json!({ "path": "main.luau", "content": "-- replacement\n" });
+        assert_eq!(ws.editor_tool("read_file", &request).text, "-- one\n");
+        assert!(ws.prepare_write(&request).is_ok(), "an editor-normalized CRLF file still matches");
+        std::fs::write(root.join("main.luau"), "-- two\r\n").unwrap();
+        assert!(ws.prepare_write(&request).is_err(), "the stale proposal must not reach Apply");
+
+        let remove = json!({ "commands": [{ "op": "delete", "node": "door" }] });
+        let doc = ws.scene.take().unwrap();
+        ws.scene = Some(SceneDocument::open(&root, &alternate).unwrap());
+        assert!(ws.editor_tool("scene_apply", &remove).is_error);
+        assert!(ws.editor_tool("select", &json!({ "ids": ["door"] })).is_error);
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), 1, "same id and file contents, different scene");
+        ws.scene = Some(doc);
+        let add = json!({ "commands": [{ "op": "spawn", "node": { "id": "key", "name": "Key" } }] });
+        assert!(!ws.editor_tool("scene_apply", &add).is_error);
+        assert!(!ws.editor_tool("scene_apply", &remove).is_error, "our own edit advances the target");
+        let as_file = ws.editor_tool("read_file", &json!({ "path": "scenes/main.scene" }));
+        assert!(as_file.text.contains("Key") && !as_file.text.contains("Door"), "read the unsaved scene");
+        let failed_batch = json!({ "commands": [
+            { "op": "set", "node": "key", "path": "name", "value": "Changed halfway" },
+            { "op": "delete", "node": "missing" }
+        ]});
+        assert!(ws.editor_tool("scene_apply", &failed_batch).is_error);
+        assert_eq!(ws.editor_tool("scene_read", &Value::Null).text, as_file.text, "the failed batch must roll back only its own edits");
+        std::fs::write(&original, text.replace("Door", "Gate")).unwrap();
+        let remove_key = json!({ "commands": [{ "op": "delete", "node": "key" }] });
+        assert!(ws.editor_tool("scene_apply", &remove_key).is_error, "external save before the watcher fires");
+        std::fs::write(&original, text).unwrap();
+        ws.scene.as_mut().unwrap().rename(&engine::NodeId::new("key").unwrap(), "Manual").unwrap();
+        assert!(ws.editor_tool("scene_apply", &remove_key).is_error, "manual edits invalidate the target");
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), 1);
+        drop(ws);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn screenshot_approval_requires_the_scripted_question_and_exact_opt_in() {
+        assert!(!shot_write_opt_in(false, Some("1")));
+        for flag in [None, Some(""), Some("0"), Some("false"), Some("true"), Some("1 ")] {
+            assert!(!shot_write_opt_in(true, flag), "{flag:?}");
+        }
+        assert!(shot_write_opt_in(true, Some("1")));
+    }
 
     #[test]
     fn paths_stay_inside_the_project() {

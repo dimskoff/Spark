@@ -149,6 +149,10 @@ impl Default for SceneView {
 }
 
 impl SceneView {
+    pub(crate) fn rendered_scene(&self) -> bool {
+        self.target.is_some() && self.renderer.is_some() && self.error.is_none() && self.gpu_error.is_none()
+    }
+
     pub fn new() -> Self {
         Self {
             gpu: None,

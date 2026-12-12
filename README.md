@@ -162,7 +162,7 @@ An optional desktop app for working on a game, built with egui.
 - dockable panels: file explorer, code editor with Luau highlighting, console, problems (`spark check`), debugger,
   scene tree and a viewport that draws the game on the editor's GPU (fly camera, Play / Pause / Step / Stop)
 - previews of images (zoom, pan, pixel picker), sounds (waveform, playback) and glTF models (orbit view, animations)
-- F5 runs the game in its own process exactly as players get it; a live link (`spark-devtools`, TCP on localhost)
+- F5 starts Play in the viewport. Choose Run in a separate window for the external debugger. A live link (`spark-devtools`, TCP on localhost)
   shows stats and the scene of the running game and can pause, step and reload it
 
 It is a separate program installed next to `spark` (the release archives include it): `spark editor [path/to/game]`
@@ -237,7 +237,7 @@ spark check path/to/game [--frames N] [--seed N] [--json] [--replay FILE] [--typ
 spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS]   scenario tests (tests/*.luau), snapshots in tests/snapshots/
 spark diagnose path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]   why objects are invisible, still or broken (SPK- codes)
 spark profile path/to/game [--frames N] [--json]   per-system CPU time of a headless run (default 60 frames)
-spark bench path/to/game [--frames N] [--size WxH] [--json]   frame times over many frames, p50 / p95 / max
+spark bench path/to/game [--frames N] [--size WxH] [--json]   frame times over many frames, p50 / p95 / p99 / max
 spark golden path/to/game [--update] [--tolerance T] [--json]   compare a render with tests/golden.png
 spark diff a.png b.png [--tolerance T] [--out diff.png] [--json]   compare two images
 ```

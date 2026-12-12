@@ -357,6 +357,87 @@ fn a_rejected_text_scene_save_recovers_without_replacing_the_winner() {
 }
 
 #[test]
+fn map_json_undo_uses_the_reloaded_file_and_keep_mine_rebases_save_all() {
+    let (root, mut ws, mut settings, mut toasts) = workspace("map-json-history");
+    let path = root.join("level.tmj");
+    let old = r#"{"layers":[{"data":[1]}]}"#;
+    let fresh = r#"{"layers":[{"data":[2]}]}"#;
+    std::fs::write(&path, old).unwrap();
+    ws.handle(Action::OpenText(path.clone()), &mut settings, &mut toasts);
+    let ctx = egui::Context::default();
+    let id = egui::Id::new(("code-editor", &path));
+    let draw = |doc: &mut documents::Document, events| {
+        let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            ui.memory_mut(|m| m.request_focus(id));
+            documents::editor_ui(ui, doc, &root, &ws.drafts, 13.0);
+        });
+        out.textures_delta.clear();
+    };
+    let undo = || egui::Event::Key { key: Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
+    let doc = ws.docs.get_mut(&path).unwrap();
+    draw(doc, vec![]);
+    // Undo immediately, before egui's automatic one-second checkpoint.
+    doc.set_text_view(false);
+    doc.text = fresh.into(); // The canvas writes its edited JSON back into this same buffer.
+    doc.save().unwrap();
+    assert!(doc.on_disk_change() && doc.is_tilemap());
+    doc.set_text_view(true);
+    draw(doc, vec![egui::Event::Text(" ".into())]);
+    assert!(doc.is_dirty());
+    draw(doc, vec![undo()]);
+    assert_eq!(doc.text, fresh, "the old JSON must not undo a saved stroke");
+    std::fs::write(&path, old).unwrap();
+    assert!(doc.on_disk_change() && !doc.is_tilemap());
+    draw(doc, vec![egui::Event::Text(" ".into())]);
+    draw(doc, vec![undo()]);
+    assert_eq!(doc.text, old, "the old JSON must not undo an external reload");
+    draw(doc, vec![egui::Event::Text(" ".into())]);
+    std::fs::write(&path, fresh).unwrap();
+    assert!(doc.on_disk_change() && doc.conflict);
+    doc.keep_mine().unwrap();
+    draw(doc, vec![undo()]);
+    assert_eq!(doc.text, old);
+    assert!(doc.is_dirty(), "the disk now contains a different map");
+    assert!(ws.save_all(&mut toasts));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn closing_a_preview_and_recovering_a_draft_protect_edits_in_the_same_file() {
+    let (root, mut ws, mut settings, mut toasts) = workspace("preview-preserves-edits");
+    let folder = root.join("models");
+    let path = folder.join("tree.gltf");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(&path, "{}").unwrap();
+    ws.drafts.write(&path, "recovery copy");
+    ws.handle(Action::OpenText(path.clone()), &mut settings, &mut toasts);
+    ws.docs.get_mut(&path).unwrap().text = "still typing".into();
+    ws.handle(Action::OpenFile(path.clone()), &mut settings, &mut toasts);
+    assert!(matches!(ws.dock.find_active_focused(), Some((_, Tab::Asset(p))) if *p == path));
+    ws.handle(Action::CloseActive, &mut settings, &mut toasts);
+    assert!(ws.dock.find_tab(&Tab::Asset(path.clone())).is_none());
+    assert!(ws.dock.find_tab(&Tab::Doc(path.clone())).is_some());
+
+    let doc = ws.docs.get_mut(&path).unwrap();
+    doc.restore_draft(&ws.drafts);
+    assert_eq!(doc.text, "still typing");
+    assert_eq!(ws.delete_blocker(&folder), Some(path.as_path()));
+    assert!(ws.delete_blocker(&root.join("scenes")).is_none());
+    let doc = ws.docs.get_mut(&path).unwrap();
+    doc.text = "{}".into();
+    doc.conflict = true;
+    assert_eq!(ws.delete_blocker(&path), Some(path.as_path()));
+    let doc = ws.docs.get_mut(&path).unwrap();
+    doc.conflict = false;
+    doc.restore_draft(&ws.drafts);
+    assert_eq!(doc.text, "recovery copy", "a refused restore must not consume the draft");
+    ws.scene.as_mut().unwrap().conflict = true;
+    assert_eq!(ws.delete_blocker(&root.join("scenes")), Some(root.join("scenes/main.scene").as_path()));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn file_commands_open_save_close_and_ask_before_losing_edits() {
     let (root, mut ws, mut settings, mut toasts) = workspace("file-family");
     let code = root.join("main.luau");
@@ -697,7 +778,165 @@ fn the_assistant_edits_the_open_scene_with_undo_and_writes_files_only_when_appro
     );
     let (path, content, old) = ws.prepare_write(&serde_json::json!({ "path": "src/door.luau", "content": "-- door\n" })).unwrap();
     assert_eq!(old, None);
-    assert!(!ws.write_project_file(&path, &content).is_error);
+    assert!(!approve_assistant_write(&mut ws, &settings, (path, content, old)).is_error);
     assert_eq!(std::fs::read_to_string(root.join("src/door.luau")).unwrap(), "-- door\n");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Take the same route as the Apply button, including the tool result sent back to the assistant.
+fn approve_assistant_write(
+    ws: &mut Workspace,
+    settings: &Settings,
+    (path, content, old): (String, String, Option<String>),
+) -> crate::ai::mcp::ToolOutput {
+    use crate::ai::panel::{PanelAction, PendingWrite};
+    let (reply, result) = std::sync::mpsc::channel();
+    ws.assistant_action(PanelAction::Write(PendingWrite { path, content, old, reply }), settings);
+    result.try_recv().expect("the assistant must receive an answer even on conflict")
+}
+
+#[test]
+fn assistant_approval_cannot_overwrite_a_changed_deleted_or_new_file() {
+    let (root, mut ws, settings, _) = workspace("assistant-disk-conflict");
+    let path = root.join("main.luau");
+    let request = serde_json::json!({ "path": "main.luau", "content": "-- assistant\n" });
+    let pending = ws.prepare_write(&request).unwrap();
+    std::fs::write(&path, "-- two\n").unwrap(); // same length as the reviewed text
+    assert!(approve_assistant_write(&mut ws, &settings, pending).is_error);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "-- two\n");
+    assert_eq!(ws.docs.get(&path).unwrap().text, "-- one\n", "a failed approval must not reload the buffer");
+
+    let pending = ws.prepare_write(&request).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(approve_assistant_write(&mut ws, &settings, pending).is_error);
+    assert!(!path.exists());
+
+    let pending = ws.prepare_write(&request).unwrap();
+    assert!(pending.2.is_none());
+    std::fs::write(&path, "-- created by another writer\n").unwrap();
+    assert!(approve_assistant_write(&mut ws, &settings, pending).is_error);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "-- created by another writer\n");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn assistant_approval_rechecks_unsaved_buffers_and_the_open_scene() {
+    let (root, mut ws, settings, _) = workspace("assistant-buffer-conflict");
+    let path = root.join("main.luau");
+    let request = serde_json::json!({ "path": "main.luau", "content": "-- assistant\n" });
+    let pending = ws.prepare_write(&request).unwrap();
+    ws.docs.get_mut(&path).unwrap().text = "-- still typing\n".into();
+    assert!(approve_assistant_write(&mut ws, &settings, pending).is_error);
+    assert!(ws.docs.get(&path).is_some_and(|doc| doc.is_dirty() && doc.text == "-- still typing\n"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "-- one\n");
+    assert!(ws.prepare_write(&request).is_err());
+
+    let scene = ws.scene.take().unwrap();
+    let before = std::fs::read(scene.path()).unwrap();
+    let pending = ws.prepare_write(&serde_json::json!({ "path": "scenes/main.scene", "content": "replacement" })).unwrap();
+    ws.scene = Some(scene);
+    assert!(approve_assistant_write(&mut ws, &settings, pending).is_error);
+    assert_eq!(std::fs::read(root.join("scenes/main.scene")).unwrap(), before);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn assistant_approval_uses_exact_disk_bytes_and_reloads_only_after_success() {
+    let (root, mut ws, settings, _) = workspace("assistant-write-reload");
+    let path = root.join("main.luau");
+    let request = serde_json::json!({ "path": "main.luau", "content": "-- assistant\r\n" });
+    std::fs::write(&path, "-- one\r\n").unwrap();
+    assert!(ws.docs.get_mut(&path).unwrap().reload());
+    let pending = ws.prepare_write(&request).unwrap();
+    assert_eq!(pending.2.as_deref(), Some("-- one\r\n"));
+    let result = approve_assistant_write(&mut ws, &settings, pending);
+    assert!(!result.is_error, "{}", result.text);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "-- assistant\r\n");
+    assert!(ws.docs.get(&path).is_some_and(|doc| !doc.is_dirty() && doc.text == "-- assistant\n"));
+
+    std::fs::write(&path, [0xff]).unwrap();
+    assert!(ws.prepare_write(&request).is_err(), "a non-text file is not a new file");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn assistant_spawn(ws: &mut Workspace, id: &str) {
+    let request = serde_json::json!({ "commands": [{ "op": "spawn", "node": { "id": id, "name": id } }] });
+    let result = ws.editor_tool("scene_apply", &request);
+    assert!(!result.is_error, "{}", result.text);
+}
+
+#[test]
+fn assistant_undo_reverts_exactly_one_uninterrupted_turn() {
+    let (root, mut ws, _, _) = workspace("assistant-undo");
+    let user = ws.scene.as_mut().unwrap().create(&NewNode::Empty, None, engine::Vec3::ZERO).unwrap();
+    let before = ws.scene.as_ref().unwrap().node_count();
+    assistant_spawn(&mut ws, "first");
+    assistant_spawn(&mut ws, "second");
+    ws.scene.as_mut().unwrap().end_group();
+    assert_eq!(ws.scene.as_ref().unwrap().node_count(), before + 2);
+    ws.undo_assistant_turn();
+    ws.undo_assistant_turn();
+    let doc = ws.scene.as_ref().unwrap();
+    assert_eq!(doc.node_count(), before);
+    assert!(doc.object(&user).is_some());
+    assert_eq!(ws.assistant.scene_steps, 0);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn assistant_undo_cannot_take_a_newer_edit_or_another_documents_step() {
+    for reopen in [false, true] {
+        let (root, mut ws, _, _) = workspace("assistant-undo-stale");
+        assistant_spawn(&mut ws, "helper");
+        ws.scene.as_mut().unwrap().end_group();
+        if reopen {
+            // Same path, same history state number, different document and different author.
+            ws.scene = Some(SceneDocument::open(&root, &root.join("scenes/main.scene")).unwrap());
+        }
+        let user = ws.scene.as_mut().unwrap().create(&NewNode::Empty, None, engine::Vec3::ZERO).unwrap();
+        ws.undo_assistant_turn();
+        assert!(ws.scene.as_ref().unwrap().object(&user).is_some());
+        assert_eq!(ws.assistant.scene_steps, 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn assistant_undo_does_not_merge_a_manual_drag_between_tool_calls() {
+    let (root, mut ws, _, _) = workspace("assistant-undo-drag");
+    let id = engine::NodeId::new("a1").unwrap();
+    assistant_spawn(&mut ws, "first");
+    let doc = ws.scene.as_mut().unwrap();
+    for x in [1.0, 2.0] {
+        doc.set_axis(std::slice::from_ref(&id), "transform.position", 0, x, true).unwrap();
+    }
+    doc.end_interaction();
+    assistant_spawn(&mut ws, "second");
+    ws.scene.as_mut().unwrap().end_group();
+    ws.undo_assistant_turn();
+    let doc = ws.scene.as_mut().unwrap();
+    assert_eq!(doc.history().len(), 3, "the manual drag and the two assistant groups must be separate");
+    assert_eq!(doc.node_count(), 3, "no partial undo of an interrupted turn");
+    doc.undo().unwrap();
+    assert_eq!(doc.node_count(), 2);
+    assert_eq!(doc.world.scene[doc.object(&id).unwrap()].transform.position.x, 2.0);
+    doc.undo().unwrap();
+    assert_eq!(doc.world.scene[doc.object(&id).unwrap()].transform.position.x, 0.0);
+    doc.undo().unwrap();
+    assert_eq!(doc.node_count(), 1);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn ordinary_undo_during_an_assistant_answer_sends_the_complete_inverse_to_the_game() {
+    let (root, mut ws, _, _) = workspace("assistant-undo-live");
+    assistant_spawn(&mut ws, "first");
+    assistant_spawn(&mut ws, "second");
+    let doc = ws.scene.as_mut().unwrap();
+    doc.drop_applied();
+    doc.undo().unwrap();
+    assert_eq!(doc.node_count(), 1);
+    let inverse = doc.history().redo_steps().last().unwrap().inverse.clone();
+    assert_eq!(doc.take_applied(), [inverse]);
     let _ = std::fs::remove_dir_all(&root);
 }

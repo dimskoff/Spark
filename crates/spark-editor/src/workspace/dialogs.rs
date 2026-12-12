@@ -9,18 +9,11 @@ use crate::i18n::{t, tf};
 use crate::scene::document::{SceneDocument, is_scene_file};
 use crate::settings::Settings;
 use crate::theme;
-use crate::toasts::Toasts;
 
 use super::{Action, Dialog, Tab, Workspace, dismissable};
 
 impl Workspace {
-    pub(super) fn dialogs(
-        &mut self,
-        ctx: &egui::Context,
-        settings: &mut Settings,
-        toasts: &mut Toasts,
-        actions: &mut Vec<Action>,
-    ) -> Option<AppAction> {
+    pub(super) fn dialogs(&mut self, ctx: &egui::Context, settings: &mut Settings, actions: &mut Vec<Action>) -> Option<AppAction> {
         let is_file = matches!(self.dialog, Some(Dialog::NewFile { .. }));
         let scene_name = self.scene.as_ref().map(SceneDocument::file_name).unwrap_or_default();
         let dialog = self.dialog.as_mut()?;
@@ -82,7 +75,11 @@ impl Workspace {
                             *error = Some(t("dialog.bad_name").into());
                         } else if target == *path {
                             close = true;
-                        } else if name_taken(path, &target) {
+                        } else if name_taken(path, &target)
+                            // A removed file can still be open. Do not rename another document over its buffer.
+                            || self.docs.iter().any(|doc| doc.path.starts_with(&target))
+                            || self.scene.as_ref().is_some_and(|doc| doc.path().starts_with(&target))
+                        {
                             *error = Some(tf("dialog.exists", &[("name", &name.trim())]));
                         } else {
                             let root = &self.project.root;
@@ -93,8 +90,11 @@ impl Workspace {
                                     let preview = spark_project::assets::rename(root, &old, &new, true)?;
                                     for (file, _, _, _) in &preview.edits {
                                         let full = root.join(file);
-                                        let changed = self.docs.get(&full).is_some_and(|doc| doc.is_dirty())
-                                            || self.scene.as_ref().is_some_and(|doc| doc.path() == full && doc.is_dirty());
+                                        let changed = self.docs.get(&full).is_some_and(|doc| doc.requires_review())
+                                            || self
+                                                .scene
+                                                .as_ref()
+                                                .is_some_and(|doc| doc.path() == full && (doc.is_dirty() || doc.conflict));
                                         if changed {
                                             return Err(format!("Save changes in '{file}' before renaming this asset."));
                                         }
@@ -137,23 +137,8 @@ impl Workspace {
                     ui.label(tf("dialog.delete_body", &[("name", &rel.display())]));
                     ui.add_space(8.0);
                     let (ok, cancel) = buttons(ui, t("dialog.delete_ok"));
-                    if ok {
-                        match trash::delete(&*path) {
-                            Ok(()) => {
-                                let mut gone: Vec<PathBuf> =
-                                    self.docs.iter().map(|d| d.path.clone()).filter(|p| p.starts_with(&*path)).collect();
-                                gone.extend(self.dock.iter_all_tabs().filter_map(|(_, t)| match t {
-                                    Tab::Asset(p) if p.starts_with(&*path) => Some(p.clone()),
-                                    _ => None,
-                                }));
-                                for p in gone {
-                                    actions.push(Action::ForceClose(p));
-                                }
-                                self.explorer.invalidate();
-                                toasts.info(tf("dialog.deleted", &[("name", &rel.display())]));
-                            }
-                            Err(e) => toasts.error(tf("dialog.delete_failed", &[("error", &e)])),
-                        }
+                    if ok && !cancel {
+                        actions.push(Action::MoveToTrash(path.clone()));
                         close = true;
                     }
                     close |= cancel;

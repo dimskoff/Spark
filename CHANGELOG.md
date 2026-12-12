@@ -40,11 +40,20 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Editor and playable starters
 
+- Assistant changes stay on the original scene and script revision. Review the old and new lines before applying;
+  rejecting a proposal or failing a write blocks dependent edits until your next message.
+- Open a finite orthogonal Tiled `.tmj` in the project browser to paint, pick, fill or erase cells and undo whole strokes.
+  Save before Play to see the new collision geometry. Unsupported maps remain editable as JSON.
 - The platformer includes an editable character animation strip, gamepad controls, pause and contrast settings,
   and a saved best score. Its scenario covers both keyboard and controller play.
 
-### Editor
-
+- At compact window sizes the inspector exposes transform fields without hiding the Z controls.
+  A locked inspector edits the collider it displays, not the current selection. While a game is starting,
+  Stop and Restart apply to that pending game. Large project listings are indexed in the background.
+- The embedded Profiler separates CPU render submission from reflection refresh latency, reports sample
+  counts and exports render metrics independently of the original frame-phase JSON.
+- Deleting a prefab and reusing its ID no longer turns an unrelated replacement into a prefab on disk.
+  Undo restores the original instance and its overrides, not just its individual nodes.
 - A new look and a simpler layout, in the spirit of Godot and Roblox Studio: Phosphor icons instead of emoji, rounded
   panels, a top bar with **Scene · Script · Game** and the play controls in the middle, an **Insert** ribbon (cube,
   sphere, cylinder, floor, light, camera, empty in one click) and one bottom dock for console, problems, debugger,

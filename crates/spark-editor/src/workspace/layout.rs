@@ -22,6 +22,11 @@ use super::viewport::ViewportEvent;
 use super::watcher::Watcher;
 use super::{Action, Dialog, Tab, Workspace, tab_visible};
 
+/// Split docks can show both views. The last click in the authored scene keeps its sidebars until the user returns to Play.
+fn show_play_panels(dock: &egui_dock::DockState<Tab>, playing: bool, scene_focus: bool) -> bool {
+    playing && tab_visible(dock, &Tab::Viewport) && !(scene_focus && tab_visible(dock, &Tab::SceneView))
+}
+
 impl Workspace {
     // ------------------------------------------------------------------ frame
 
@@ -57,11 +62,13 @@ impl Workspace {
         self.poll_assistant(&ctx);
         if let Some(text) = self.shot_ask.take() {
             self.show_tab(Tab::Assistant);
-            self.assistant_send(text, settings);
-            self.shot_asked = true;
+            self.assistant_send(text, settings, true);
         }
 
         let mut actions = Vec::new();
+        if !tab_visible(&self.dock, &Tab::Viewport) {
+            self.viewport.release_focus(ui.ctx());
+        }
         self.shortcuts(ui, &mut actions);
 
         egui::Panel::top("ws-topbar")
@@ -92,7 +99,7 @@ impl Workspace {
             }
         }
 
-        let mut result = self.dialogs(&ctx, settings, toasts, &mut actions);
+        let mut result = self.dialogs(&ctx, settings, &mut actions);
         for action in actions {
             if let Some(a) = self.handle(action, settings, toasts) {
                 result = Some(a);
@@ -210,6 +217,9 @@ impl Workspace {
                 if changes.contains(&doc.path) && !doc.on_disk_change() {
                     log::info!("{} was removed on disk", doc.path.display());
                 }
+                if let Some(tiles) = doc.tiles_mut() {
+                    tiles.files_changed(&changes);
+                }
             }
             self.scene_files_changed(&changes, toasts);
         }
@@ -259,6 +269,20 @@ impl Workspace {
         }
     }
 
+    /// The layer list and brush inspector can own dock focus while the map
+    /// still owns edits. A hidden file must never intercept scene shortcuts.
+    pub(super) fn visible_map(&self) -> Option<PathBuf> {
+        let path = self.active_doc.as_ref()?;
+        if !super::tilemap::is_map(path) || self.scene_focus && tab_visible(&self.dock, &Tab::SceneView) {
+            return None;
+        }
+        tab_visible(&self.dock, &Tab::Doc(path.clone())).then(|| path.clone())
+    }
+
+    pub(super) fn play_panels(&self) -> bool {
+        show_play_panels(&self.dock, self.viewport.play_active(), self.scene_focus)
+    }
+
     fn shortcuts(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let ctrl = Modifiers::COMMAND;
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
@@ -267,7 +291,14 @@ impl Workspace {
         let dialog = self.dialog.is_some() || self.palette.mode().is_some();
         let game = self.viewport.wants_keyboard();
         let typing = ui.ctx().egui_wants_keyboard_input();
-        if self.scene.is_some() && !self.scene_view.wants_keyboard() {
+        let active_map = self.visible_map();
+        let has_history = match &active_map {
+            // JSON mode leaves the key to TextEdit, never to a hidden scene.
+            Some(path) => self.docs.get(path).is_some_and(|d| d.is_tilemap()),
+            // Play inspection is read-only: Ctrl+Z must not quietly edit the hidden authoring document.
+            None => self.scene.is_some() && !self.play_panels(),
+        };
+        if has_history && !self.scene_view.wants_keyboard() {
             let scene_keys = [
                 (KeyboardShortcut::new(ctrl_shift, Key::Z), Action::SceneRedo),
                 (KeyboardShortcut::new(ctrl, Key::Z), Action::SceneUndo),
@@ -276,7 +307,14 @@ impl Workspace {
             let on = shortcut_fires(ShortcutScope::Scene, dialog, game, typing);
             ui.input_mut(|i| {
                 for (shortcut, action) in scene_keys {
-                    if on && i.consume_shortcut(&shortcut) {
+                    if !on || !i.consume_shortcut(&shortcut) {
+                        continue;
+                    }
+                    if let Some(path) = &active_map {
+                        if let Some(doc) = self.docs.get_mut(path) {
+                            doc.tile_history(matches!(action, Action::SceneRedo));
+                        }
+                    } else {
                         actions.push(action);
                     }
                 }
@@ -312,9 +350,9 @@ impl Workspace {
             }
             clicked
         };
-        let state = self.game.state();
-        let running = state != GameState::Stopped;
-        let live = self.game.is_connected();
+        let state = self.transport_state();
+        let running = self.game.state() != GameState::Stopped;
+        let live = self.game.is_connected() && self.game.state() != GameState::Stopping;
         let has_doc = self.active_doc.is_some();
 
         egui::MenuBar::new().ui(ui, |ui| {
@@ -400,7 +438,7 @@ impl Workspace {
                 }
             });
             ui.menu_button(t("menu.game"), |ui| {
-                let viewport_idle = self.viewport.is_edit();
+                let viewport_idle = !self.viewport.play_active();
                 if item(ui, &format!("{} {}", icon::RUN, t("game.run")), "F5", viewport_idle) {
                     actions.push(Action::TogglePlay);
                 }
@@ -410,16 +448,22 @@ impl Workspace {
                 if item(ui, &format!("{} {}", icon::STOP, t("game.stop")), "Shift+F5", running || !viewport_idle) {
                     actions.push(Action::Stop);
                 }
-                if item(ui, &format!("{} {}", icon::RELOAD, t("game.restart")), &sc_restart, running) {
+                if item(
+                    ui,
+                    &format!("{} {}", icon::RELOAD, t("game.restart")),
+                    &sc_restart,
+                    !matches!(state, GameState::Stopped | GameState::Stopping),
+                ) {
                     actions.push(Action::Restart);
                 }
                 ui.separator();
-                let paused = state == GameState::Paused || self.viewport.is_paused();
+                let paused = state == GameState::Paused;
+                let can_control = matches!(state, GameState::Running | GameState::Paused);
                 let pause = if paused { t("game.resume") } else { t("game.pause") };
-                if item(ui, pause, "F6", live || !viewport_idle) {
+                if item(ui, pause, "F6", can_control) {
                     actions.push(Action::TogglePause);
                 }
-                if item(ui, t("game.step"), "F7", live || !viewport_idle) {
+                if item(ui, t("game.step"), "F7", can_control) {
                     actions.push(Action::Step);
                 }
                 if item(ui, t("game.reload"), &sc_reload, live) {
@@ -505,6 +549,11 @@ impl Workspace {
         style.tab_bar.height = 25.0;
         style.tab_bar.corner_radius = top;
         style.separator.width = 3.0;
+        // The default 175pt minimum reserves 263 physical pixels for every
+        // split at 150% zoom, starving the scene and inspector on a laptop.
+        if ui.available_height() < 600.0 {
+            style.separator.extra = 96.0;
+        }
         style.separator.extra_interact_width = 4.0;
         style.separator.color_idle = theme::BG;
         style.separator.color_hovered = theme::ACCENT_DIM;
@@ -536,8 +585,14 @@ impl Workspace {
 
         // The `ant` CLI is asked for credentials only once the assistant is actually shown.
         let ai_ready = if tab_visible(&self.dock, &Tab::Assistant) { self.assistant_ready() } else { Ok(()) };
+        // The last script remains the save target while other tabs have focus.
+        // Only a *visible* tile map takes over the scene sidebars.
+        let tilemap = self.visible_map().filter(|path| self.docs.get(path).is_some_and(|d| d.is_tilemap()));
         let mut viewer = Viewer {
             root: &self.project.root,
+            tilemap: tilemap.as_deref(),
+            play_panels: tilemap.is_none() && self.play_panels(),
+            live_behind: self.live_behind,
             docs: &mut self.docs,
             drafts: &self.drafts,
             explorer: &mut self.explorer,
@@ -605,4 +660,18 @@ impl Workspace {
     }
 
     // ------------------------------------------------------------------ dialogs
+}
+
+#[cfg(test)]
+#[test]
+fn play_panels_follow_the_visible_view_not_an_open_document_or_a_hidden_game() {
+    let mut dock = super::default_layout();
+    assert!(!show_play_panels(&dock, true, true));
+    let game = dock.find_tab(&Tab::Viewport).unwrap();
+    dock.set_active_tab(game).unwrap();
+    assert!(show_play_panels(&dock, true, true), "the previous scene click cannot pin a hidden document");
+    assert!(!show_play_panels(&dock, false, false), "a frozen preview is not Play");
+    let scene = dock.find_tab(&Tab::SceneView).unwrap();
+    dock.set_active_tab(scene).unwrap();
+    assert!(!show_play_panels(&dock, true, false), "returning to Scene restores the authoring panels");
 }

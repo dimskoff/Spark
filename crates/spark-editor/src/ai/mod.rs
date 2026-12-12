@@ -55,7 +55,8 @@ pub fn editor_tools() -> Vec<Value> {
              [r,g,b,a] in 0..1; a 1 m cube resting on a floor at y=0 has position y=0.5); \
              {\"op\":\"set\",\"node\":ID,\"path\":\"transform.position\",\"value\":[0,1,0]}; \
              {\"op\":\"delete\",\"node\":ID}; {\"op\":\"add_component\",\"node\":ID,\"component\":\"light\"}; remove_component; \
-             reparent. Read field names from scene_read; errors name the field that is wrong. Edits reach a running game live; the \
+             reparent. For a node reference value use {\"$node\":\"id\"}, for an asset reference {\"$asset\":\"path\"}. \
+             Read field names from scene_read; errors name the field that is wrong. Edits reach a running game live; the \
              user saves the file.",
             json!({ "commands": { "type": "array", "items": { "type": "object" }, "minItems": 1 } }),
             &["commands"],
@@ -104,7 +105,8 @@ pub fn system_prompt(root: &std::path::Path, lang: crate::i18n::Lang) -> String 
          - Look before you act: editor_state and scene_read for the scene, read_file for code. Use spark_api_search / \
          spark_api_show / spark_guide instead of guessing engine API names.\n\
          - Change the open scene only with scene_apply, all changes of a request in one call (one undo step, visible at once). Change code with write_file (the user \
-         approves it). After changing code, run spark_check; run spark_test when the game has tests; use spark_screenshot to \
+         approves it). If a file or scene edit fails or is declined, do not retry mutations until the next user message. \
+         Report which changes actually succeeded. After changing code, run spark_check; run spark_test when the game has tests; use spark_screenshot to \
          look at the result when it matters.\n\
          - Keep replies short and concrete: what you changed and what the user should look at. Reply in {language} unless the \
          user writes in another language.",
@@ -164,7 +166,6 @@ impl Agent {
             .spawn(move || {
                 let mut session = Session::new(transport);
                 while let Ok((text, setup)) = from_ui.recv() {
-                    flag.store(false, Ordering::Relaxed);
                     session.turn(&text, &setup, &to_ui, &flag);
                     if to_ui.send(Event::Idle).is_err() {
                         break;
@@ -175,8 +176,14 @@ impl Agent {
         Self { to_agent, events, stop }
     }
 
-    pub fn send(&self, text: String, setup: Setup) {
-        let _ = self.to_agent.send((text, setup));
+    pub fn send(&self, text: String, setup: Setup) -> bool {
+        // Reset before enqueueing. Resetting in the worker would lose an immediate Stop.
+        self.stop.store(false, Ordering::Relaxed);
+        self.to_agent.send((text, setup)).is_ok()
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
     }
 
     /// Stops the turn after the request or tool that is running now.
@@ -218,7 +225,12 @@ impl Session {
 
     /// One user message and everything the model does until it is done.
     pub fn turn(&mut self, text: &str, setup: &Setup, ui: &Sender<Event>, stop: &AtomicBool) {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
         self.messages.push(json!({ "role": "user", "content": text }));
+        let initial_request = self.messages.len();
+        let mut edits_blocked = false;
         let tools = self.tools(setup);
         for _ in 0..40 {
             if stop.load(Ordering::Relaxed) {
@@ -235,8 +247,11 @@ impl Session {
                 Ok(r) => r,
                 Err(e) => {
                     let _ = ui.send(Event::Error(e));
-                    // The user message stays: a retry sends it again.
-                    self.messages.pop();
+                    // A first-request retry sends the user text again. A later error must keep
+                    // every tool_result paired with its tool_use, including writes already applied.
+                    if self.messages.len() == initial_request {
+                        self.messages.pop();
+                    }
                     return;
                 }
             };
@@ -268,8 +283,23 @@ impl Session {
                 let name = block.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
                 let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
                 let _ = ui.send(Event::ToolStarted { id: id.clone(), name: name.clone(), input: input.clone() });
-                let output =
-                    if stop.load(Ordering::Relaxed) { ToolOutput::error("stopped by the user") } else { self.run_tool(&name, input, ui) };
+                let edit = matches!(name.as_str(), "write_file" | "scene_apply");
+                let output = if stop.load(Ordering::Relaxed) {
+                    ToolOutput::error(crate::i18n::t("ai.stopped"))
+                } else if edits_blocked && (edit || name == "select") {
+                    ToolOutput::error(crate::i18n::t("ai.skipped"))
+                } else {
+                    let output = self.run_tool(&name, input, ui);
+                    // A dependent scene change must not run after its script was declined or
+                    // changed on disk. Keep reads available to explain partial progress.
+                    if edit && output.is_error {
+                        edits_blocked = true;
+                        if !stop.load(Ordering::Relaxed) {
+                            let _ = ui.send(Event::Error(crate::i18n::t("ai.edits_paused").into()));
+                        }
+                    }
+                    output
+                };
                 results.push(json!({ "type": "tool_result", "tool_use_id": id, "content": output.content(), "is_error": output.is_error }));
                 let _ = ui.send(Event::ToolFinished { id, output });
             }
@@ -363,6 +393,82 @@ mod tests {
         assert_eq!(results[0]["content"][0]["text"], "editor_state answer");
         assert_eq!(results[1]["is_error"], true, "no spark: the engine tool reports why");
         assert!(sent[0]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "scene_apply"));
+    }
+
+    #[test]
+    fn stop_declines_the_pending_write_and_skips_later_tools_in_the_same_answer() {
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let answers = VecDeque::from([json!({ "stop_reason": "tool_use", "content": [
+            { "type": "tool_use", "id": "w", "name": "write_file", "input": { "path": "unused", "content": "new" } },
+            { "type": "tool_use", "id": "s", "name": "scene_apply", "input": {} }
+        ]})]);
+        let mut panel = panel::AssistantPanel::default();
+        let agent = Agent::start(Box::new(Script { answers, sent: Arc::clone(&sent) }));
+        assert!(agent.send("test".into(), setup()));
+        panel.agent = Some(agent);
+        let mut finished = Vec::new();
+        loop {
+            let events = &panel.agent.as_ref().unwrap().events;
+            match events.recv_timeout(std::time::Duration::from_secs(5)).expect("Stop must release the waiting tool") {
+                Event::Editor { name, reply, .. } => {
+                    assert_eq!(name, "write_file", "no scene command should run after Stop");
+                    panel.ask_write(panel::PendingWrite { path: "unused".into(), content: "new".into(), old: None, reply });
+                    panel.stop();
+                    assert!(panel.is_stopped() && !panel.has_pending());
+                }
+                Event::ToolFinished { id, output } => {
+                    assert!(output.is_error);
+                    finished.push(id);
+                }
+                Event::Idle => break,
+                _ => {}
+            }
+        }
+        assert_eq!(finished, ["w", "s"]);
+        assert_eq!(sent.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_rejected_script_blocks_dependent_changes_and_a_failed_follow_up_keeps_the_receipts() {
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let answers = VecDeque::from([
+            json!({ "stop_reason": "tool_use", "content": [
+                { "type": "tool_use", "id": "a", "name": "write_file", "input": { "path": "door.luau" } },
+                { "type": "tool_use", "id": "b", "name": "write_file", "input": { "path": "key.luau" } },
+                { "type": "tool_use", "id": "c", "name": "scene_apply", "input": {} }
+            ]}),
+            json!({ "stop_reason": "tool_use", "content": [
+                { "type": "tool_use", "id": "d", "name": "write_file", "input": { "path": "key.luau" } },
+                { "type": "tool_use", "id": "e", "name": "editor_state", "input": {} }
+            ]}),
+            // The follow-up request fails; the next question must still know which edits happened.
+        ]);
+        let mut session = Session::new(Box::new(Script { answers, sent }));
+        let (ui, events) = mpsc::channel();
+        let editor = std::thread::spawn(move || {
+            let mut attempted = Vec::new();
+            while let Ok(event) = events.recv() {
+                if let Event::Editor { name, input, reply } = event {
+                    let call = input["path"].as_str().unwrap_or(&name);
+                    attempted.push(call.to_string());
+                    let output = if call == "key.luau" { ToolOutput::error("declined") } else { ToolOutput::ok("ok") };
+                    reply.send(output).unwrap();
+                }
+            }
+            attempted
+        });
+        session.turn("add a door and a key", &setup(), &ui, &AtomicBool::new(false));
+        drop(ui);
+        assert_eq!(editor.join().unwrap(), ["door.luau", "key.luau", "editor_state"]);
+        let replies: Vec<_> = session
+            .messages
+            .iter()
+            .filter_map(|m| m["content"].as_array())
+            .flatten()
+            .filter(|b| b["type"] == "tool_result")
+            .map(|r| (r["tool_use_id"].as_str().unwrap(), r["is_error"].as_bool().unwrap()))
+            .collect();
+        assert_eq!(replies, [("a", false), ("b", true), ("c", true), ("d", true), ("e", false)]);
     }
 
     #[test]

@@ -284,6 +284,9 @@ type TextBuffer = Option<(String, String)>;
 /// What the widgets of one section share.
 struct Cx<'a> {
     edits: Vec<Edit>,
+    /// Environment and mesh recipe fields both use unprefixed paths. Only the former
+    /// should receive scene lighting labels.
+    environment: bool,
     /// A drag stopped or a field lost focus: the undo step is complete.
     end: bool,
     text: &'a mut TextBuffer,
@@ -296,7 +299,7 @@ struct Cx<'a> {
 
 impl<'a> Cx<'a> {
     fn new(text: &'a mut TextBuffer, color_dirty: &'a mut bool) -> Self {
-        Self { edits: Vec::new(), end: false, text, color_dirty, mixed: HashSet::new() }
+        Self { edits: Vec::new(), environment: false, end: false, text, color_dirty, mixed: HashSet::new() }
     }
 
     fn push(&mut self, path: &str, value: Value, continuous: bool) {
@@ -417,17 +420,24 @@ const AXIS_LABELS: [&str; 4] = ["X", "Y", "Z", "W"];
 
 /// Keep complete axis controls together on a narrow dock. The axis index is independent of its row.
 fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &str, a: [f32; N], wrap: fn([f32; N]) -> Value) {
-    let gap = ui.spacing().item_spacing.x;
-    let row_h = ui.spacing().interact_size.y;
-    let badge_w = 17.0;
     let available = ui.available_width();
-    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let compact = available < 280.0;
+    let gap = if compact { 3.0 } else { ui.spacing().item_spacing.x };
+    // Reserve the button's full height before drawing the first badge. A DragValue taller
+    // than interact_size would otherwise grow the row after X and shift the remaining axes.
+    let style = ui.style().drag_value_text_style.clone();
+    let row_h = ui.spacing().interact_size.y.max(ui.text_style_height(&style) + 2.0 * ui.spacing().button_padding.y).ceil();
+    let badge_w = if compact { 15.0 } else { 17.0 };
+    let padding = if compact { 2.0 } else { ui.spacing().button_padding.x };
+    // Measure the actual DragValue style at its maximum precision. A monospace estimate
+    // wraps even ordinary negative directions with the editor's proportional buttons.
+    let font = style.resolve(ui.style());
     let min_axis = a
         .iter()
         .map(|value| {
-            let text = format!("{:.4}", to_shown(meta, f64::from(*value)));
+            let text = ui.style().number_formatter.format(to_shown(meta, f64::from(*value)), 4..=4);
             let width = ui.painter().layout_no_wrap(text, font.clone(), egui::Color32::WHITE).size().x;
-            badge_w + 2.0 * ui.spacing().button_padding.x + width + 2.0
+            badge_w + 2.0 * padding + width + 2.0
         })
         .fold(60.0, f32::max);
     let columns = ((available + gap) / (min_axis + gap)).floor().clamp(1.0, N as f32) as usize;
@@ -435,6 +445,8 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
     ui.vertical(|ui| {
         for start in (0..N).step_by(columns) {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.spacing_mut().button_padding.x = padding;
                 for i in start..(start + columns).min(N) {
                     let picked = ui
                         .allocate_ui_with_layout(egui::vec2(width, row_h), Layout::left_to_right(Align::Center), |ui| {
@@ -442,13 +454,15 @@ fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &st
                             let (badge, _) = ui.allocate_exact_size(egui::vec2(badge_w, row_h - 2.0), egui::Sense::hover());
                             let cr = egui::CornerRadius { nw: theme::RADIUS, sw: theme::RADIUS, ne: 0, se: 0 };
                             ui.painter().rect_filled(badge, cr, theme::AXES[i]);
-                            ui.painter().text(
-                                badge.center(),
-                                egui::Align2::CENTER_CENTER,
-                                AXIS_LABELS[i],
+                            // Center the visible ink, not the font box: at fractional zoom the
+                            // glyphs can have different ascenders after pixel snapping.
+                            let ink = ui.painter().layout_no_wrap(
+                                AXIS_LABELS[i].to_owned(),
                                 egui::FontId::proportional(10.5),
                                 egui::Color32::WHITE,
                             );
+                            let origin = badge.center() - ink.mesh_bounds.center().to_vec2();
+                            ui.painter().galley(origin, ink, egui::Color32::WHITE);
                             ui.spacing_mut().interact_size.x = ui.available_width().max(1.0);
                             number(ui, cx, meta, &format!("{path}#{i}"), false, f64::from(a[i]), "", false)
                         })
@@ -589,10 +603,77 @@ fn nested_fields(ui: &mut egui::Ui, cx: &mut Cx, ty: &FieldType, meta: &Meta, pa
     }
 }
 
+/// Localize only the authored transform. Component paths, undo labels and script-defined
+/// properties named "position" are separate contracts and must not be rewritten.
+fn transform_label(field: &str) -> Option<&'static str> {
+    match field {
+        "position" => Some(t("inspector.position")),
+        "rotation" => Some(t("inspector.rotation")),
+        "scale" => Some(t("inspector.scale")),
+        _ => None,
+    }
+}
+
+/// Display-only translations. Keep the reflection path in the tooltip and in every edit.
+fn field_label(path: &str, environment: bool) -> Option<&'static str> {
+    if !environment {
+        return path.strip_prefix("transform.").and_then(transform_label);
+    }
+    Some(match path {
+        "ambient" => t("inspector.env_ambient"),
+        "background" => t("inspector.env_background"),
+        "sun" => t("inspector.env_sun"),
+        "sun.direction" => t("inspector.env_direction"),
+        "sun.color" | "fog.color" => t("inspector.env_color"),
+        "sun.intensity" => t("inspector.env_intensity"),
+        "fog" => t("inspector.env_fog"),
+        "fog.near" => t("inspector.env_near"),
+        "fog.far" => t("inspector.env_far"),
+        "sky" => t("inspector.env_sky"),
+        "sky.top" => t("inspector.env_top"),
+        "sky.bottom" => t("inspector.env_bottom"),
+        "sky.blend" => t("inspector.env_blend"),
+        "sky.lighting" => t("inspector.env_lighting"),
+        _ => return None,
+    })
+}
+
+fn component_title(name: &str) -> String {
+    if name == "transform" { t("inspector.transform").to_owned() } else { theme::pretty(name) }
+}
+
 /// One field: its label row, plus an indented block for structs, data enums and options of them.
 fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, path: &str, value: &Value) {
     let (ty, meta) = (&f.ty, &Meta::of(f, read_only));
-    row(ui, f.name, f.doc, |ui| match ty {
+    let translated = field_label(path, cx.environment);
+    let label = translated.unwrap_or(f.name);
+    let hint = translated.map(|_| if f.doc.is_empty() { path.to_owned() } else { format!("{path}\n\n{}", f.doc) });
+    let doc = hint.as_deref().unwrap_or(f.doc);
+    // At 150% editor zoom a label beside Position can leave room for only one axis per row.
+    // Give the vector the whole card width first; large values still wrap as complete controls.
+    let axes = match ty {
+        FieldType::Vec2 => 2,
+        FieldType::Vec3 => 3,
+        FieldType::Vec4 => 4,
+        _ => 0,
+    };
+    if axes > 0 && ui.available_width() - label_width(ui) < 80.0 * axes as f32 {
+        ui.push_id(("inspector-vector", path), |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(3.0, 2.0);
+            ui.spacing_mut().button_padding.x = 3.0;
+            let hint = if doc.is_empty() {
+                f.name.to_string()
+            } else if translated.is_some() {
+                doc.to_string()
+            } else {
+                format!("{}\n\n{doc}", f.name)
+            };
+            ui.label(RichText::new(theme::pretty(label)).small().color(theme::TEXT_DIM)).on_hover_text(hint);
+            simple_widget(ui, cx, ty, meta, path, value);
+        });
+        return;
+    }
+    row(ui, label, doc, |ui| match ty {
         FieldType::Option(inner) => {
             let mut set = *value != Value::None;
             if ui.add_enabled(!meta.read_only, egui::Checkbox::without_text(&mut set)).on_hover_text(t("inspector.option_set")).changed() {
@@ -726,6 +807,9 @@ pub struct InspectorPanel {
     new_script: String,
     /// Shows only the components whose name or field names contain this text.
     filter: String,
+    /// Short docks keep the component editors visible and reveal metadata / filter on demand.
+    compact_details: bool,
+    compact_filter: bool,
     /// The search text of the "Add component" popup.
     add_search: String,
     /// Locked target node: stays inspected even when the scene selection changes.
@@ -745,7 +829,13 @@ pub fn component_matches(component: &ComponentInfo, filter: &str) -> bool {
         return true;
     }
     let hit = |name: &str| name.to_lowercase().contains(&needle) || theme::pretty(name).to_lowercase().contains(&needle);
-    hit(component.name) || component.info().fields.iter().any(|f| hit(f.name))
+    hit(component.name)
+        || (component.name == "transform" && hit(t("inspector.transform")))
+        || component
+            .info()
+            .fields
+            .iter()
+            .any(|f| hit(f.name) || (component.name == "transform" && transform_label(f.name).is_some_and(hit)))
 }
 
 /// A component section: a rounded card with the component's icon and name in its header.
@@ -799,6 +889,40 @@ impl InspectorPanel {
         self.history_pos = Some(self.history.len() - 1);
     }
 
+    /// The node name doubles as a disclosure button. Editing still goes through the normal header
+    /// below, after Back / Forward and Lock have resolved the actual write targets for this frame.
+    fn compact_controls(&mut self, ui: &mut egui::Ui, doc: &SceneDocument, target: Option<&NodeId>) -> bool {
+        let Some(id) = target else {
+            let width = (ui.available_width() - 22.0).max(0.0);
+            ui.add_sized([width, 20.0], egui::Label::new(t("inspector.environment")).truncate()).on_hover_text(format!(
+                "{}\n{}",
+                doc.game_path(),
+                t("inspector.environment_hint")
+            ));
+            return false;
+        };
+        let caret = if self.compact_details { theme::icon::CARET_DOWN } else { theme::icon::CARET_RIGHT };
+        let count = self.targets(doc).len();
+        let name = doc.name(id);
+        let caption = if count > 1 { tf("inspector.selected", &[("count", &count)]) } else { name.clone() };
+        let hint = format!("{name}  #{id}\n{} · {} · {}", t("hierarchy.rename"), t("inspector.visible"), t("inspector.tags"));
+        let width = (ui.available_width() - 44.0).max(0.0);
+        let details = ui
+            .add_sized([width, 20.0], egui::Button::new(format!("{caret}  {caption}")).truncate().frame(false))
+            .on_hover_text(hint)
+            .clicked();
+        if details {
+            self.compact_details = !self.compact_details;
+        }
+        let filtering = self.compact_filter || !self.filter.is_empty();
+        let search = theme::icon_button_sized(ui, theme::icon::SEARCH, filtering, t("inspector.filter"), 20.0).clicked();
+        if search {
+            self.compact_filter = !filtering;
+            self.filter.clear();
+        }
+        details || search
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
         // Release lock automatically if the locked node was deleted.
         if let Some(locked) = &self.locked
@@ -817,6 +941,8 @@ impl InspectorPanel {
         let can_back = self.history_pos.is_some_and(|p| p > 0);
         let can_fwd = self.history_pos.is_some_and(|p| p + 1 < self.history.len());
         let target = self.targets(doc).last().cloned().filter(|id| doc.object(id).is_some());
+        let compact = ui.available_height() < 240.0 && ui.available_width() >= 150.0;
+        let mut reveal_header = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.add_enabled_ui(can_back, |ui| {
@@ -851,6 +977,9 @@ impl InspectorPanel {
                     }
                 }
             });
+            if compact {
+                reveal_header = self.compact_controls(ui, doc, target.as_ref());
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let is_locked = self.locked.is_some();
                 let glyph = if is_locked { theme::icon::LOCK } else { theme::icon::LOCK_OPEN };
@@ -865,23 +994,30 @@ impl InspectorPanel {
                 });
             });
         });
-        ui.separator();
+        if !compact {
+            ui.separator();
+        }
 
         // Navigation and locking above may have changed both the node and the write targets.
         let selection = self.targets(doc).to_vec();
         let target = selection.last().cloned().filter(|id| doc.object(id).is_some());
         if self.displayed != target {
             doc.end_interaction();
+            reveal_header = true;
             self.text = None;
             self.color_dirty = false;
             self.mesh_pending = None;
             self.displayed.clone_from(&target);
         }
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        let mut scroll = egui::ScrollArea::vertical().auto_shrink(false).min_scrolled_height(ui.spacing().interact_size.y);
+        if reveal_header {
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        scroll.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             match target {
-                Some(id) => self.node(ui, doc, &id, selection, events),
-                None => self.environment(ui, doc, events),
+                Some(id) => self.node(ui, doc, &id, selection, events, compact),
+                None => self.environment(ui, doc, events, compact),
             }
         });
     }
@@ -897,25 +1033,40 @@ impl InspectorPanel {
         }
     }
 
-    fn environment(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(theme::icon::ENVIRONMENT).size(22.0).color(theme::INFO));
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(RichText::new(t("inspector.environment")).strong().size(15.0).color(theme::TEXT));
-                ui.label(RichText::new(doc.game_path()).small().color(theme::TEXT_DIM));
+    fn environment(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>, compact: bool) {
+        if !compact {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(theme::icon::ENVIRONMENT).size(22.0).color(theme::INFO));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(RichText::new(t("inspector.environment")).strong().size(15.0).color(theme::TEXT));
+                    ui.label(RichText::new(doc.game_path()).small().color(theme::TEXT_DIM));
+                });
             });
-        });
+        }
         if !doc.edits_environment() {
             // A prefab file has no `[environment]`: sun / ambient / fog edits would be shown and silently discarded.
             ui.label(RichText::new(t("inspector.prefab_environment")).color(theme::TEXT_DIM).small());
             return;
         }
-        ui.label(RichText::new(t("inspector.environment_hint")).color(theme::TEXT_DIM).small());
-        ui.add_space(4.0);
+        if !compact {
+            ui.label(RichText::new(t("inspector.environment_hint")).color(theme::TEXT_DIM).small());
+            ui.add_space(4.0);
+        }
         let value = Environment::of(&doc.world.scene).to_value();
         let mut cx = Cx::new(&mut self.text, &mut self.color_dirty);
-        card(ui, |ui| struct_fields(ui, &mut cx, Environment::type_info(), "", &value, false));
+        cx.environment = true;
+        card(ui, |ui| {
+            // Leave room for three signed sun axes in a 260 pt dock. Keep four decimals
+            // and let vector() wrap whole controls on a narrower dock or for larger values.
+            if ui.available_width() < 280.0 {
+                ui.spacing_mut().indent = 6.0;
+            }
+            if compact {
+                ui.spacing_mut().item_spacing.y = 2.0;
+            }
+            struct_fields(ui, &mut cx, Environment::type_info(), "", &value, false);
+        });
         let (edits, end) = cx.finish();
         for e in edits {
             if let Err(error) = doc.set_environment(&e.path, e.value, e.continuous) {
@@ -925,15 +1076,30 @@ impl InspectorPanel {
         self.finish_interaction(ui, doc, end);
     }
 
-    fn node(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, id: &NodeId, selection: Vec<NodeId>, events: &mut Vec<SceneEvent>) {
+    fn node(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &mut SceneDocument,
+        id: &NodeId,
+        selection: Vec<NodeId>,
+        events: &mut Vec<SceneEvent>,
+        compact: bool,
+    ) {
         let Some(oid) = doc.object(id) else { return };
-        self.header(ui, doc, id, &selection, events);
+        // The text fields commit on focus loss. Render an active one for its final frame even if
+        // the user just collapsed the disclosure button or shortened the dock.
+        let editing_header = self.text.as_ref().is_some_and(|(key, _)| matches!(key.as_str(), "name" | "tags"));
+        if !compact || self.compact_details || editing_header {
+            self.header(ui, doc, id, &selection, events);
+        }
 
         let present: Vec<(&'static ComponentInfo, Value)> =
             registry().components.iter().filter_map(|c| (c.get)(&doc.world.scene[oid]).map(|v| (c, v))).collect();
-        ui.add_space(2.0);
-        theme::search_field(ui, &mut self.filter, t("inspector.filter"), ui.available_width());
-        ui.add_space(2.0);
+        if !compact || self.compact_filter || !self.filter.is_empty() {
+            ui.add_space(2.0);
+            theme::search_field(ui, &mut self.filter, t("inspector.filter"), ui.available_width());
+            ui.add_space(2.0);
+        }
         let mut shown = 0;
         let filter = self.filter.clone();
         for (component, value) in present.iter().filter(|(c, _)| component_matches(c, &filter)) {
@@ -948,7 +1114,7 @@ impl InspectorPanel {
                         state.is_open(),
                         theme::component_icon(component.name),
                         theme::component_color(component.name),
-                        &theme::pretty(component.name),
+                        &component_title(component.name),
                         component.info().doc,
                     );
                     if header.clicked() {
@@ -1413,6 +1579,19 @@ mod tests {
 
     #[test]
     fn the_property_filter_matches_components_by_name_or_field() {
+        let transform = registry().component("transform").unwrap();
+        for label in [
+            "transform",
+            "position",
+            "rotation",
+            "scale",
+            t("inspector.transform"),
+            t("inspector.position"),
+            t("inspector.rotation"),
+            t("inspector.scale"),
+        ] {
+            assert!(component_matches(transform, label), "cannot find transform by {label}");
+        }
         let material = registry().component("material").unwrap();
         let body = registry().component("body").unwrap();
         assert!(component_matches(material, ""), "no filter shows everything");
@@ -1601,6 +1780,89 @@ mod tests {
         assert_eq!(doc.world.scene.fog.map(|f| f.near), Some(3.0));
         doc.set_environment("fog", Value::None, false).unwrap();
         assert_eq!(doc.world.scene.fog, None);
+    }
+
+    #[test]
+    fn short_inspector_shows_the_first_transform_field_without_scrolling() {
+        let mut doc = document();
+        let id = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
+        doc.select(id);
+        let mut panel = InspectorPanel::default();
+        let mut events = Vec::new();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, 1.5);
+        // Logical dock size in a 1366 × 768 window at 150% editor zoom. No system DPI change.
+        let dock = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(258.0, 110.0));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(dock));
+            child.set_clip_rect(dock);
+            panel.ui(&mut child, &mut doc, &mut events);
+        });
+        out.textures_delta.clear();
+        for label in [t("inspector.transform"), t("inspector.position"), "X", "Y", "Z"] {
+            let visible = out.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text)
+                    if text.galley.text().contains(label) && shape.clip_rect.intersect(dock).contains_rect(text.visual_bounding_rect()))
+            });
+            assert!(visible, "{label} is hidden in a short dock");
+        }
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn environment_labels_are_scoped_to_the_scene_not_node_or_recipe_fields() {
+        for path in ["ambient", "background", "sun", "sun.direction", "sun.color", "sun.intensity", "fog.near", "fog.far", "sky.lighting"] {
+            assert!(field_label(path, true).is_some(), "{path} has no scene label");
+            assert_eq!(field_label(path, false), None);
+        }
+        assert_eq!(field_label("custom.direction", true), None);
+        assert_eq!(field_label("transform.position", true), None);
+        assert_eq!(field_label("script.props.ambient", false), None);
+    }
+
+    #[test]
+    fn sun_direction_fits_the_short_dock_and_wraps_in_a_narrow_one() {
+        for (width, height) in [(260.0, 154.0), (270.0, 154.0), (180.0, 225.0)] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx, 1.5);
+            let mut doc = document();
+            let direction = Vec3::new(-0.5512, -0.75, -0.25);
+            doc.world.scene.sun.direction = direction;
+            let mut panel = InspectorPanel::default();
+            let mut events = Vec::new();
+            let dock = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(dock));
+                child.set_clip_rect(dock);
+                panel.ui(&mut child, &mut doc, &mut events);
+            });
+            out.textures_delta.clear();
+            let visible = |label: &str| {
+                out.shapes
+                    .iter()
+                    .find_map(|shape| {
+                        if let egui::Shape::Text(text) = &shape.shape
+                            && text.galley.text().trim_start_matches(['-', '−']) == label
+                            && shape.clip_rect.intersect(dock).contains_rect(text.visual_bounding_rect())
+                        {
+                            return Some(text.visual_bounding_rect().center().y);
+                        }
+                        None
+                    })
+                    .unwrap_or_else(|| panic!("{label} is clipped in a {width} pt dock"))
+            };
+            let [x, y, z] = ["X", "Y", "Z"].map(visible);
+            for value in ["0.5512", "0.75", "0.25"] {
+                visible(value);
+            }
+            if width >= 260.0 {
+                assert!((x - y).abs() < 1.0 && (x - z).abs() < 1.0, "wrapped axes at {width} pt: {x}, {y}, {z}");
+            } else {
+                assert!(z > x, "axes squeezed onto one row at {width} pt");
+            }
+            assert_eq!(doc.world.scene.sun.direction, direction);
+            assert!(events.is_empty());
+        }
     }
 
     #[test]

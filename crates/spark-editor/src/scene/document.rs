@@ -165,6 +165,8 @@ pub struct SceneDocument {
     /// The scene being edited. Read it freely; change it only through the methods of the document.
     pub world: World,
     history: History,
+    /// State of a complete, uninterrupted assistant edit in this document, never a count of arbitrary undos.
+    assistant_step: Option<u64>,
     /// [`History::state_id`] of what is on disk.
     saved_state: u64,
     /// The revision this edit was based on (`None` = there was no file).
@@ -208,6 +210,7 @@ impl SceneDocument {
             comment: Vec::new(),
             world,
             history: History::default(),
+            assistant_step: None,
             saved_state: 0,
             disk: None,
             conflict: false,
@@ -469,6 +472,8 @@ impl SceneDocument {
         self.disk = Some(revision);
         self.conflict = false;
         self.warnings = warnings;
+        // A later assistant command must not merge across this saved state.
+        self.end_group();
         self.history.seal();
         self.saved_state = self.history.state_id();
         Ok(())
@@ -533,6 +538,11 @@ impl SceneDocument {
 
     /// Applies one edit as its own undo step. Returns the nodes that changed (created ones first for a spawn).
     pub fn apply(&mut self, cmd: Command) -> Result<Vec<NodeId>, String> {
+        self.end_group();
+        self.apply_discrete(cmd)
+    }
+
+    fn apply_discrete(&mut self, cmd: Command) -> Result<Vec<NodeId>, String> {
         self.history.seal();
         let changed = self.run(cmd);
         self.history.seal();
@@ -542,20 +552,33 @@ impl SceneDocument {
     /// Applies one step of a continuous edit (a gizmo drag, a value being dragged or typed): steps that set the same
     /// properties of the same nodes are one undo step until [`SceneDocument::end_interaction`].
     pub fn apply_continuous(&mut self, cmd: Command) -> Result<Vec<NodeId>, String> {
+        self.end_group();
         self.run(cmd)
     }
 
-    /// Every edit until [`SceneDocument::end_group`] is one undo step called `label` (an assistant's answer).
-    pub fn begin_group(&mut self, label: &str) {
-        self.history.begin_group(label);
+    /// Group consecutive assistant commands, never a user's edit between tool calls. After an interruption,
+    /// Ctrl+Z still undoes each contiguous group but "Undo turn" cannot safely undo the whole answer.
+    pub fn apply_assistant(&mut self, cmd: Command, label: &str, first: bool) -> Result<Vec<NodeId>, String> {
+        let start = first || !self.history.in_group();
+        let uninterrupted = first || (!start && self.assistant_step == Some(self.history.state_id()));
+        if start {
+            self.history.begin_group(label);
+        }
+        let result = self.apply_discrete(cmd);
+        if result.is_ok() {
+            self.assistant_step = uninterrupted.then_some(self.history.state_id());
+        } else if start {
+            self.end_group();
+        }
+        result
     }
 
     pub fn end_group(&mut self) {
         self.history.end_group();
     }
 
-    pub fn in_group(&self) -> bool {
-        self.history.in_group()
+    pub fn can_undo_assistant(&self) -> bool {
+        !self.history.in_group() && self.assistant_step == Some(self.history.state_id())
     }
 
     /// The mouse was released / the field lost focus: the next edit is a new undo step.
@@ -587,6 +610,8 @@ impl SceneDocument {
 
     /// Reverts the last step. `Ok(Some(label))` names what was undone; `Ok(None)` = nothing to undo.
     pub fn undo(&mut self) -> Result<Option<String>, String> {
+        // Capture the entire group's inverse for live sync even if Ctrl+Z arrived before the agent went idle.
+        self.end_group();
         let Some(step) = self.history.undo_steps().last() else { return Ok(None) };
         let prefab = self.prefab_steps.get(&self.history.state_id()).cloned();
         let label = prefab.as_ref().map_or_else(|| step.label.clone(), |s| s.label.clone());
@@ -601,6 +626,7 @@ impl SceneDocument {
     }
 
     pub fn redo(&mut self) -> Result<Option<String>, String> {
+        self.end_group();
         let Some(step) = self.history.redo_steps().last() else { return Ok(None) };
         let prefab = self.prefab_pre.get(&self.history.state_id()).and_then(|post| self.prefab_steps.get(post)).cloned();
         let label = prefab.as_ref().map_or_else(|| step.label.clone(), |s| s.label.clone());
@@ -1166,6 +1192,7 @@ impl SceneDocument {
         self.instances.insert(id.clone(), inst.clone());
         let after = capture(&mut self.world);
         let label = format!("Make prefab '{prefab}'");
+        self.end_group();
         let pre = self.history.state_id();
         // Recording clears the redo stack: a prefab step made from this state earlier could never be redone again.
         if let Some(post) = self.prefab_pre.remove(&pre) {

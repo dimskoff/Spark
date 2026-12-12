@@ -16,8 +16,8 @@
 //! - devtools       the live link to the running game (crate `spark-devtools`)
 //! - [`i18n`]       every UI string, `locales/*.toml`
 //!
-//! Run (F5) starts the game in its own process, exactly as players get it. The viewport panel also
-//! links the engine: it draws the game on the editor's GPU device (fly camera, Play mode in the panel).
+//! F5 runs the game in the viewport on the editor's GPU device. Run in separate window launches
+//! the standalone player with devtools for live inspection and debugging.
 #![cfg_attr(all(feature = "gui", windows), windows_subsystem = "windows")]
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
@@ -76,7 +76,7 @@ fn main() -> eframe::Result {
         viewport: viewport
             .with_title("Spark Editor")
             .with_app_id("spark-editor")
-            .with_inner_size([1440.0, 880.0])
+            .with_inner_size(shot_size().unwrap_or([1440.0, 880.0]))
             .with_min_inner_size([820.0, 520.0]),
         centered: true,
         wgpu_options: wgpu_options(),
@@ -88,6 +88,15 @@ fn main() -> eframe::Result {
         return Err(eframe::Error::AppCreation("the editor did not open a scene and render its window".into()));
     }
     Ok(())
+}
+
+fn shot_size() -> Option<[f32; 2]> {
+    std::env::var_os("SPARK_EDITOR_SCREENSHOT")?;
+    let size = std::env::var("SPARK_EDITOR_SHOT_SIZE").ok()?;
+    let (width, height) = size.split_once('x')?;
+    let width: u16 = width.parse().ok()?;
+    let height: u16 = height.parse().ok()?;
+    ((820..=4096).contains(&width) && (520..=4096).contains(&height)).then_some([f32::from(width), f32::from(height)])
 }
 
 /// The GPU device the editor shares with the in-editor game and the scene view: it asks for everything the adapter

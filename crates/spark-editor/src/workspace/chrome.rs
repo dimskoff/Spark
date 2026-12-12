@@ -18,6 +18,20 @@ pub enum WorkArea {
 }
 
 impl Workspace {
+    /// Play can be starting while the old preview is still visible. All transport controls must
+    /// target that same session, including while a previous external process is stopping.
+    pub(super) fn transport_state(&self) -> GameState {
+        if self.viewport.is_starting_play() {
+            GameState::Starting
+        } else if self.viewport.is_paused() {
+            GameState::Paused
+        } else if self.viewport.play_active() {
+            GameState::Running
+        } else {
+            self.game.state()
+        }
+    }
+
     /// Which work area the middle of the window shows.
     pub(super) fn work_area(&self) -> WorkArea {
         if tab_visible(&self.dock, &Tab::Viewport) {
@@ -35,11 +49,9 @@ impl Workspace {
     pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let height = 28.0;
         let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
-        let state = self.game.state();
-        let running = state != GameState::Stopped;
-        let live = self.game.is_connected();
-        let viewport_active = !self.viewport.is_edit();
-        let playing = running || viewport_active;
+        let state = self.transport_state();
+        let viewport_active = self.viewport.play_active();
+        let playing = state != GameState::Stopped;
 
         // Reserve guaranteed non-overlapping rects: center stays centered when wide, shifts cleanly when narrow.
         let center_w = 138.0_f32.min((bar.width() * 0.25).max(116.0));
@@ -94,7 +106,8 @@ impl Workspace {
         center_ui.set_clip_rect(center_rect);
         theme::group(&mut center_ui, |ui| {
             let (glyph, color, hint, action) = if playing {
-                (icon::STOP, theme::ERROR, format!("{} (Shift+F5)", t("game.stop")), Action::Stop)
+                let hint = if viewport_active { t("game.stop_embedded_hint") } else { t("game.stop_external_hint") };
+                (icon::STOP, theme::ERROR, format!("{hint} (Shift+F5)"), Action::Stop)
             } else {
                 (icon::RUN, theme::OK, format!("{} (F5)", t("game.run")), Action::TogglePlay)
             };
@@ -102,8 +115,8 @@ impl Workspace {
             if ui.add(button).on_hover_text(hint).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 actions.push(action);
             }
-            let paused = state == GameState::Paused || self.viewport.is_paused();
-            ui.add_enabled_ui(live || viewport_active, |ui| {
+            let paused = state == GameState::Paused;
+            ui.add_enabled_ui(matches!(state, GameState::Running | GameState::Paused), |ui| {
                 let hint = if paused { t("game.resume") } else { t("game.pause") };
                 if theme::icon_button_sized(ui, icon::PAUSE, paused, &format!("{hint} (F6)"), 22.0).clicked() {
                     actions.push(Action::TogglePause);
@@ -112,7 +125,7 @@ impl Workspace {
                     actions.push(Action::Step);
                 }
             });
-            ui.add_enabled_ui(running, |ui| {
+            ui.add_enabled_ui(playing && state != GameState::Stopping, |ui| {
                 if theme::icon_button_sized(ui, icon::RELOAD, false, &format!("{} (Ctrl+F5)", t("game.restart")), 22.0).clicked() {
                     actions.push(Action::Restart);
                 }
@@ -182,15 +195,13 @@ impl Workspace {
         }
         if ui.available_width() > 120.0 {
             theme::divider(ui);
-            let (color, label) = if self.viewport.is_paused() {
-                (theme::WARN, t("viewport.mode_pause"))
-            } else if viewport_active {
-                (theme::OK, t("viewport.mode_play"))
-            } else {
-                game::state_label(state)
+            let (color, label) = match state {
+                GameState::Paused if viewport_active => (theme::WARN, t("viewport.mode_pause")),
+                GameState::Running if viewport_active => (theme::OK, t("viewport.mode_play")),
+                _ => game::state_label(state),
             };
             let text = match self.game.fps() {
-                Some(fps) if running => format!("{label} · {fps:.0} FPS"),
+                Some(fps) if !viewport_active && state == GameState::Running => format!("{label} · {} FPS", game::fps_label(fps)),
                 _ => label.to_string(),
             };
             let chip = egui::Frame::new()
@@ -207,10 +218,10 @@ impl Workspace {
                 })
                 .response
                 .interact(egui::Sense::click())
-                .on_hover_text(t("tab.debug"))
+                .on_hover_text(if viewport_active { t("tab.viewport") } else { t("tab.debug") })
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if chip.clicked() {
-                actions.push(Action::ShowTab(Tab::Debug));
+                actions.push(Action::ShowTab(if viewport_active { Tab::Viewport } else { Tab::Debug }));
             }
         }
     }
@@ -223,14 +234,34 @@ impl Workspace {
         let work_area = self.work_area();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
-            let live = self.game.is_connected();
-            let (dot, label) = if live { (theme::OK, t("status.live")) } else { (theme::TEXT_FAINT, t("status.offline")) };
-            ui.label(small(format!("{} {label}", icon::LIVE), dot)).on_hover_text(t("status.live_hint"));
+            let external = self.game.state();
+            if external != GameState::Stopped {
+                let (color, state) = game::state_label(external);
+                let other_scene = self.scene.as_ref().is_some_and(|doc| !self.game.plays(&doc.game_path()));
+                let hint = if self.live_behind {
+                    t("status.external_outdated")
+                } else if other_scene {
+                    t("status.external_other_scene")
+                } else {
+                    t("status.external_hint")
+                };
+                let color = if self.live_behind || other_scene { theme::WARN } else { color };
+                ui.label(small(format!("{} · {state}", t("status.external")), color)).on_hover_text(hint);
+            }
+            if self.viewport.play_active() {
+                let (color, state) = game::state_label(self.transport_state());
+                ui.label(small(format!("{} · {state}", t("status.embedded")), color)).on_hover_text(t("status.embedded_hint"));
+            }
             if let Some(doc) = &self.scene {
-                let mark = if doc.is_dirty() { format!(" {}", icon::DOT) } else { String::new() };
+                let path = doc.game_path();
+                let name = path.rsplit('/').next().unwrap_or(&path);
+                let state = if doc.is_dirty() { t("status.unsaved") } else { t("status.saved_to_disk") };
+                let text = format!("{} {name} · {state}", icon::SCENE);
                 let nodes = tf("status.nodes", &[("count", &doc.node_count())]);
-                let text = format!("{} {}{mark}  ·  {nodes}", icon::SCENE, doc.game_path());
-                if clickable(ui, small(text, if doc.is_dirty() { theme::WARN } else { theme::TEXT_DIM })).clicked() {
+                if clickable(ui, small(text, if doc.is_dirty() { theme::WARN } else { theme::TEXT_DIM }))
+                    .on_hover_text(format!("{path}\n{nodes}"))
+                    .clicked()
+                {
                     actions.push(Action::ShowTab(Tab::SceneView));
                 }
             }
@@ -256,9 +287,13 @@ impl Workspace {
                 if let Some(doc) = self.active_doc.as_deref().and_then(|p| self.docs.get(p))
                     && work_area == WorkArea::Script
                 {
-                    ui.label(small(doc.lang.name().to_string(), theme::TEXT_DIM));
-                    ui.label(small("UTF-8".into(), theme::TEXT_DIM));
-                    ui.label(small(tf("status.cursor", &[("line", &doc.cursor.0), ("col", &doc.cursor.1)]), theme::TEXT_DIM));
+                    if doc.is_tilemap() {
+                        ui.label(small(format!("{}  {}", icon::BODY_2D, t("tiles.status")), theme::TEXT_DIM));
+                    } else {
+                        ui.label(small(doc.lang.name().to_string(), theme::TEXT_DIM));
+                        ui.label(small("UTF-8".into(), theme::TEXT_DIM));
+                        ui.label(small(tf("status.cursor", &[("line", &doc.cursor.0), ("col", &doc.cursor.1)]), theme::TEXT_DIM));
+                    }
                     if doc.is_dirty() {
                         ui.label(small(t("status.unsaved").to_string(), theme::WARN));
                     }
@@ -288,22 +323,27 @@ impl Workspace {
         let fmt = |m: Modifiers, k: Key| ctx.format_shortcut(&KeyboardShortcut::new(m, k));
         let ctrl = Modifiers::COMMAND;
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-        let running = self.game.state() != GameState::Stopped;
-        let playing = running || !self.viewport.is_edit();
+        let state = self.transport_state();
+        let playing = state != GameState::Stopped;
         let command = |glyph: &'static str, label: &str, keys: String, action: Action| {
             Entry::new(glyph, theme::TEXT_DIM, label, Group::Command, action).detail(keys)
         };
         if playing {
             out.push(command(icon::STOP, t("game.stop"), "Shift+F5".into(), Action::Stop));
-            out.push(command(icon::PAUSE, t("game.pause"), "F6".into(), Action::TogglePause));
-            out.push(command(icon::STEP, t("game.step"), "F7".into(), Action::Step));
+            if matches!(state, GameState::Running | GameState::Paused) {
+                let pause = if state == GameState::Paused { t("game.resume") } else { t("game.pause") };
+                out.push(command(icon::PAUSE, pause, "F6".into(), Action::TogglePause));
+                out.push(command(icon::STEP, t("game.step"), "F7".into(), Action::Step));
+                if !self.viewport.play_active() {
+                    out.push(command(icon::RELOAD, t("game.reload"), fmt(ctrl, Key::R), Action::Reload));
+                }
+            }
+            if state != GameState::Stopping {
+                out.push(command(icon::RELOAD, t("game.restart"), fmt(ctrl, Key::F5), Action::Restart));
+            }
         } else {
             out.push(command(icon::RUN, t("game.run"), "F5".into(), Action::TogglePlay));
             out.push(command(icon::RUN, t("game.run_devtools"), String::new(), Action::Run));
-        }
-        if running {
-            out.push(command(icon::RELOAD, t("game.restart"), fmt(ctrl, Key::F5), Action::Restart));
-            out.push(command(icon::RELOAD, t("game.reload"), fmt(ctrl, Key::R), Action::Reload));
         }
         out.push(command(icon::CHECK, t("game.check"), "F8".into(), Action::Check));
         out.push(command(icon::BUILD, t("game.build"), String::new(), Action::Build));

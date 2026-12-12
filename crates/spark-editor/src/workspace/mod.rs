@@ -19,6 +19,7 @@ mod problems;
 mod profiler;
 #[cfg(test)]
 mod tests;
+mod tilemap;
 mod viewer;
 mod viewport;
 mod watcher;
@@ -72,12 +73,16 @@ pub enum Action {
     SaveAllAndCloseProject,
     DiscardAndCloseProject,
     CloseActive,
+    /// Ask about this exact document, even when a preview has the same path.
+    CloseDoc(PathBuf),
     /// Close without asking (after "discard" in the unsaved dialog).
     ForceClose(PathBuf),
     NewFile(PathBuf),
     NewFolder(PathBuf),
     Rename(PathBuf),
     Delete(PathBuf),
+    /// The trash confirmation was accepted. Check for unsaved work before moving anything.
+    MoveToTrash(PathBuf),
     Reveal(PathBuf),
     OpenExternal(PathBuf),
     Run,
@@ -396,11 +401,35 @@ impl Workspace {
     }
 
     /// Sets the window up for a screenshot (`SPARK_EDITOR_SHOT_STATE`).
-    pub(crate) fn prepare_shot(&mut self, step: &str) {
+    pub(crate) fn prepare_shot(&mut self, step: &str, settings: &mut Settings, toasts: &mut Toasts) {
         match step {
             "palette" => self.palette.open(palette::Mode::Commands),
             "insert" => self.palette.open(palette::Mode::Insert),
             "game" => self.show_tab(Tab::Viewport),
+            "profiler" => self.show_tab(Tab::Profiler),
+            step if step.starts_with("tilemap:") => {
+                let path = self.project.root.join(step.trim_start_matches("tilemap:"));
+                if let Ok(file) = path.canonicalize()
+                    && self.project.root.canonicalize().is_ok_and(|root| file.starts_with(root))
+                    && tilemap::is_map(&file)
+                {
+                    self.open_file(&path, None, &mut Toasts::default());
+                }
+            }
+            "play" | "external" => {
+                // Exercise the toolbar path, including real launch failures and mutual exclusion.
+                // Never let a screenshot silently save a recovered draft.
+                if self.scene.as_ref().is_some_and(SceneDocument::is_dirty) || self.docs.iter().any(documents::Document::is_dirty) {
+                    log::warn!("cannot start a screenshot run with unsaved edits");
+                    return;
+                }
+                if step == "play" {
+                    self.handle(Action::TogglePlay, settings, toasts);
+                } else {
+                    self.handle(Action::Run, settings, toasts);
+                    self.show_tab(Tab::Debug);
+                }
+            }
             "assistant" => self.show_tab(Tab::Assistant),
             "assistant_demo" => {
                 self.show_tab(Tab::Assistant);
@@ -424,9 +453,22 @@ impl Workspace {
         }
     }
 
-    /// The screenshot mode waits while a question is pending or being answered.
-    pub(crate) fn shot_waiting(&self) -> bool {
-        self.shot_ask.is_some() || (self.shot_asked && (self.assistant.is_busy() || self.assistant.has_pending()))
+    /// The screenshot mode waits for loading, profiling warmup or an assistant response.
+    pub(crate) fn shot_waiting(&self, warm_up: bool) -> bool {
+        (tab_visible(&self.dock, &Tab::Viewport) && self.viewport.is_starting_play())
+            || (warm_up
+                && tab_visible(&self.dock, &Tab::Viewport)
+                && self.viewport.play_active()
+                && !self.viewport.is_paused()
+                && (!self.viewport.has_fps_sample()
+                    || (tab_visible(&self.dock, &Tab::Profiler)
+                        && self.profiler.report().is_none_or(|report| report.frames < profiler::P99_MIN as u64))))
+            || (self.game.is_running() && self.game.fps().is_none())
+            || self.active_doc.as_deref().is_some_and(|path| {
+                tab_visible(&self.dock, &Tab::Doc(path.to_owned())) && self.docs.get(path).is_some_and(documents::Document::tiles_loading)
+            })
+            || self.shot_ask.is_some()
+            || (self.shot_asked && (self.assistant.is_busy() || self.assistant.has_pending()))
     }
 
     pub fn title(&self) -> &str {
@@ -435,6 +477,10 @@ impl Workspace {
 
     pub(crate) fn has_open_scene(&self) -> bool {
         self.scene.is_some()
+    }
+
+    pub(crate) fn rendered_scene(&self) -> bool {
+        self.has_open_scene() && self.scene_view.rendered_scene()
     }
 
     pub fn has_unsaved(&self) -> bool {

@@ -163,7 +163,7 @@ target/release/spark new mygame
 - стыкуемые панели: проводник, редактор кода с подсветкой Luau, консоль, проблемы (`spark check`), отладчик,
   дерево сцены и вьюпорт, который рисует игру на GPU редактора (свободная камера, Play / Pause / Step / Stop)
 - предпросмотр картинок (зум, перемещение, пипетка), звуков (форма волны, воспроизведение) и моделей glTF (орбитальный вид, анимации)
-- F5 запускает игру в отдельном процессе — ровно так, как её получат игроки; живая связь (`spark-devtools`, TCP на localhost)
+- F5 запускает игру внутри редактора. Для отладки в отдельном процессе выбери запуск в отдельном окне. Живая связь (`spark-devtools`, TCP на localhost)
   показывает статистику и сцену запущенной игры, умеет ставить на паузу, шагать и перезагружать
 
 Это отдельная программа рядом с `spark` (в релизных архивах она есть): `spark editor [path/to/game]` её запускает.
@@ -237,7 +237,7 @@ spark check path/to/game [--frames N] [--seed N] [--json] [--replay FILE] [--typ
 spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS]   сценарные тесты (tests/*.luau), снимки в tests/snapshots/
 spark diagnose path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]   почему объект невидим, стоит или сломан (коды SPK-)
 spark profile path/to/game [--frames N] [--json]   время CPU по системам за headless-запуск (по умолчанию 60 кадров)
-spark bench path/to/game [--frames N] [--size WxH] [--json]   время кадра на многих кадрах, p50 / p95 / max
+spark bench path/to/game [--frames N] [--size WxH] [--json]   время кадра на многих кадрах, p50 / p95 / p99 / max
 spark golden path/to/game [--update] [--tolerance T] [--json]   сравнить рендер с tests/golden.png
 spark diff a.png b.png [--tolerance T] [--out diff.png] [--json]   сравнить две картинки
 ```
@@ -338,7 +338,7 @@ Desktop-гейт собирает и проверяет по одному арх
 [Mozilla Public License 2.0](LICENSE). Spark можно использовать в любых проектах, включая закрытые и коммерческие
 игры; изменения в файлах самого движка должны оставаться открытыми под MPL. Код и ассеты твоей игры остаются твоими.
 
-Встроенный шрифт: Noto Sans, [SIL Open Font License](crates/spark-core/assets/fonts/OFL.txt).
+Встроенный шрифт: Noto Sans, [SIL Open Font License](crates/spark-ui/assets/fonts/OFL.txt).
 
 Уведомления о сторонних лицензиях лежат в [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md); они поставляются с релизами и с каждым результатом `spark build`; `spark licenses` и `игра --licenses` выводят их. Происхождение ассетов: [ASSETS.md](ASSETS.md).
 

@@ -1,4 +1,4 @@
-//! Frame-time accounting for `spark run --bench` and `spark report`: one implementation, so both print the same
+//! Frame-time accounting for `spark <game> --bench` and `spark report`: one implementation, so both print the same
 //! object with the same numbers.
 
 use std::collections::VecDeque;
@@ -156,8 +156,8 @@ pub fn percentiles(values: &[f64]) -> (f64, f64, f64) {
     (p50, p95, max)
 }
 
-/// Keep the public three-value helper source-compatible. The JSON path includes p99 with the same single sort.
-fn distribution(values: &[f64]) -> (f64, f64, f64, f64) {
+/// p50, p95, p99 and max. The editor and the command-line reports use the same rounding and rank convention.
+pub fn distribution(values: &[f64]) -> (f64, f64, f64, f64) {
     let mut sorted: Vec<f64> = values.iter().map(|&v| finite(v)).collect();
     sorted.sort_by(f64::total_cmp);
     let at = |q: f64| sorted.get(((sorted.len().saturating_sub(1)) as f64 * q).round() as usize).copied().unwrap_or(0.0);

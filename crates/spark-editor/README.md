@@ -5,12 +5,36 @@ A game can be all code, or keep its levels in `.scene` / `.prefab` files that yo
 
 ![Scene editor](../../docs/assets/scene-editor.png)
 
+## Paint a playable 2D level
+
+Run `spark new Cliffside --template platformer`, then `spark editor Cliffside`. Open
+`assets/terrain/valley.tmj` in **Project**. Pick a layer and a tile, then drag to paint.
+Right-drag erases. Middle-click samples the tile and its flip flags. Layers locked in Tiled are visible but read-only. Choose **Fill** or Shift-click to
+replace a connected area with the same tile and transform (Shift-right-click erases it). **Current only**
+previews a layer without changing visibility in the file. The inspector shows the brush and last cell.
+Use **Fit**, **+** and **−** to zoom;
+scroll to pan (Shift+wheel for horizontal scrolling). Ctrl+Z and Ctrl+Y undo and redo a whole stroke.
+Ctrl+S saves only the changed cell IDs. If Tiled changed the file first, review the conflict before saving.
+
+Try painting the first brush across the runner's starting position two rows above the floor.
+Press F5: the runner now lands on that platform. Both rock brushes are solid; grass is decoration.
+Use A/D or the stick to run, Space or gamepad A to jump, Esc/Start for settings, C/Y for contrast and R/X to retry.
+For a persistent, isolated record run `spark Cliffside --save-file ./cliffside-slot.json`.
+
+The visual view accepts finite orthogonal JSON maps with one embedded image atlas (no margin or spacing),
+aligned uncompressed tile layers, up to 262,144 visible cells in total and a project image up to 4096×4096.
+Other maps open in the text editor with an explanation. The JSON button switches to the source; switch back
+with **Tile editor**. Editing the raw source replaces the visual undo history. This does not change the
+formats that the runtime can load.
+
 ## Scene editor
 
-The window follows the Godot / Roblox Studio layout: the scene tree and the project files on the left, the scene /
-game / code in the middle (switch with **Scene · Script · Game** in the top bar), the inspector on the right, and one
-bottom dock for the console, problems, debugger, profiler and live scene. The **Insert** ribbon under the top bar adds
-a cube, sphere, cylinder, floor, light, camera or empty in one click.
+The main dock holds the scene, game and documents. The right dock stacks Hierarchy and Inspector.
+Project, console, problems, debugger, profiler and live scene share the bottom dock.
+While the embedded game is visible, Hierarchy and Inspector show its live objects read-only. Switch back to
+Scene to edit the document. For a separate player, **Show in scene** links an object in Live Scene to its
+matching authored node. This selects the node without copying runtime transforms into the file.
+Press Ctrl+Shift+A to insert a shape, floor, light, camera or empty node.
 
 - **Ctrl+K**: the command palette. Every command, every file of the project and every object of the open scene in one
   fuzzy search (`pl` finds "Point light").
@@ -43,7 +67,7 @@ in the editor start from `spark new --template scene`).
   parts and takes effect again when you remove the last part. A part's size or position drag is one undo step.
 - **Undo / redo** for every edit (Ctrl+Z / Ctrl+Y; a gizmo drag is one step), **Ctrl+S** writes the canonical
   file (the same bytes `scene.save` and `spark mcp` would write), a `*` marks unsaved changes.
-- **Live**: while the game runs (F5), every edit and undo is also sent to it as a devtools command.
+- **Live**: while the game runs in a separate window, every edit and undo is also sent to it as a devtools command.
 
 Every action is a `spark_core::Command` through one `History` (`src/scene/document.rs`): the same commands an AI
 agent sends over `spark mcp scene_apply`.
@@ -82,12 +106,28 @@ The editor runs games with the `spark` that started it (`SPARK_EXE`).
 
 ## How it talks to the game
 
-- **F5 (Run)** starts the game in its own process, exactly as players get it. The editor listens on a localhost TCP
+- **Run in separate window** starts the game in its own process. The editor listens on a localhost TCP
   port and passes it with `--devtools 127.0.0.1:PORT`; the game connects back
   (protocol: crate `spark-devtools`, JSON lines, versioned).
-- **Viewport** links the engine in-process (`engine = spark`): the game is drawn on egui's own wgpu device
+- **F5 (Play in viewport)** links the engine in-process (`engine = spark`): the game is drawn on egui's own wgpu device
   (`Renderer::from_device` + `render_to_view`), with a fly camera (RMB + WASD) and Play / Pause / Step / Stop.
 - **Logs** are read from the game's stdout / stderr, not through the devtools link.
+
+For visual regression review set `SPARK_EDITOR_SCREENSHOT` to an output PNG and launch the editor with a project path.
+`SPARK_EDITOR_SHOT_SIZE=1366x768`, `SPARK_EDITOR_SHOT_LANG=ru` and `SPARK_EDITOR_SHOT_SCALE=1.5` exercise a compact Russian
+layout. This sets the editor UI scale, not the operating system DPI. Use `SPARK_EDITOR_SHOT_STATE=select`
+for a selected scene node, `tilemap:assets/terrain/valley.tmj` in the platformer, `play` for the embedded session,
+`play,profiler` for its live measurements or `external` to start the separate player and show its debugger.
+These runs use isolated editor settings. Use a disposable project for Play: it runs the game's real scripts.
+
+During embedded Play, open **Profiler**, let the scene warm up, then press **Reset**. The tab records the most
+recent 512 CPU render submissions and up to 512 asynchronous reflection updates. Each line shows its own sample
+count. p95 appears after 20 samples and p99 after 100. CPU submission does not wait for GPU completion; probe
+latency includes readback and filtering. Pausing or hiding the tab excludes updates that span the gap.
+
+**Phases · JSON** copies the same format as `spark profile --json`. **Render · JSON** copies a separate snapshot
+with timings in milliseconds, instance and draw counts, and pending, discarded and failed reflection captures.
+Missing percentiles are `null`, not zero. For steady-state measurements use `spark bench` on a release build.
 
 ## Adding a UI string
 

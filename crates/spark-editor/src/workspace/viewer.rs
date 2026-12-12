@@ -31,6 +31,9 @@ use super::{Action, Tab};
 /// Draws the tabs; borrows the parts of the workspace the panels need.
 pub(super) struct Viewer<'a> {
     pub(super) root: &'a Path,
+    pub(super) tilemap: Option<&'a Path>,
+    pub(super) play_panels: bool,
+    pub(super) live_behind: bool,
     pub(super) docs: &'a mut Documents,
     pub(super) drafts: &'a Drafts,
     pub(super) explorer: &'a mut Explorer,
@@ -134,12 +137,11 @@ pub(crate) fn insert_presets() -> Vec<InsertPreset> {
 
 /// What the scene panels show when no scene is open.
 fn no_scene(ui: &mut egui::Ui, root: &Path, actions: &mut Vec<Action>) {
-    theme::empty_state(ui, icon::SCENE, t("scene.none_open"), "");
-    ui.add_space(10.0);
-    ui.vertical_centered(|ui| {
+    egui::ScrollArea::vertical().show(ui, |ui| {
         if ui.add(theme::primary_button(format!("{}  {}", icon::PLUS, t("scene.new")))).clicked() {
             actions.push(Action::NewScene(root.join("scenes")));
         }
+        ui.weak(t("scene.none_open"));
     });
 }
 
@@ -209,14 +211,20 @@ impl TabViewer for Viewer<'_> {
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
         if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
-            self.clicked_scene = Some(matches!(tab, Tab::Hierarchy | Tab::Inspector | Tab::SceneView));
+            self.clicked_scene = Some(
+                matches!(tab, Tab::SceneView)
+                    || (self.tilemap.is_none()
+                        && !self.play_panels
+                        && self.scene.is_some()
+                        && matches!(tab, Tab::Hierarchy | Tab::Inspector)),
+            );
         }
         match tab {
             Tab::Start => start_page(ui, self.actions),
             Tab::Explorer => self.explorer.ui(ui, self.settings.show_hidden_files, self.actions),
             Tab::Doc(path) => match self.docs.get_mut(path) {
                 Some(doc) => {
-                    if let EditorEvent::Save = documents::editor_ui(ui, doc, self.drafts, self.settings.editor_font_size) {
+                    if let EditorEvent::Save = documents::editor_ui(ui, doc, self.root, self.drafts, self.settings.editor_font_size) {
                         self.actions.push(Action::Save(path.clone()));
                     }
                 }
@@ -238,17 +246,54 @@ impl TabViewer for Viewer<'_> {
                 } else {
                     GameRun::Playing
                 };
-                self.profiler.ui(ui, self.viewport.profile(), run, self.actions);
+                self.profiler.ui(ui, self.viewport.profile(), &self.viewport.render_history, run, self.actions);
             }
-            Tab::Scene => self.game.scene_ui(ui),
+            // Both the bottom dock and the side panels point at the same generational PlayTree selection.
+            // A stopping external process may still have snapshots: never mix them with this game's handles.
+            Tab::Scene if self.viewport.play_active() => {
+                if ui.available_width() >= 520.0 {
+                    ui.columns_const::<2, _>(|[tree, details]| {
+                        self.viewport.play_hierarchy_ui(tree);
+                        self.viewport.play_inspector_ui(details);
+                    });
+                } else {
+                    self.viewport.play_hierarchy_ui(ui);
+                }
+            }
+            Tab::Scene => {
+                if let Some(id) = self.game.scene_ui(ui, self.scene.as_ref(), self.live_behind)
+                    && let Some(doc) = self.scene.as_mut()
+                {
+                    // Only an explicit reveal changes authoring selection. Never copy a runtime transform into the document.
+                    doc.select(id.clone());
+                    self.clicked_scene = Some(true);
+                    self.scene_events.push(SceneEvent::Focus(id));
+                    self.actions.extend([
+                        Action::ShowTab(Tab::Hierarchy),
+                        Action::ShowTab(Tab::Inspector),
+                        Action::ShowTab(Tab::SceneView),
+                    ]);
+                }
+            }
             Tab::Viewport => self.viewport.ui(ui, &mut *self.actions),
+            Tab::Hierarchy | Tab::Inspector if self.tilemap.is_some() => {
+                if let Some(doc) = self.tilemap.and_then(|path| self.docs.get_mut(path)) {
+                    doc.tile_panels(ui, matches!(tab, Tab::Inspector));
+                }
+            }
+            Tab::Hierarchy if self.play_panels => self.viewport.play_hierarchy_ui(ui),
+            Tab::Inspector if self.play_panels => self.viewport.play_inspector_ui(ui),
             Tab::Hierarchy => match self.scene.as_mut() {
                 Some(doc) => self.hierarchy.ui(ui, doc, self.failed_nodes, &mut self.scene_events),
+                None if !self.viewport.play_active() && self.game.is_connected() => self.game.live_hierarchy_ui(ui),
                 None => no_scene(ui, self.root, self.actions),
             },
             Tab::Inspector => match self.scene.as_mut() {
                 Some(doc) => self.inspector.ui(ui, doc, &mut self.scene_events),
-                None => no_scene(ui, self.root, self.actions),
+                None if !self.viewport.play_active() && self.game.is_connected() => self.game.live_inspector_ui(ui),
+                None => {
+                    ui.weak(t("inspector.no_selection"));
+                }
             },
             Tab::SceneView => match self.scene.as_mut() {
                 Some(doc) => self.scene_view.ui(ui, doc, &mut self.scene_events),
@@ -265,23 +310,19 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
-        let asset = matches!(tab, Tab::Asset(_));
+        // egui_dock already calls on_close for a middle click. A second action can close the next tab.
         if let Tab::Doc(path) | Tab::Asset(path) = tab {
             let rel = path.strip_prefix(self.root).unwrap_or(path);
             response.clone().on_hover_text(rel.display().to_string());
-            if response.middle_clicked() {
-                self.actions.push(if asset { Action::ForceClose(path.clone()) } else { Action::CloseActive });
-            }
         }
     }
 
     fn on_close(&mut self, tab: &mut Tab) -> OnCloseResponse {
         match tab {
             Tab::Doc(path) => {
-                if self.docs.get(path).is_some_and(|d| d.is_dirty()) {
+                if self.docs.get(path).is_some_and(|d| d.requires_review()) {
                     // Ask first; the dialog closes the tab (`ForceClose`).
-                    self.actions.push(Action::OpenFile(path.clone()));
-                    self.actions.push(Action::CloseActive);
+                    self.actions.push(Action::CloseDoc(path.clone()));
                     OnCloseResponse::Focus
                 } else {
                     self.docs.close(path);

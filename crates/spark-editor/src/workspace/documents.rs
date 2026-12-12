@@ -10,6 +10,7 @@ use std::time::SystemTime;
 use eframe::egui::{self, Color32, FontId, RichText, TextBuffer, text::LayoutJob};
 use engine::file_tx::{self, Revision};
 
+use super::tilemap::{TileEditor, is_map};
 use crate::drafts::{Drafts, SceneDraft, SceneDraftKind};
 use crate::i18n::{t, tf};
 use crate::scene::document::is_scene_file;
@@ -22,11 +23,12 @@ const MAX_TEXT_FILE: u64 = 8 * 1024 * 1024;
 pub struct Document {
     pub path: PathBuf,
     pub text: String,
-    saved: String,
+    /// Text and line endings of the accepted disk revision. A missing or binary
+    /// file cannot match the editor buffer after an explicit "keep mine".
+    saved: Option<(String, bool)>,
     pub lang: Lang,
     /// The file used `\r\n`: kept on save (the editor works with `\n`).
     crlf: bool,
-    saved_crlf: bool,
     disk_mtime: Option<SystemTime>,
     /// Exact bytes last loaded or saved, including when a text file is later renamed to `.scene` or `.prefab`.
     disk_revision: Option<Revision>,
@@ -39,6 +41,44 @@ pub struct Document {
     /// 1-based cursor line / column (status bar).
     pub cursor: (usize, usize),
     highlight: Option<(u64, Arc<egui::Galley>)>,
+    tiles: Option<Box<TileEditor>>,
+    json_history: JsonHistory,
+}
+
+/// egui retains whole-file undo points by path, including across reloads.
+/// A read-only trip to the canvas preserves JSON undo; a stroke must not let
+/// the next JSON undo put back the pre-paint copy of the entire map.
+enum JsonHistory {
+    Fresh,
+    Editing,
+    Canvas(Revision),
+}
+
+impl JsonHistory {
+    fn leave_text(&mut self, text: &str) {
+        if matches!(self, Self::Editing) {
+            *self = Self::Canvas(Revision::of(text.as_bytes()));
+        }
+    }
+
+    fn enter_text(&mut self, ctx: &egui::Context, id: egui::Id, text: &str) {
+        let stale = match self {
+            Self::Fresh => true,
+            Self::Editing => false,
+            Self::Canvas(snapshot) => *snapshot != Revision::of(text.as_bytes()),
+        };
+        if stale && let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+            state.clear_undoer();
+            state.cursor.set_char_range(None);
+            state.store(ctx, id);
+        }
+        *self = Self::Editing;
+    }
+}
+
+fn editable_text(raw: String) -> (String, bool) {
+    let crlf = raw.contains("\r\n");
+    (if crlf { raw.replace("\r\n", "\n") } else { raw }, crlf)
 }
 
 enum Draft {
@@ -55,15 +95,13 @@ impl Document {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         let disk_revision = Some(Revision::of(&bytes));
         let raw = String::from_utf8(bytes).map_err(|_| t("editor.not_text").to_string())?;
-        let crlf = raw.contains("\r\n");
-        let text = if crlf { raw.replace("\r\n", "\n") } else { raw };
+        let (text, crlf) = editable_text(raw);
         Ok(Self {
             path: path.to_path_buf(),
-            saved: text.clone(),
+            saved: Some((text.clone(), crlf)),
             text,
             lang: Lang::from_path(path),
             crlf,
-            saved_crlf: crlf,
             disk_mtime: meta.modified().ok(),
             disk_revision,
             conflict: false,
@@ -71,11 +109,55 @@ impl Document {
             goto: None,
             cursor: (1, 1),
             highlight: None,
+            tiles: is_map(path).then(Box::default),
+            json_history: JsonHistory::Fresh,
         })
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.text != self.saved || self.crlf != self.saved_crlf
+        self.saved.as_ref().is_none_or(|(text, crlf)| &self.text != text || self.crlf != *crlf)
+    }
+
+    pub(super) fn requires_review(&self) -> bool {
+        self.is_dirty() || self.conflict
+    }
+
+    fn revision_tracked(&self) -> bool {
+        is_scene_file(&self.path) || is_map(&self.path)
+    }
+
+    pub(super) fn set_text_view(&mut self, as_text: bool) {
+        if let Some(tiles) = &mut self.tiles {
+            if !as_text {
+                // A keyboard undo can run before the first canvas frame.
+                self.json_history.leave_text(&self.text);
+            }
+            tiles.as_text = as_text;
+        }
+    }
+
+    pub(super) fn tiles_loading(&self) -> bool {
+        self.tiles.as_deref().is_some_and(TileEditor::loading)
+    }
+
+    pub(super) fn is_tilemap(&self) -> bool {
+        self.tiles.as_deref().is_some_and(|tiles| !tiles.as_text)
+    }
+
+    pub(super) fn tiles_mut(&mut self) -> Option<&mut TileEditor> {
+        self.tiles.as_deref_mut()
+    }
+
+    pub(super) fn tile_panels(&mut self, ui: &mut egui::Ui, inspector: bool) {
+        if let Some(tiles) = &mut self.tiles {
+            tiles.panel(ui, inspector);
+        }
+    }
+
+    pub(super) fn tile_history(&mut self, redo: bool) {
+        if let Some(tiles) = self.tiles.as_mut().filter(|v| !v.as_text) {
+            tiles.history(redo, &mut self.text);
+        }
     }
 
     fn text_for_disk(&self) -> Cow<'_, str> {
@@ -84,7 +166,7 @@ impl Document {
 
     pub fn offer_draft(&mut self, drafts: &Drafts) {
         if !self.is_dirty() && self.draft.is_none() {
-            self.draft = if is_scene_file(&self.path) {
+            self.draft = if self.revision_tracked() {
                 drafts.read_scene(&self.path, SceneDraftKind::Text, self.disk_revision).map(Draft::Scene)
             } else {
                 drafts.read(&self.path).filter(|d| *d != self.text).map(Draft::Text)
@@ -93,6 +175,10 @@ impl Document {
     }
 
     pub fn restore_draft(&mut self, drafts: &Drafts) {
+        // The banner can stay open while the user paints a map or edits the source.
+        if self.requires_review() {
+            return;
+        }
         match self.draft.take() {
             Some(Draft::Scene(draft)) => {
                 self.conflict = draft.base != self.disk_revision;
@@ -102,12 +188,14 @@ impl Document {
                 drafts.mark_restored(&self.path, SceneDraftKind::Text, &draft);
             }
             Some(Draft::Text(text)) => self.text = text,
-            None => {}
+            None => return,
         }
+        self.tiles = is_map(&self.path).then(Box::default);
+        self.json_history = JsonHistory::Fresh;
     }
 
     pub fn write_draft(&self, drafts: &Drafts, now: bool) -> Result<(), String> {
-        if is_scene_file(&self.path) {
+        if self.revision_tracked() {
             drafts.write_scene(&self.path, SceneDraftKind::Text, &self.text_for_disk(), self.disk_revision, now)?;
         } else {
             drafts.write(&self.path, &self.text);
@@ -116,7 +204,7 @@ impl Document {
     }
 
     pub fn remove_draft(&self, drafts: &Drafts) {
-        if is_scene_file(&self.path) {
+        if self.revision_tracked() {
             drafts.remove_scene(&self.path, SceneDraftKind::Text);
         } else {
             drafts.remove(&self.path);
@@ -130,7 +218,7 @@ impl Document {
                 Ok(())
             }
             Err(error) => {
-                if is_scene_file(&self.path)
+                if self.revision_tracked()
                     && self.is_dirty()
                     && let Err(draft_error) = self.write_draft(drafts, true)
                 {
@@ -144,7 +232,7 @@ impl Document {
     /// Writes the file. A file that changed on disk since it was read is not replaced: `conflict` is set and the user
     /// decides ("keep mine" clears it).
     pub fn save(&mut self) -> Result<(), String> {
-        if is_scene_file(&self.path) {
+        if self.revision_tracked() {
             self.disk_revision = match file_tx::save(&self.path, self.disk_revision, self.text_for_disk().as_bytes()) {
                 Ok(revision) => Some(revision),
                 Err(e) => {
@@ -165,8 +253,7 @@ impl Document {
             crate::scene::document::write_atomic(&self.path, &text)?;
             self.disk_revision = Some(Revision::of(text.as_bytes()));
         }
-        self.saved = self.text.clone();
-        self.saved_crlf = self.crlf;
+        self.saved = Some((self.text.clone(), self.crlf));
         self.disk_mtime = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
         self.conflict = false;
         Ok(())
@@ -175,7 +262,19 @@ impl Document {
     /// Called when the file changed on disk: reloads clean documents, flags a conflict for dirty ones.
     /// Returns false when the file is gone.
     pub fn on_disk_change(&mut self) -> bool {
-        if is_scene_file(&self.path) {
+        if is_map(&self.path)
+            && let Ok(bytes) = file_tx::read_optional(&self.path)
+            && bytes.as_deref().map(Revision::of) == self.disk_revision
+        {
+            // Our own save must not wipe the stroke history. An external writer
+            // can also restore the original revision after a conflict.
+            if self.conflict {
+                self.saved = bytes.and_then(|raw| String::from_utf8(raw).ok()).map(editable_text);
+                self.conflict = false;
+            }
+            return true;
+        }
+        if self.revision_tracked() {
             if self.is_dirty() {
                 self.conflict = file_tx::read_revision(&self.path).map_or(true, |now| now != self.disk_revision);
                 return true;
@@ -201,7 +300,8 @@ impl Document {
     }
 
     pub fn reload(&mut self) -> bool {
-        if let Ok(fresh) = Self::load(&self.path) {
+        if let Ok(mut fresh) = Self::load(&self.path) {
+            fresh.set_text_view(self.tiles.as_deref().is_some_and(|tiles| tiles.as_text));
             let (goto, cursor) = (self.goto, self.cursor);
             *self = fresh;
             self.goto = goto;
@@ -213,8 +313,12 @@ impl Document {
     }
 
     pub fn keep_mine(&mut self) -> std::io::Result<()> {
-        if is_scene_file(&self.path) {
-            self.disk_revision = file_tx::read_revision(&self.path)?;
+        if self.revision_tracked() {
+            // Save All and close use is_dirty(). Undoing back to the old disk
+            // text is still an edit relative to the revision just accepted.
+            let bytes = file_tx::read_optional(&self.path)?;
+            self.disk_revision = bytes.as_deref().map(Revision::of);
+            self.saved = bytes.and_then(|raw| String::from_utf8(raw).ok()).map(editable_text);
         }
         self.conflict = false;
         Ok(())
@@ -270,6 +374,8 @@ impl Documents {
                 let new = if old == from { to.to_path_buf() } else { new };
                 doc.path = new.clone();
                 doc.lang = Lang::from_path(&new);
+                doc.tiles = is_map(&new).then(Box::default);
+                doc.json_history = JsonHistory::Fresh;
                 self.docs.insert(new, doc);
             }
         }
@@ -283,7 +389,7 @@ pub enum EditorEvent {
 }
 
 /// The code editor for one document.
-pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, drafts: &Drafts, font_size: f32) -> EditorEvent {
+pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Drafts, font_size: f32) -> EditorEvent {
     if doc.conflict {
         egui::Frame::new().fill(Color32::from_rgb(0x4a, 0x3a, 0x16)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -304,7 +410,11 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, drafts: &Drafts, font_si
         egui::Frame::new().fill(Color32::from_rgb(0x1e, 0x33, 0x4a)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(t("draft.found")).color(theme::TEXT));
-                if ui.button(t("draft.restore")).clicked() {
+                if ui
+                    .add_enabled(!doc.requires_review(), egui::Button::new(t("draft.restore")))
+                    .on_disabled_hover_text(t("draft.restore_blocked"))
+                    .clicked()
+                {
                     doc.restore_draft(drafts);
                 }
                 if ui.button(t("draft.discard")).clicked()
@@ -316,11 +426,19 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, drafts: &Drafts, font_si
         });
     }
 
+    let id = egui::Id::new(("code-editor", &doc.path));
+    if let Some(tiles) = &mut doc.tiles {
+        if ui.push_id(&doc.path, |ui| tiles.ui(ui, root, &doc.path, &mut doc.text)).inner {
+            doc.json_history.leave_text(&doc.text);
+            return EditorEvent::None;
+        }
+        doc.json_history.enter_text(ui.ctx(), id, &doc.text);
+    }
+
     let font = FontId::monospace(font_size);
     let row_height = ui.fonts_mut(|f| f.row_height(&font));
     let lines = doc.text.split('\n').count().max(1);
     let digits = lines.to_string().len().max(3);
-    let id = egui::Id::new(("code-editor", &doc.path));
 
     let mut scroll = egui::ScrollArea::both().id_salt(("code-scroll", &doc.path)).auto_shrink([false, false]);
     let goto = doc.goto.take();
@@ -328,7 +446,7 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, drafts: &Drafts, font_si
         scroll = scroll.vertical_scroll_offset(((line.saturating_sub(1)) as f32 * row_height - 160.0).max(0.0));
     }
 
-    let Document { text, lang, highlight, cursor, .. } = doc;
+    let Document { text, lang, highlight, cursor, tiles, .. } = doc;
     let lang = *lang;
     let mut event = EditorEvent::None;
     egui::Frame::new().fill(theme::BG).show(ui, |ui| {
@@ -366,6 +484,12 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, drafts: &Drafts, font_si
                     .layouter(&mut layouter)
                     .show(ui);
 
+                if output.response.changed()
+                    && let Some(view) = tiles
+                {
+                    **view = TileEditor::default();
+                    view.as_text = true;
+                }
                 if let Some(range) = output.cursor_range {
                     let idx = range.primary.index.0;
                     let before: String = text.chars().take(idx).collect();

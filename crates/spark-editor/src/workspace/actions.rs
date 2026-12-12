@@ -18,10 +18,19 @@ use super::{Action, Dialog, Tab, Workspace, default_layout, tab_visible};
 
 impl Workspace {
     pub(super) fn handle(&mut self, action: Action, settings: &mut Settings, toasts: &mut Toasts) -> Option<AppAction> {
+        let action = match action {
+            Action::Restart if self.viewport.play_active() => Action::ReloadViewport,
+            other => other,
+        };
         let action_kind = if matches!(action, Action::SceneUndo) { ActionKind::Undo } else { ActionKind::Other };
         match action {
             Action::OpenFile(path) => self.open_file(&path, None, toasts),
-            Action::OpenText(path) => self.open_doc(&path, None, toasts),
+            Action::OpenText(path) => {
+                self.open_doc(&path, None, toasts);
+                if let Some(doc) = self.docs.get_mut(&path) {
+                    doc.set_text_view(true);
+                }
+            }
             Action::OpenAt(path, line) => {
                 let path = self.resolve(&path);
                 self.explorer.reveal(&path);
@@ -52,11 +61,14 @@ impl Workspace {
                 // file has nothing to save; the code file otherwise.
                 let doc_dirty = self.active_doc.as_deref().and_then(|p| self.docs.get(p)).is_some_and(|d| d.is_dirty());
                 let scene_dirty = self.scene.as_ref().is_some_and(SceneDocument::is_dirty);
-                if scene_dirty && (self.scene_focus || !doc_dirty) {
+                let inspecting_play = self.play_panels();
+                if scene_dirty && !inspecting_play && self.visible_map().is_none() && (self.scene_focus || !doc_dirty) {
                     if self.save_scene(toasts) {
                         toasts.success(t("scene.saved"));
                     }
-                } else if let Some(p) = self.active_doc.clone() {
+                } else if let Some(p) = self.active_doc.clone()
+                    && (!inspecting_play || tab_visible(&self.dock, &Tab::Doc(p.clone())))
+                {
                     self.save(&p, settings, toasts);
                 }
             }
@@ -66,18 +78,16 @@ impl Workspace {
                     self.check(settings, toasts, false);
                 }
             }
-            Action::CloseActive => {
-                if let Some((_, Tab::Asset(p))) = self.dock.find_active_focused() {
-                    let p = p.clone();
-                    self.close_doc(&p);
-                } else if let Some(p) = self.active_doc.clone() {
-                    if self.docs.get(&p).is_some_and(|d| d.is_dirty()) {
-                        self.open_dialog(Dialog::CloseUnsaved { path: p });
-                    } else {
-                        self.close_doc(&p);
+            Action::CloseActive => match self.dock.find_active_focused().map(|(_, tab)| tab.clone()) {
+                Some(Tab::Asset(path)) => self.close_asset(&path),
+                Some(Tab::Doc(path)) => self.request_close_doc(path),
+                _ => {
+                    if let Some(path) = self.active_doc.clone() {
+                        self.request_close_doc(path);
                     }
                 }
-            }
+            },
+            Action::CloseDoc(path) => self.request_close_doc(path),
             Action::ForceClose(path) => {
                 if let Some(doc) = self.docs.get(&path) {
                     doc.remove_draft(&self.drafts);
@@ -95,11 +105,12 @@ impl Workspace {
                     self.open_dialog(Dialog::Delete { path });
                 }
             }
+            Action::MoveToTrash(path) => self.move_to_trash(&path, toasts),
             Action::Reveal(path) => crate::os::reveal(&path),
             Action::OpenExternal(path) => crate::os::open_path(&path),
             Action::Run | Action::Restart => self.run_game(settings, toasts),
             Action::TogglePlay => {
-                if self.viewport.is_edit() {
+                if !self.viewport.play_active() {
                     if !self.prepare_play(settings, toasts) {
                         return None;
                     }
@@ -109,6 +120,7 @@ impl Workspace {
                     }
                     // A new run measures from zero; the last run's report is not this one's.
                     self.profiler.on_play();
+                    self.scene_focus = false;
                     self.viewport.play();
                     self.show_tab(Tab::Viewport);
                 } else {
@@ -120,7 +132,7 @@ impl Workspace {
                     return None;
                 }
                 // Reloading a played game starts a new run: the profiler shows it from its first frame.
-                if !self.viewport.is_edit() {
+                if self.viewport.play_active() {
                     self.profiler.on_play();
                 }
                 self.viewport.reload();
@@ -132,21 +144,21 @@ impl Workspace {
             }
             // Play, pause and step follow the game the user is watching: the panel while it plays, the process otherwise.
             Action::Stop => {
-                if self.viewport.is_edit() {
+                if !self.viewport.play_active() {
                     self.game.stop();
                 } else {
                     self.viewport.stop();
                 }
             }
             Action::TogglePause => {
-                if self.viewport.is_edit() {
+                if !self.viewport.play_active() {
                     self.game.toggle_pause();
                 } else {
                     self.viewport.toggle_pause();
                 }
             }
             Action::Step => {
-                if self.viewport.is_edit() {
+                if !self.viewport.play_active() {
                     self.game.step();
                 } else {
                     self.viewport.step();
@@ -364,6 +376,7 @@ impl Workspace {
         }
         match self.docs.open(path) {
             Ok(doc) => {
+                doc.set_text_view(line.is_some());
                 if line.is_some() {
                     doc.goto = line;
                 }
@@ -376,6 +389,7 @@ impl Workspace {
         }
         self.add_code_tab(Tab::Doc(path.to_path_buf()));
         self.active_doc = Some(path.to_path_buf());
+        self.scene_focus = false;
     }
 
     /// Focuses a document / preview tab, or adds it next to the other code tabs.
@@ -403,17 +417,79 @@ impl Workspace {
         }
     }
 
+    fn request_close_doc(&mut self, path: PathBuf) {
+        if self.docs.get(&path).is_some_and(|doc| doc.requires_review()) {
+            self.open_dialog(Dialog::CloseUnsaved { path });
+        } else {
+            self.close_doc(&path);
+        }
+    }
+
+    fn close_asset(&mut self, path: &Path) {
+        if let Some(at) = self.dock.find_tab(&Tab::Asset(path.to_path_buf())) {
+            self.dock.remove_tab(at);
+        }
+        self.assets.close(path);
+    }
+
     fn close_doc(&mut self, path: &Path) {
-        for tab in [Tab::Doc(path.to_path_buf()), Tab::Asset(path.to_path_buf())] {
-            if let Some(at) = self.dock.find_tab(&tab) {
-                self.dock.remove_tab(at);
-            }
+        if let Some(at) = self.dock.find_tab(&Tab::Doc(path.to_path_buf())) {
+            self.dock.remove_tab(at);
         }
         self.docs.close(path);
-        self.assets.close(path);
         if self.active_doc.as_deref() == Some(path) {
             self.active_doc = None;
         }
+    }
+
+    /// The trash contains only the disk version. Do not lose edits to a file or any descendant of a folder.
+    pub(super) fn delete_blocker(&self, path: &Path) -> Option<&Path> {
+        let target = path.canonicalize().ok();
+        let affected =
+            |p: &Path| p.starts_with(path) || target.as_ref().is_some_and(|root| p.canonicalize().is_ok_and(|p| p.starts_with(root)));
+        self.docs
+            .iter()
+            .find(|doc| doc.requires_review() && affected(&doc.path))
+            .map(|doc| doc.path.as_path())
+            .or_else(|| self.scene.as_ref().filter(|doc| (doc.is_dirty() || doc.conflict) && affected(doc.path())).map(SceneDocument::path))
+    }
+
+    fn move_to_trash(&mut self, path: &Path, toasts: &mut Toasts) {
+        let root = &self.project.root;
+        if path == root || !path.starts_with(root) {
+            return;
+        }
+        if let Some(blocked) = self.delete_blocker(path) {
+            let name = blocked.strip_prefix(root).unwrap_or(blocked);
+            toasts.error(tf("dialog.delete_blocked", &[("name", &name.display())]));
+            return;
+        }
+        if let Err(e) = trash::delete(path) {
+            toasts.error(tf("dialog.delete_failed", &[("error", &e)]));
+            return;
+        }
+        toasts.info(tf("dialog.deleted", &[("name", &path.strip_prefix(root).unwrap_or(path).display())]));
+        let docs: Vec<_> = self.docs.iter().filter(|d| d.path.starts_with(path)).map(|d| d.path.clone()).collect();
+        for doc in docs {
+            self.close_doc(&doc);
+        }
+        let previews: Vec<_> = self
+            .dock
+            .iter_all_tabs()
+            .filter_map(|(_, tab)| match tab {
+                Tab::Asset(p) if p.starts_with(path) => Some(p.clone()),
+                _ => None,
+            })
+            .collect();
+        for preview in previews {
+            self.close_asset(&preview);
+        }
+        if self.scene.as_ref().is_some_and(|doc| doc.path().starts_with(path)) {
+            self.scene = None;
+            self.scene_focus = false;
+            self.failed_nodes.clear();
+        }
+        self.explorer.invalidate();
     }
 
     /// The Profiler panel is the visible tab: the in-editor game times its phases only then. Called every frame; it is
@@ -511,7 +587,13 @@ impl Workspace {
         }
         self.problems.set_runtime(None);
         match self.game.run(&spark, &self.clock) {
-            Ok(lines) => self.console.extend(lines),
+            Ok(lines) => {
+                // A failed external launch leaves the running embedded session intact.
+                if self.viewport.play_active() {
+                    self.viewport.stop();
+                }
+                self.console.extend(lines);
+            }
             Err(e) => {
                 self.console.push(editor_line(JobKind::Run, Level::Error, e.clone(), &self.clock));
                 toasts.error(e);
