@@ -24,7 +24,8 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   the camera on a background thread (parse, prefab expansion, texture and model decode), instantiates at most `budget`
   cells per frame and unloads beyond radius + 1, with `cell_loaded` / `cell_unloaded` events. `spark world split`
   writes the folder deterministically and `spark bench/report --json` reports the stream counters; see
-  `examples/open-world`.
+  `examples/open-world`. The worker loads validated glTF caches so later spawns retain offline LODs. A saved
+  simplified mesh records its primitive index as `part` and its simplification index as `level`.
 - **Game systems.** Rendering and shaders, glTF and FBX import, async asset loading and caches,
   navigation, animation, 2D drawing, Tiled maps, UI, audio, localization and persistent game data.
   An asset has one identity: a GUID the engine keeps in `spark.import_cache`, so renaming or moving the
@@ -32,7 +33,9 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   unloading is observable. `spark assets --validate [--json]` reads the files, the registry and the import cache and
   reports each defect (a missing file, a stale or foreign-format cache, an unknown or duplicated GUID, a row whose kind
   is not its extension, a reference to a deleted asset) with a code, the file, the cause and a repair, and `spark build`
-  refuses to pack a game that has one unless `--allow-broken`. Some systems are driven by Luau. Editor authoring and
+  refuses to pack a game that has one unless `--allow-broken`. Native and web export also check known loads
+  against the selected files (`SPK-1606`), including literal module paths. This is not a trace of dynamic loads.
+  Some systems are driven by Luau. Editor authoring and
   serialization vary by component.
 - **Simulation and gameplay.** Raycast-wheel vehicles (`vehicle.attach`, `[node.vehicle]` in scenes with undoable
   commands), deterministic Verlet cloth (`cloth.attach`), ragdolls with cone/twist limits, powered drive and recovery

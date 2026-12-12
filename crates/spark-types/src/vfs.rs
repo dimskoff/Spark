@@ -215,11 +215,13 @@ pub struct PackWriter {
     names: HashMap<String, String>,
 }
 
+pub mod module;
+
 /// Extensions (lower case) of the files a game reads: code, settings, levels, prefabs, images, models, sounds,
 /// shaders, fonts, texts. A tool that shows the game (the editor's preview) rebuilds it when one of these changes.
 pub const GAME_FILE_EXTENSIONS: &[&str] = &[
     "luau", "lua", "toml", "json", "csv", "scene", "prefab", "png", "jpg", "jpeg", "webp", "bmp", "ktx2", "hdr", "glb", "gltf", "fbx",
-    "obj", "wav", "ogg", "mp3", "flac", "wgsl", "ttf", "otf", "bin", "spmdl", "sptex", "tmj", "tsj",
+    "obj", "wav", "ogg", "mp3", "flac", "wgsl", "ttf", "otf", "bin", "spmdl", "sptex", "tmj", "tsj", "spv",
 ];
 
 /// True when `path` is a file a game reads (see [`GAME_FILE_EXTENSIONS`]).

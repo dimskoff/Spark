@@ -249,6 +249,21 @@ or a mesh of a loaded model: `asset = "assets/door.glb"`, `node = "Frame"` and, 
 `part = 1` (the primitive index, default 0). A mesh recipe always lists its parameters. A mesh made by `Mesh.custom`
 has no recipe and cannot be saved (see "Saving").
 
+An imported LOD mesh uses the same `asset`, `node` and optional `part` plus `level` (zero-based among the
+**simplified** levels; omit `level` for the original mesh). For example:
+
+```toml
+[node.mesh]
+asset = "models/bridge.glb"
+node = "Deck"
+part = 1
+level = 0
+```
+
+The player needs the matching imported mesh. Set `lod = true` for that model in `spark.import.toml`, then
+run `spark import . --asset models/bridge.glb --json`. A tiny mesh or one with skinning or morph targets
+may have no simplified levels. Keep the base recipe when no compatible level is available.
+
 ### Animation machines
 
 `[node.animator]` is the animation state machine of a model node: the states it plays, the transitions between them and

@@ -731,123 +731,16 @@ struct Scan {
 }
 
 fn scan(src: &str) -> Scan {
-    let b = src.as_bytes();
-    let mut code = vec![true; b.len()];
+    use spark_project::luau::{Kind, fragments};
+    let mut code = vec![true; src.len()];
     let mut strings = Vec::new();
-    let (mut i, mut line) = (0usize, 1u32);
-    while i < b.len() {
-        match b[i] {
-            b'\n' => {
-                line += 1;
-                i += 1;
-            }
-            b'-' if b.get(i + 1) == Some(&b'-') => {
-                let (end, lines) = skip_comment(src, i + 2);
-                for byte in code.iter_mut().take(end).skip(i) {
-                    *byte = false;
-                }
-                line += lines;
-                i = end;
-            }
-            quote @ (b'"' | b'\'' | b'`') => {
-                let start_line = line;
-                code[i] = false;
-                i += 1;
-                let mut text = String::new();
-                while i < b.len() {
-                    if b[i] == b'\\' {
-                        code[i] = false;
-                        if i + 1 < b.len() {
-                            code[i + 1] = false;
-                            let escaped = b[i + 1];
-                            if escaped == b'\n' {
-                                line += 1;
-                            } else {
-                                text.push(escaped as char);
-                            }
-                            i += 2;
-                            continue;
-                        }
-                        i += 1;
-                        continue;
-                    }
-                    if b[i] == quote {
-                        code[i] = false;
-                        i += 1;
-                        break;
-                    }
-                    if b[i] == b'\n' {
-                        line += 1;
-                    }
-                    code[i] = false;
-                    if let Some(ch) = src[i..].chars().next() {
-                        text.push(ch);
-                        i += ch.len_utf8();
-                    } else {
-                        i += 1;
-                    }
-                }
-                strings.push((start_line, text));
-            }
-            b'[' => match long_bracket(b, i) {
-                Some((_, content)) => {
-                    let (end, lines) = skip_long(src, i, content);
-                    for byte in code.iter_mut().take(end).skip(i) {
-                        *byte = false;
-                    }
-                    line += lines;
-                    i = end;
-                }
-                None => i += 1,
-            },
-            _ => i += 1,
+    for token in fragments(src) {
+        code[token.range].fill(false);
+        if let Kind::Quoted(value) = token.kind {
+            strings.push((token.line, value));
         }
     }
     Scan { code, strings }
-}
-
-/// Skip a `--` comment that starts at `from`: to the end of the line, or past a long bracket. Returns the end byte and
-/// the newlines crossed.
-fn skip_comment(src: &str, from: usize) -> (usize, u32) {
-    let b = src.as_bytes();
-    if let Some((_, content)) = long_bracket(b, from) {
-        return skip_long(src, from, content);
-    }
-    let mut i = from;
-    while i < b.len() && b[i] != b'\n' {
-        i += 1;
-    }
-    (i, 0)
-}
-
-/// `[`, `[=[`, `[==[` ...: the opener length and the byte after it. `None` when this is not a long bracket.
-fn long_bracket(b: &[u8], at: usize) -> Option<(usize, usize)> {
-    if b.get(at) != Some(&b'[') {
-        return None;
-    }
-    let eq = b[at + 1..].iter().take_while(|&&c| c == b'=').count();
-    (b.get(at + 1 + eq) == Some(&b'[')).then_some((eq + 2, at + 2 + eq))
-}
-
-/// The byte after the `]=*]` that closes the long bracket opened at `open`.
-fn skip_long(src: &str, open: usize, content: usize) -> (usize, u32) {
-    let b = src.as_bytes();
-    let eq = content.saturating_sub(open + 2);
-    let mut i = content;
-    let mut lines = src[open..content.min(src.len())].matches('\n').count() as u32;
-    while i < b.len() {
-        if b[i] == b'\n' {
-            lines += 1;
-        }
-        if b[i] == b']' {
-            let run = b[i + 1..].iter().take_while(|&&c| c == b'=').count();
-            if run == eq && b.get(i + 1 + eq) == Some(&b']') {
-                return (i + 2 + eq, lines);
-            }
-        }
-        i += 1;
-    }
-    (b.len(), lines)
 }
 
 /// Every call of `needle(...)`: `(start of needle, byte of `(`, byte of the matching `)`)`.

@@ -471,7 +471,7 @@ fn summarize(errors: &[crate::check::Problem], max: usize) -> String {
 }
 
 /// The first `max` invalid assets as `  <file>:<line>: <code>: <cause>` lines, the code a caller branches on.
-fn summarize_assets(errors: &[&validate::Finding], max: usize) -> String {
+pub(crate) fn summarize_assets(errors: &[&validate::Finding], max: usize) -> String {
     let mut lines: Vec<String> = errors
         .iter()
         .take(max)
@@ -501,6 +501,73 @@ fn asset_validation_json(report: Option<&validate::Report>) -> serde_json::Value
         "truncated": errors.len() > items.len(),
         "items": items,
     })
+}
+
+fn report_assets(log: &mut Log, assets: validate::Report, allow_broken: bool) -> Result<(), String> {
+    let invalid: Vec<&validate::Finding> = assets.errors().collect();
+    let count = invalid.len();
+    let detail = summarize_assets(&invalid, ASSET_DETAIL_MAX);
+    let (rows, cache_rows, refs) = (assets.registry_rows, assets.cache_rows, assets.references);
+    log.assets = Some(assets);
+    if count > 0 {
+        let plural = if count == 1 { "" } else { "s" };
+        if allow_broken {
+            log.warn(format!("packaging a game with {count} invalid asset{plural} (--allow-broken):\n{detail}"));
+        } else {
+            return Err(format!(
+                "the game's assets are invalid ({count} error{plural}):\n{detail}\n\
+                     fix the references and exclusions (spark assets . --validate checks the local corpus), or pass --allow-broken to package it anyway"
+            ));
+        }
+    } else {
+        log.say(format!("assets: selected files are valid ({rows} assets, {cache_rows} cache rows, {refs} references)"));
+    }
+    Ok(())
+}
+
+/// Native and web must select the same game files and hold the same package read lease
+/// through publication. A successful export never drops a file of a locked dependency.
+pub(crate) struct ExportPackages<'a> {
+    access: spark_project::packages::ReadAccess<'a>,
+    required: Vec<PathBuf>,
+}
+
+impl<'a> ExportPackages<'a> {
+    pub(crate) fn read(dir: &'a Path) -> Result<Self, String> {
+        let package_access = spark_project::packages::read_access(dir)?;
+        let installed = package_access.installed()?;
+        for (name, state) in installed.states {
+            if let Some(problem) = crate::packages::installed_problem(&name, &state) {
+                return Err(problem);
+            }
+        }
+        Ok(Self { access: package_access, required: installed.required_files })
+    }
+
+    pub(crate) fn files(&self, dir: &Path, m: &Manifest, out_real: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+        if !self.required.is_empty() && out_real.starts_with(dir.join(spark_project::packages::DIR)) {
+            return Err("build output cannot go inside locked packages/; choose another folder with --out".into());
+        }
+        let mut files = Vec::new();
+        let mut links = Vec::new();
+        // The output folder may lie inside the game (`--out builds`): an earlier build is never packed into the next one.
+        collect(dir, dir, m, out_real, &mut files, &mut links)?;
+        prepare_game_files(&mut files)?;
+        if !self.required.is_empty() {
+            let selected: std::collections::BTreeSet<_> = files.iter().collect();
+            if let Some(required) = self.required.iter().find(|path| !selected.contains(path)) {
+                return Err(format!(
+                    "cannot export locked packages: '{}' would not be shipped; adjust `exclude`, the output location or the package source",
+                    required.display()
+                ));
+            }
+        }
+        Ok((files, links))
+    }
+
+    pub(crate) fn verify(&self) -> Result<(), String> {
+        self.access.verify()
+    }
 }
 
 fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
@@ -540,6 +607,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     if !dir.join("main.luau").is_file() {
         return Err(format!("'{}' has no main.luau", dir.display()));
     }
+    let mut pending_assets = None;
     // A build that ships a game which cannot even start is a lie to its author and to an agent reading exit code 0.
     if !skip_check {
         let report = crate::check::check_seeded(&dir, check_frames, 0);
@@ -560,36 +628,16 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
                 ));
             }
         }
-        // The asset corpus, by the same rule: a cache row whose file is gone, a guid nothing knows or a path that does
-        // not exist is refused with the code `spark assets --validate` prints and the command that repairs it. A
-        // folder the validator cannot read fails too: "unreadable" is not "valid".
-        let assets = validate::validate(&dir).map_err(|e| format!("cannot validate the assets of '{}': {e}", dir.display()))?;
-        let invalid: Vec<&validate::Finding> = assets.errors().collect();
-        let count = invalid.len();
-        let detail = summarize_assets(&invalid, ASSET_DETAIL_MAX);
-        let (rows, cache_rows, refs) = (assets.registry_rows, assets.cache_rows, assets.references);
-        log.assets = Some(assets);
-        if count > 0 {
-            let plural = if count == 1 { "" } else { "s" };
-            if allow_broken {
-                log.warn(format!("packaging a game with {count} invalid asset{plural} (--allow-broken):\n{detail}"));
-            } else {
-                return Err(format!(
-                    "the game's assets are invalid ({count} error{plural}):\n{detail}\n\
-                     fix them (spark assets . --validate lists every one, --update repairs the cache), or pass --allow-broken to package it anyway"
-                ));
-            }
+        let (assets, dependencies) =
+            validate::validate_for_export(&dir).map_err(|e| format!("cannot validate the assets of '{}': {e}", dir.display()))?;
+        if !assets.ok() && !allow_broken {
+            // Fail on a broken local corpus before even creating the output root.
+            report_assets(log, assets, false)?;
         } else {
-            log.say(format!("assets: the corpus is valid ({rows} assets, {cache_rows} cache rows, {refs} references)"));
+            pending_assets = Some((assets, dependencies));
         }
     }
-    let package_access = spark_project::packages::read_access(&dir)?;
-    let installed = package_access.installed()?;
-    for (name, state) in installed.states {
-        if let Some(problem) = crate::packages::installed_problem(&name, &state) {
-            return Err(problem);
-        }
-    }
+    let packages = ExportPackages::read(&dir)?;
     let m = Manifest::load(&dir)?;
     let profile = spark_project::import_profile::ImportProfile::load(&dir)?;
     let title = m.title.clone().unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("game".into()));
@@ -598,9 +646,6 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     let out_real = prepare_output_root(&out_root)?;
     if dir == out_real {
         return Err("the game folder cannot be its own export directory; choose --out dist".into());
-    }
-    if !installed.required_files.is_empty() && out_real.starts_with(dir.join(spark_project::packages::DIR)) {
-        return Err("build output cannot go inside locked packages/; choose another folder with --out".into());
     }
     let exe_name = if cfg!(windows) { format!("{name}.exe") } else { name.clone() };
 
@@ -623,6 +668,12 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     }
     let requested_archive = zip.then_some(archive.as_str());
     check_targets(&dir, &out_real, &names, requested_archive)?;
+
+    let (files, links) = packages.files(&dir, &m, &out_real)?;
+    if let Some((mut assets, dependencies)) = pending_assets {
+        dependencies.check(&files, &mut assets);
+        report_assets(log, assets, allow_broken)?;
+    }
 
     // The player executable: this binary without any old pack, console hidden.
     let me = std::env::current_exe().map_err(|e| format!("cannot find the spark executable: {e}"))?;
@@ -648,20 +699,6 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
         }
     }
 
-    let mut files = Vec::new();
-    let mut links = Vec::new();
-    // The output folder may lie inside the game (`--out builds`): an earlier build is never packed into the next one.
-    collect(&dir, &dir, &m, &out_real, &mut files, &mut links)?;
-    prepare_game_files(&mut files)?;
-    if !installed.required_files.is_empty() {
-        let selected: std::collections::BTreeSet<_> = files.iter().collect();
-        if let Some(required) = installed.required_files.iter().find(|path| !selected.contains(path)) {
-            return Err(format!(
-                "cannot export locked packages: '{}' would not be shipped; adjust `exclude`, the output location or the package source",
-                required.display()
-            ));
-        }
-    }
     for l in &links {
         log.warn(format!("'{}' is a symbolic link; links are not followed and it is NOT in the build", l.display()));
     }
@@ -740,7 +777,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     } else if loose {
         mark_output(&stage.dir.join(&main), LOOSE_OWNER)?;
     }
-    package_access.verify()?;
+    packages.verify()?;
     check_targets(&dir, &out_real, &names, requested_archive)?;
     stage.publish(&out_real, &published)?;
     drop(stage);
@@ -977,13 +1014,13 @@ pub(crate) fn collect(
     links: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("cannot read '{}': {e}", dir.display()))?;
-    let mut entries: Vec<_> = entries.flatten().collect();
+    let mut entries = entries.collect::<Result<Vec<_>, _>>().map_err(|e| format!("cannot list '{}': {e}", dir.display()))?;
     entries.sort_by_key(|e| e.path());
     for entry in entries {
         let path = entry.path();
         let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
         // `DirEntry::file_type` does not follow links
-        let Ok(kind) = entry.file_type() else { continue };
+        let kind = entry.file_type().map_err(|e| format!("cannot inspect '{}': {e}", path.display()))?;
         if kind.is_symlink() {
             if !skipped(&rel, kind.is_dir(), m) {
                 links.push(rel);
@@ -1200,6 +1237,49 @@ mod tests {
         std::fs::write(dir.join("main.luau"), "").unwrap();
         std::fs::write(dir.join("assets/a.txt"), "a").unwrap();
         dir
+    }
+
+    #[test]
+    fn a_local_check_cannot_hide_assets_and_modules_missing_from_the_player() {
+        let (parent, game) = temp_parent("export-dependencies");
+        std::fs::create_dir_all(game.join("tools/turn")).unwrap();
+        std::fs::create_dir(game.join("src")).unwrap();
+        let image = engine::ImageData::new(2, 2, [255u8, 0, 0, 255].repeat(4));
+        image.save_png(&game.join("assets/hero.png")).unwrap();
+        image.save_png(&game.join("tools/unused.png")).unwrap();
+        std::fs::write(game.join("tools/turn/init.luau"), "return true").unwrap();
+        std::fs::write(game.join("tools/preview.luau"), "return Texture.load('tools/unused.png')").unwrap();
+        std::fs::write(game.join("tools/door.luau"), "return {}").unwrap();
+        std::fs::write(
+            game.join("src/hud.luau"),
+            "return function(door)\n    door:attach_script('tools/door')\n    return Texture.load( -- image\n './assets/' ..\n 'hero.png')\nend\n",
+        )
+        .unwrap();
+        std::fs::write(
+            game.join("main.luau"),
+            "require('./tools/turn')\nrequire('./src/hud')\nprint('tools/unused.png')\n\
+             --[=[ пример\nTexture.load('tools/unused.png')\n]=]\n\
+             local example = [[\nTexture.load('tools/unused.png')\n]]\n",
+        )
+        .unwrap();
+        std::fs::write(game.join("game.toml"), r#"exclude = ["assets/hero.png"]"#).unwrap();
+        let out = parent.join("out");
+        let mut log = Log { keep: true, ..Default::default() };
+        let result = build(&[game.display().to_string(), "--out".into(), out.display().to_string()], &mut log);
+        assert!(result.unwrap_err().contains(validate::CODE_NOT_SHIPPED));
+        assert!(log.validation.as_ref().unwrap().ok(), "the local game does load");
+        let issues = log.assets.unwrap().findings;
+        assert_eq!(issues.len(), 3, "do not infer loads from tools, descriptions, comments, examples or game.toml: {issues:?}");
+        for (issue, file, line, path) in [
+            (&issues[0], "main.luau", 1, "tools/turn/init.luau"),
+            (&issues[1], "src/hud.luau", 2, "tools/door.luau"),
+            (&issues[2], "src/hud.luau", 4, "assets/hero.png"),
+        ] {
+            assert_eq!((issue.code, issue.file.as_str(), issue.line), (validate::CODE_NOT_SHIPPED, file, Some(line)));
+            assert!(issue.cause.contains(path) && !issue.repair_is_command);
+        }
+        assert!(!out.exists() || std::fs::read_dir(out).unwrap().next().is_none());
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]

@@ -186,11 +186,13 @@ impl MeshSource {
         let prim = prim.ok_or_else(|| format!("{asset}: node '{node}' has no primitive {primitive}"))?;
         match level {
             None => Ok(prim.mesh),
-            Some(level) => prim
-                .lod
-                .get(level as usize)
-                .map(|&(_, mesh)| mesh)
-                .ok_or_else(|| format!("{asset}: node '{node}' has no LOD {level} for primitive {primitive}; run spark import --lod")),
+            Some(level) => prim.lod.get(level as usize).map(|&(_, mesh)| mesh).ok_or_else(|| {
+                format!(
+                    "{asset}: node '{node}' has no LOD {level} for primitive {primitive}; check the [models] rule in spark.import.toml \
+                     (lod=false overrides --lod), reimport the static model with spark import . --asset {asset:?} --lod, \
+                     or remove the unavailable LOD from the scene"
+                )
+            }),
         }
     }
 }

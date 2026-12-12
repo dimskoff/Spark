@@ -580,7 +580,9 @@ Build a player executable (`dist/<Name>`) with every game file packed inside. Th
 asset corpus with `spark assets --validate` after it: an invalid asset (a `spark.import_cache` row whose file is gone
 or whose SHA-256 is not the file's, an unknown `guid:`, a row of the wrong kind, a path reference to a file that does
 not exist) refuses the build with its code and the repair, unless `allow_broken` is set, in which case the build
-succeeds with a warning that names the findings.
+succeeds with a warning that names the findings. Build also reports `SPK-1606` if the selected files omit a
+known dependency of a shipped source. Check the cited reference and `game.toml` exclusions, not just the local
+registry. This diagnostic is specific to export: `spark_assets` validation alone cannot confirm the packed game.
 Returns `{command, ok, exit_code, path, validated, validation, asset_validation, artifacts:[{kind, path, bytes}],
 warnings, stdout, stderr}`: `validation` is the `spark check` report (`null` with `skip_check`),
 `asset_validation` is `{ok, findings, errors, shown, truncated, items}` with the first 10 findings in the

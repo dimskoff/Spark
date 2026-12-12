@@ -92,10 +92,10 @@ Files next to the exe are still found when the pack doesn't have them (e.g. mods
 A build is put together next to its target and swapped in at the end: when anything fails (a file cannot be written, `tar`
 is missing) the previous build stays. Only what an earlier `spark build` made is replaced; the game's own folder and other
 files under the same name are refused. `--json` lists the `artifacts` (`kind`, `path`, `bytes`) that were made.
-A build validates the game first, with `spark check` and the asset corpus check of `spark assets --validate`: a game that
-fails either is refused before anything is written, with the code and the file. `--allow-broken` packages it anyway and
+A build runs `spark check` and `spark assets --validate`, then compares known loads with its selected game files.
+A missing export dependency (`SPK-1606`) stops the build before publication. Native `--allow-broken` packages it anyway and
 says so (`--json` carries the findings as `asset_validation`), `--skip-check` packages without validating, and
-`--check-frames N` also runs N frames of the game.
+`--check-frames N` also runs N frames of the game. Locked packages and explicitly pinned export caches are still enforced.
 
 Left out: `tools/`, `dist/`, `screenshots/`, hidden files, `*.log`, `*.blend`, `*.psd`, ... and everything in
 `exclude`. Executables use the static C runtime (no VC++ redistributable needed). Packing is not protection:
@@ -2673,14 +2673,14 @@ end
 
 ## Assets and their ids
 
-`spark assets` lists the files of a game (textures, models, shaders, sounds, fonts, tile maps, scenes, prefabs) with a SHA-256 and a stable id
+`spark assets` lists the files of a game (textures, models, shaders, sounds, videos, fonts, tile maps, scenes, prefabs) with a SHA-256 and a stable id
 (`a0001`) in `spark.assets.toml`; `spark assets --update` writes it, `spark assets --rename OLD NEW` moves a file and rewrites every
  reference, `spark check` reports a string that names a missing asset (`SPK-1103`). In a script `asset("a0001")` returns the current path of
  that id, so `Texture.load(asset("a0001"))` keeps working after the file is renamed or moved. An unknown id is an error with the closest
  id. The registry file is packed into builds like any other game file.
 
 **Validation.** `spark assets --validate [--json]` reads the files, `spark.assets.toml` and `spark.import_cache` and reports every
-defect with a stable code, the file (and line), the cause and a repair command, in one call with a summary count:
+defect with a stable code, the file (and line), the cause and a repair, in one call with a summary count:
 `SPK-1601` (an import cache row whose file is gone), `SPK-1602` (a row whose SHA-256 is not the file's, a cache in another
 format, or a missing cache while a scene names a `guid:`), `SPK-1603` (a `guid:<32 hex>` reference with no cache row),
 `SPK-1604` (two rows claiming one GUID), `SPK-1605` (a registry row whose kind is not the kind of its extension) and
@@ -2688,6 +2688,17 @@ format, or a missing cache while a scene names a `guid:`), `SPK-1603` (a `guid:<
 cache classes; a wrong kind or a duplicate GUID is a manual row edit. A `--json` report is bounded: `items` stops at 100 findings,
 `shown` and `truncated` say so, and `findings`, `errors` and `checked` always count everything. `spark build` refuses to pack a game
 with an error-severity finding (it names the code and the file and exits non-zero); `--allow-broken` packs it anyway and says so.
+
+Asset calls use the **game root**, even in a module. In `src/hud.luau`, `sound.play("./assets/bell.wav")` loads
+`assets/bell.wav`. By contrast `require("./helper")` looks next to `src/hud.luau`. Rename can update a literal
+asset path but cannot safely rewrite a computed expression. Inspect `--dry-run` before moving a file.
+
+**Export.** `SPK-1606` means a file exists locally but a shipped source will not find it. For example, a sound in
+`tools/` may play locally but that folder is left out of the player. Move it into `assets/` and update the call,
+or fix the corresponding `exclude` entry in `game.toml`. Updating the registry alone cannot change what ships.
+Native and web builds check direct literal loads, `require` and `:attach_script` calls, model buffers, images, Tiled sheets,
+and recognized scene fields against the selected files. Dynamic paths and indirect calls need a scenario:
+copy the exported game away from the project and exercise the action that loads the file.
 
 `Texture.load` and `Model.load` (and the async ones) take such an id wherever they take a path: `Texture.load("a0001")`.
 
@@ -2752,7 +2763,7 @@ writing. `spark import . --json` reports `role`, `role_source`, `requested_forma
 
 For a `.gltf` or `.glb`, `lod = true` requests simplified levels even without `--lod`; `false` keeps the base mesh
 even with `--lod`. Models with no rule still follow the flag. This only affects eligible static meshes, not
-skinned animation. `--json` reports `requested_lod` and `lod_source` on each pinned model. Check `import.lod_levels`
+skinned or morph-target geometry. `--json` reports `requested_lod` and `lod_source` on each pinned model. Check `import.lod_levels`
 for the actual result: a small mesh may need no extra levels. After changing a rule, refresh just that model
 with `spark import . --asset models/bridge.glb` and verify with the same command plus `--check`.
 
@@ -2761,7 +2772,9 @@ source and current cache of every **pinned codec and model** in the staged playe
 This includes the uncompressed fallback for images not divisible by four. External glTF buffers and images
 must match what was packed, not just the author's local files. Missing, stale or excluded pins stop export;
 the profile itself stays in the project. This controls import settings, not the material slots that use the texture.
-Embedded model images and cubemap strips do not use the 2D import cache.
+Model material images (including external URIs) and cubemap strips do not use the 2D import cache. Streamed
+cells use the same validated `.spmdl` as a direct model load. A missing or stale cache falls back to the source;
+if a saved scene requires a specific simplified mesh, reimport before loading that scene.
 
 ## Saving
 

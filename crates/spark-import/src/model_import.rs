@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use glam::{Vec2, Vec3};
 
-use crate::model::{Interpolation, UNREAD_DEPENDENCY, check_tree, external_model_path};
+use crate::model::{Interpolation, Primitive, UNREAD_DEPENDENCY, check_tree, external_model_path};
 use crate::sink::PreparedModel;
 use spark_types::MeshId;
 use spark_types::clock::SystemTime;
@@ -24,6 +24,12 @@ pub struct ModelImportInfo<'a> {
     pub dependencies: &'a BTreeMap<String, [u8; 32]>,
 }
 
+// Simplification changes vertex indices, so a static LOD cannot use skin weights or morph deltas.
+// Old SPKMDL02 files may contain such unused levels; keep reading them without advertising them.
+fn supports_static_lod(primitive: &Primitive) -> bool {
+    primitive.skin.is_none() && primitive.morph_targets.is_empty()
+}
+
 impl PreparedModel {
     /// Counts and dependencies used by the offline asset report.
     pub fn import_info(&self) -> ModelImportInfo<'_> {
@@ -33,7 +39,9 @@ impl PreparedModel {
             if let Some((mesh, _)) = self.meshes.get(primitive.mesh.0 as usize) {
                 base_triangles += mesh.indices.len() / 3;
             }
-            lod_levels += primitive.lod.len();
+            if supports_static_lod(primitive) {
+                lod_levels += primitive.lod.len();
+            }
         }
         ModelImportInfo {
             nodes: self.model.nodes.len(),
@@ -309,7 +317,7 @@ pub fn compile(path: &Path, source: &[u8], simplify: Option<Simplifier>) -> Resu
         bake_tangents(mesh);
     }
     if let Some(simplify) = simplify {
-        for primitive in prepared.model.meshes.iter_mut().flatten().filter(|primitive| primitive.skin.is_none()) {
+        for primitive in prepared.model.meshes.iter_mut().flatten().filter(|primitive| supports_static_lod(primitive)) {
             let (mesh, bounds) = &prepared.meshes[primitive.mesh.0 as usize];
             let size = bounds.size().max_element().max(0.1);
             if mesh.indices.len() < 96 {

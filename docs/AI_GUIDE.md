@@ -84,6 +84,9 @@ spark screenshot . --frames 120 --out shot.png
   and rewrite references. A hand rename can be followed by content only when the match is unique. Plain paths
   can break. Run `spark assets . --validate` before export. [Import profiles](api/assets.md) pin texture codecs
   or model LOD choices. Save `spark.import.toml`, then run `spark import .` and `spark import . --check`.
+- Asset paths start at the game root even from a nested module. Only `require("./helper")` is relative to that
+  module. A build error `SPK-1606` means the file exists but is not shipped. Move it out of a development
+  folder (such as `tools/`), or update `game.toml` exclusions. Rebuild and trigger that action in the player.
 
 ## Look up the next thing you need
 

@@ -14,6 +14,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use mlua::{Function, Lua, Table, Value};
@@ -90,11 +92,13 @@ impl Owned {
 struct Worker {
     jobs: Sender<JobMsg>,
     results: Receiver<Msg>,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        // The worker sees the channel close after the job it is running and exits.
+        // Wake an idle worker and cancel in-flight raw model decoding on stop or a switch to another world.
+        self.cancelled.store(true, Ordering::Relaxed);
         let _ = self.jobs.send(JobMsg::Shutdown);
     }
 }
@@ -471,35 +475,41 @@ impl WorldStream {
 fn spawn_worker() -> Result<Worker, String> {
     let (jobs, job_rx) = mpsc::channel::<JobMsg>();
     let (result_tx, results) = mpsc::channel::<Msg>();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&cancelled);
     let spawned = std::thread::Builder::new().name("spark-world-stream".into()).spawn(move || {
+        let cancelled = || stop.load(Ordering::Relaxed);
         while let Ok(msg) = job_rx.recv() {
             let JobMsg::Cell(job) = msg else { break };
-            let result = match load_cell(&job) {
+            if cancelled() {
+                break;
+            }
+            let result = match load_cell(&job, &cancelled) {
                 Ok(payload) => Msg::Loaded { cell: job.cell, payload: Box::new(payload) },
                 Err(error) => Msg::Failed { cell: job.cell, error },
             };
-            if result_tx.send(result).is_err() {
+            if cancelled() || result_tx.send(result).is_err() {
                 break;
             }
         }
     });
     spawned.map_err(|error| format!("world.stream: could not start the loading thread: {error}"))?;
-    Ok(Worker { jobs, results })
+    Ok(Worker { jobs, results, cancelled })
 }
 
-fn load_cell(job: &Job) -> Result<CellPayload, String> {
+fn load_cell(job: &Job, cancelled: &dyn Fn() -> bool) -> Result<CellPayload, String> {
     let full = vfs::jail(&job.root, &job.path)?;
     let text = vfs::read_string(&full)?;
     let file = spark_scene::parse(&text).map_err(|e| e.to_string())?.file;
     let mut files = FsLoader::new(job.root.clone(), true);
     let doc = expand(&file, &mut files, &|_| false).map_err(|e| e.to_string())?;
-    let (textures, models) = decode_assets(&job.root, &doc);
+    let (textures, models) = decode_assets(&job.root, &doc, cancelled);
     Ok(CellPayload { doc, textures, models })
 }
 
 /// Best-effort asset decode off the frame thread: every plain material / emitter texture and every model a cell names.
 /// A `guid:` reference is left for the instantiate step (resolving it needs the live asset cache).
-fn decode_assets(root: &Path, doc: &SceneFile) -> (PreparedTextures, PreparedModels) {
+fn decode_assets(root: &Path, doc: &SceneFile, cancelled: &dyn Fn() -> bool) -> (PreparedTextures, PreparedModels) {
     let mut texture_paths: BTreeSet<String> = BTreeSet::new();
     let mut model_paths: BTreeSet<String> = BTreeSet::new();
     for node in &doc.nodes {
@@ -536,6 +546,9 @@ fn decode_assets(root: &Path, doc: &SceneFile) -> (PreparedTextures, PreparedMod
     }
     let mut textures = Vec::new();
     for path in texture_paths {
+        if cancelled() {
+            break;
+        }
         let Ok(full) = vfs::jail(root, &path) else { continue };
         let Ok(bytes) = vfs::read(&full) else { continue };
         if let Ok((image, mips)) = texture_import::load(root, &full, &bytes) {
@@ -544,10 +557,15 @@ fn decode_assets(root: &Path, doc: &SceneFile) -> (PreparedTextures, PreparedMod
     }
     let mut models = Vec::new();
     for path in model_paths {
+        if cancelled() {
+            break;
+        }
         let Ok(full) = vfs::jail(root, &path) else { continue };
-        let Ok(bytes) = vfs::read(&full) else { continue };
         let stamp = vfs::modified(&full);
-        if let Ok(prepared) = spark_core::assets::PreparedModel::from_bytes(full, stamp, &bytes) {
+        let Ok(bytes) = vfs::read(&full) else { continue };
+        // The first cell can populate the shared model cache. Use the same VFS layer, dependency checks and
+        // raw fallback as Model.load_async so subsequent spawns also see baked tangents and imported LODs.
+        if let Ok(prepared) = spark_core::model_import::load(root, full, stamp, &bytes, cancelled) {
             models.push((path, prepared));
         }
     }
@@ -744,6 +762,73 @@ pub(crate) fn pump(lua: &Lua) -> LuaResult<()> {
 mod tests {
     use super::*;
     use spark_core::particles::{self, ParticleSpec};
+
+    #[test]
+    fn streamed_model_keeps_imported_lods_across_scene_save_and_reload() {
+        use spark_core::{MeshSource, animation, doc, model_import};
+        use std::fs;
+
+        // A 4x4 grid (32 triangles), used by both parts of the deck. A deterministic reducer avoids a CLI dependency.
+        const MODEL: &[u8] = br#"{
+            "asset":{"version":"2.0"},"buffers":[{"uri":"deck.bin","byteLength":396}],
+            "bufferViews":[{"buffer":0,"byteLength":300},{"buffer":0,"byteOffset":300,"byteLength":96}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":25,"type":"VEC3","min":[0,0,0],"max":[4,0,4]},
+                         {"bufferView":1,"componentType":5121,"count":96,"type":"SCALAR"}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1},{"attributes":{"POSITION":0},"indices":1}]}],
+            "nodes":[{"name":"Deck","mesh":0}],"scene":0,"scenes":[{"nodes":[0]}]
+        }"#;
+        let stamp = spark_core::clock::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("spark-cell-lod-{}-{stamp}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("art")).unwrap();
+        let mut geometry = Vec::new();
+        for index in 0..25 {
+            geometry.extend([(index % 5) as f32, 0.0, (index / 5) as f32].into_iter().flat_map(f32::to_le_bytes));
+        }
+        for i in (0u8..20).filter(|i| i % 5 != 4) {
+            geometry.extend([i, i + 5, i + 1, i + 1, i + 5, i + 6]);
+        }
+        let model = root.join("art/deck.gltf");
+        let buffer = root.join("art/deck.bin");
+        fs::write(&model, MODEL).unwrap();
+        fs::write(&buffer, &geometry).unwrap();
+        let job = Job { root: root.clone(), cell: (0, 0), path: "cell_0_0.scene".into() };
+        fs::write(
+            root.join(&job.path),
+            "[scene]\nformat_version = 2\n[[node]]\nid = 'base'\nname = 'Anchor'\n[node.mesh]\nasset = 'art/deck.gltf'\nnode = 'Deck'\n",
+        )
+        .unwrap();
+        let load = || load_cell(&job, &|| false).unwrap();
+        assert_eq!(load().models[0].1.import_info().lod_levels, 0, "missing cache falls back to the source");
+
+        let cache = model_import::cache_path(&root, &model).unwrap();
+        fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        let baked = model_import::compile(&model, MODEL, Some(|mesh, count, _| mesh.indices[..count].to_vec())).unwrap();
+        fs::write(cache, baked).unwrap();
+        let payload = load();
+        assert_eq!(payload.models[0].1.import_info().lod_levels, 4);
+        let mut world = World::new();
+        world.assets.root = root.clone();
+        instantiate_cell(&mut world, job.cell, payload).unwrap();
+        // A later spawn must reuse the prepared model first installed by the streaming worker.
+        let id = world.assets.load_model("art/deck.gltf").unwrap();
+        animation::spawn_model(&mut world, id, None).unwrap();
+        let text = spark_scene::to_string(&doc::capture(&mut world)).unwrap();
+        let file = spark_scene::parse(&text).unwrap().file;
+        let mut other = World::new();
+        other.assets.root = root.clone();
+        instantiate(&file, &mut other).unwrap();
+        for (name, part) in [("Deck", 0), ("Deck.1", 1)] {
+            let node = other.scene.find(name).unwrap();
+            let lod = &other.scene[node].lod;
+            assert_eq!(lod.len(), 2);
+            assert!(matches!(other.assets.mesh_source(lod[1].1), MeshSource::AssetLod { primitive, level: 1, .. } if *primitive == part));
+        }
+        geometry[12..16].copy_from_slice(&0.75f32.to_le_bytes());
+        fs::write(buffer, geometry).unwrap();
+        assert_eq!(load().models[0].1.import_info().lod_levels, 0, "edited buffer invalidates the cache");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn stopping_with_a_fresh_burst_keeps_its_image_until_the_tail_expires() {

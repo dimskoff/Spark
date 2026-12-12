@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::dist::{Stage, collect, existing_target, file_name, mark_output, marked_output, prepare_output_root};
+use crate::dist::{ExportPackages, Stage, existing_target, file_name, mark_output, marked_output, prepare_output_root};
 use crate::manifest::Manifest;
 use crate::util;
 
@@ -219,6 +219,7 @@ fn build(args: &[String]) -> Result<Report, String> {
         eprintln!("spark build --web: check: the game passed validation");
     }
 
+    let packages = ExportPackages::read(&dir)?;
     let manifest = Manifest::load(&dir)?;
     let profile = spark_project::import_profile::ImportProfile::load(&dir)?;
     let title =
@@ -228,6 +229,20 @@ fn build(args: &[String]) -> Result<Report, String> {
     let out_root = prepare_output_root(&out_root)?;
     check_web_target(&dir, &out_root, &name)?;
 
+    let (files, links) = packages.files(&dir, &manifest, &out_root)?;
+    if !skip_check {
+        let (mut assets, dependencies) = spark_project::assets::validate::validate_for_export(&dir)?;
+        dependencies.check(&files, &mut assets);
+        if !assets.ok() {
+            let errors: Vec<_> = assets.errors().collect();
+            let detail = crate::dist::summarize_assets(&errors, DETAIL_MAX);
+            return Err(format!(
+                "the game's assets are invalid ({} errors):\n{detail}\nfix the references and exclusions before exporting",
+                errors.len()
+            ));
+        }
+    }
+
     let root = source_root()?;
     let emsdk = emsdk()?;
     let bindgen = wasm_bindgen()?;
@@ -235,31 +250,8 @@ fn build(args: &[String]) -> Result<Report, String> {
     let folder = stage.dir.join(&name);
     std::fs::create_dir_all(&folder).map_err(|e| format!("cannot create '{}': {e}", folder.display()))?;
 
-    // 1. The engine: one wasm module with the script VM inside.
-    eprintln!("spark build --web: compiling the engine to WebAssembly (the first build takes a few minutes)");
-    let wasm = compile(&root, &emsdk)?;
-
-    // 2. The JavaScript glue.
-    eprintln!("spark build --web: generating the JavaScript bindings");
-    let status = Command::new(&bindgen)
-        .args(["--target", "web", "--out-dir"])
-        .arg(&folder)
-        .args(["--out-name", "spark_web"])
-        .arg(&wasm)
-        .status()
-        .map_err(|e| format!("cannot run '{}': {e}", bindgen.display()))?;
-    if !status.success() {
-        return Err(format!("wasm-bindgen failed ({status})"));
-    }
-    // Report the module the page downloads, not the debug object cargo left behind (wasm-bindgen rewrites it).
-    let wasm_bytes =
-        std::fs::metadata(folder.join("spark_web_bg.wasm")).map_err(|e| format!("cannot read the exported module: {e}"))?.len();
-
-    // 3. The game files, fetched by the page into the VFS.
-    let mut files = Vec::new();
-    let mut links = Vec::new();
-    collect(&dir, &dir, &manifest, &out_root, &mut files, &mut links)?;
-    crate::dist::prepare_game_files(&mut files)?;
+    // Stage the validated game *before* a potentially long compile, so a save during the
+    // compile cannot silently replace the inspected script with a different one.
     let mut names = Vec::with_capacity(files.len());
     for rel in &files {
         let name = rel.to_string_lossy().replace('\\', "/");
@@ -276,15 +268,38 @@ fn build(args: &[String]) -> Result<Report, String> {
     let json = serde_json::to_string_pretty(&names).map_err(|e| format!("cannot write files.json: {e}"))?;
     std::fs::write(folder.join("files.json"), json).map_err(|e| format!("cannot write files.json: {e}"))?;
 
-    // 4. The page.
+    crate::dist::verify_pinned_assets(&profile, &folder.join("game"), &files)?;
+    packages.verify()?;
+
+    // The engine: one wasm module with the script VM inside.
+    eprintln!("spark build --web: compiling the engine to WebAssembly (the first build takes a few minutes)");
+    let wasm = compile(&root, &emsdk)?;
+
+    // The JavaScript glue.
+    eprintln!("spark build --web: generating the JavaScript bindings");
+    let status = Command::new(&bindgen)
+        .args(["--target", "web", "--out-dir"])
+        .arg(&folder)
+        .args(["--out-name", "spark_web"])
+        .arg(&wasm)
+        .status()
+        .map_err(|e| format!("cannot run '{}': {e}", bindgen.display()))?;
+    if !status.success() {
+        return Err(format!("wasm-bindgen failed ({status})"));
+    }
+    // Report the module the page downloads, not the debug object cargo left behind (wasm-bindgen rewrites it).
+    let wasm_bytes =
+        std::fs::metadata(folder.join("spark_web_bg.wasm")).map_err(|e| format!("cannot read the exported module: {e}"))?.len();
+
+    // The page.
     std::fs::write(folder.join("index.html"), INDEX_HTML.replace("{{TITLE}}", &escape_html(&title)))
         .map_err(|e| format!("cannot write index.html: {e}"))?;
     std::fs::write(folder.join("bootstrap.js"), BOOTSTRAP_JS).map_err(|e| format!("cannot write bootstrap.js: {e}"))?;
 
-    crate::dist::verify_pinned_assets(&profile, &folder.join("game"), &files)?;
     mark_output(&folder, WEB_OWNER)?;
     // Compilation may take several minutes. Do not rely on the preflight alone.
     check_web_target(&dir, &out_root, &name)?;
+    packages.verify()?;
     stage.publish(&out_root, std::slice::from_ref(&name))?;
     Ok(Report { out: out_root.join(&name), files: names.len(), wasm_bytes })
 }

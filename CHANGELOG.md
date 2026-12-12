@@ -8,6 +8,11 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### CLI
 
+- Native and web exports report `SPK-1606` when known dependencies exist locally but the player would omit them.
+  Module lookup follows the runtime's extension and `init.luau` rules. Nested asset calls and rename now use
+  the game root, even when the path begins with `./`. The web exporter also checks locked-package contents.
+- Streaming uses validated glTF caches. Saving and reopening generated LOD recipes preserves the model, node,
+  primitive and level. The importer no longer generates unusable static LODs for morph-target meshes.
 - `spark map` and MCP `spark_map` now count drawn strings in `summary.texts` separately from widgets in
   `summary.ui`. You can spot a hand-drawn HUD without fetching all its labels or mistaking it for an empty UI.
 - Rejected scene command paths keep the full spelling and suggest the property for a prefab-style prefix:

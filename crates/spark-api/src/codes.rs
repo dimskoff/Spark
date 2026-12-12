@@ -339,6 +339,11 @@ define_codes! {
         "The asset registry says a file is a texture/model/sound while its extension says otherwise, so the importer and the loader disagree about it.",
         "Fix the kind in `spark.assets.toml` (or rename the file) and re-run `spark assets --update`.";
 
+    AssetNotShipped => "SPK-1606", Assets,
+        "A required asset is omitted from the build",
+        "An exported source loads a file that exists locally but is missing from this build's file list. The game could pass a local check and fail on another machine.",
+        "Move the asset to a shipped folder such as `assets/` and update its reference, or remove the matching `game.toml` exclude. Rebuild and test the exported game separately.";
+
     McpBadArguments => "SPK-1700", Mcp,
         "MCP tool call has unusable arguments",
         "A `spark mcp` tool got arguments it cannot use: a missing or empty argument, a path that starts with `-`, an unknown tool, or a `spark_guide` page or topic that does not exist.",

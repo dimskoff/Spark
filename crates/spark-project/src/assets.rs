@@ -47,6 +47,7 @@ const KINDS: &[(&str, &str)] = &[
     ("wav", "audio"),
     ("mp3", "audio"),
     ("flac", "audio"),
+    ("spv", "video"),
     ("ttf", "font"),
     ("otf", "font"),
     ("tmx", "tilemap"),
@@ -306,7 +307,7 @@ pub fn reconcile(old: &Registry, scan: &[Entry]) -> (Registry, Vec<Change>) {
 }
 
 /// Extensions of the files whose string literals are read for references.
-const SOURCE_EXTS: &[&str] = &["luau", "scene", "prefab", "toml", "gltf", "glb", "tmj", "tsj"];
+const SOURCE_EXTS: &[&str] = &["luau", "lua", "scene", "prefab", "toml", "gltf", "glb", "tmj", "tsj"];
 
 fn is_model_source(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("gltf") || ext.eq_ignore_ascii_case("glb"))
@@ -415,32 +416,39 @@ impl TiledSource {
     }
 }
 
-/// A literal's context can disambiguate strings with spaces, even when their path does not exist yet.
+/// Only direct game asset calls have a known root. Module paths and unknown literals keep their previous relative lookup.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LiteralContext {
+    GamePath,
+    Module,
+    AttachedScript,
     Path,
     Prose,
     Unknown,
 }
 
-fn literal_context(prefix: &str, suffix: &str, luau: bool) -> LiteralContext {
+fn literal_context(prefix: &str, luau: bool) -> LiteralContext {
     use LiteralContext::*;
     let prefix = prefix.trim_end();
     if luau {
-        if let Some(callee) = prefix.strip_suffix('(') {
-            let name = callee.trim_end().rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.')).next().unwrap_or("");
-            match name {
-                "print" | "warn" | "error" | "test.step" => return Prose,
-                "spawn" | "require" | "scene.load" | "Texture.load" | "Texture.load_async" | "Model.load" | "Model.load_async"
-                | "Shader.load" | "Font.load" | "Tilemap.load" | "sound.play" | "sound.load" => return Path,
-                _ => {}
-            }
-        }
-        if suffix.trim_start().starts_with("..") || prefix.ends_with("..") {
-            return Prose; // this segment is not a complete path
+        // Luau also accepts a single string argument without parentheses.
+        let callee = prefix.strip_suffix('(').unwrap_or(prefix);
+        let separator = |c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':'));
+        let name = callee.trim_end().rsplit(separator).next().unwrap_or("");
+        match name {
+            "print" | "warn" | "error" | "test.step" => return Prose,
+            "require" => return Module,
+            _ if name.ends_with(":attach_script") => return AttachedScript,
+            "scene.save" | "scene.snapshot" | "storage.write" | "fs.write" => return Prose,
+            "spawn" | "scene.load" | "Texture.load" | "Texture.load_async" | "Model.load" | "Model.load_async" | "Shader.load"
+            | "Font.load" | "Tilemap.load" | "Material.texture" | "draw.sprite" | "sound.play" | "Video.load" | "locale.load"
+            | "Skeleton2d.load" | "asset" => return GamePath,
+            _ => {}
         }
     } else if let Some(key) = prefix.strip_suffix('=') {
-        match key.trim() {
+        // This may be one key of an inline recipe: `lod = [{ distance = 10, asset = "..." }]`.
+        let name = key.trim_end().rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or("");
+        match name {
             "asset" | "path" | "prefab" | "texture" | "shader" | "normal_map" | "orm_map" | "emissive_map" | "cubemap" => return Path,
             "name" | "title" | "description" => return Prose,
             _ => {}
@@ -449,90 +457,89 @@ fn literal_context(prefix: &str, suffix: &str, luau: bool) -> LiteralContext {
     Unknown
 }
 
-/// String literals with their 1-based line (`"..."` and `'...'`; no multi-line strings, escapes skipped).
-///
-/// In Luau, a run of literal operands joined by `..` is one string: `"assets/" .. "hero.png"` names
-/// `assets/hero.png`, not two pieces. A chain with any non-literal operand (`"assets/" .. name`) cannot be folded,
-/// so its literal pieces are skipped rather than reported as broken assets on their own.
-fn literals(text: &str, comment: &str) -> Vec<(u32, String, LiteralContext)> {
-    // A file the game writes (`scene.save("saved/a.scene")`) does not exist yet: not a reference.
-    let writes = |line: &str| line.contains(".save(") || line.contains("write(") || line.contains("snapshot(");
+/// Different calls on the same line can give identical strings different meanings. Keep the byte position for rename only.
+struct ScriptSite {
+    offset: usize,
+    game_path: bool,
+}
+
+/// String literals with the location of their first byte. The original source itself is never rewritten
+/// for scanning: even a multi-line comment with non-ASCII text keeps all following rename offsets stable.
+fn literals(text: &str, luau: bool) -> Vec<(u32, String, LiteralContext, Option<ScriptSite>)> {
+    use crate::luau::{Kind, fragments};
+    if !luau {
+        return scene_literals(text);
+    }
+    let mut found = Vec::new();
+    let mut masked = None;
+    for token in fragments(text) {
+        match token.kind {
+            Kind::Comment => {
+                let bytes = masked.get_or_insert_with(|| text.as_bytes().to_vec());
+                bytes[token.range].fill(b' ');
+            }
+            Kind::LongString => {}
+            Kind::Quoted(value) => {
+                if text.as_bytes()[token.range.start] == b'`' && value.contains('{') {
+                    // Interpolated strings need execution to know the actual path.
+                    continue;
+                }
+                found.push((token.line, token.offset, token.range, value));
+            }
+        }
+    }
+    let text = masked.as_deref().and_then(|b| std::str::from_utf8(b).ok()).unwrap_or(text);
+    let mut out = Vec::new();
+    let mut found = found.into_iter().peekable();
+    while let Some((line, offset, range, mut value)) = found.next() {
+        let left = &text[..range.start];
+        let mut end = range.end;
+        // A chain of literal operands is one path, including across newlines and comments.
+        while let Some((_, _, tail, rest)) = found.next_if(|(_, _, next, _)| text[end..next.start].trim() == "..") {
+            value.push_str(&rest);
+            end = tail.end;
+        }
+        let before = left.trim_end_matches(|c: char| c.is_whitespace() || c == '(');
+        let after = text[end..].trim_start_matches(|c: char| c.is_whitespace() || c == ')');
+        if before.ends_with("..") || after.starts_with("..") {
+            // Computed concatenations are not partial path errors.
+            continue;
+        }
+        let context = literal_context(left, true);
+        let site = ScriptSite { offset, game_path: context == LiteralContext::GamePath };
+        out.push((line, value, context, Some(site)));
+    }
+    out
+}
+
+fn scene_literals(text: &str) -> Vec<(u32, String, LiteralContext, Option<ScriptSite>)> {
     let mut out = Vec::new();
     for (n, line) in text.lines().enumerate() {
-        if comment == "--" && writes(line) {
-            continue;
-        }
-        let c: Vec<char> = line.chars().collect();
-        // (opening quote, after the closing quote, value): where each literal is, to fold `a .. b`.
-        let mut found: Vec<(usize, usize, String)> = Vec::new();
+        let bytes = line.as_bytes();
         let mut i = 0;
-        while i < c.len() {
-            if !comment.is_empty() && c[i] == comment.chars().next().unwrap_or('\0') && (comment.len() == 1 || c.get(i + 1) == Some(&'-')) {
-                break;
-            }
-            if c[i] == '"' || c[i] == '\'' {
-                let q = c[i];
-                let mut j = i + 1;
-                let mut s = String::new();
-                while j < c.len() && c[j] != q {
-                    if c[j] == '\\' && j + 1 < c.len() {
-                        j += 1;
-                    }
-                    s.push(c[j]);
-                    j += 1;
-                }
-                if j < c.len() {
-                    found.push((i, j + 1, s));
-                }
-                i = j + 1;
-            } else {
+        while i < bytes.len() && bytes[i] != b'#' {
+            let quote = bytes[i];
+            if !matches!(quote, b'"' | b'\'') {
                 i += 1;
-            }
-        }
-        // Only Luau concatenates strings with `..`; a scene has no such operator.
-        if comment != "--" {
-            for (start, end, s) in found {
-                let context = if s.contains(char::is_whitespace) {
-                    literal_context(&c[..start].iter().collect::<String>(), &c[end..].iter().collect::<String>(), false)
-                } else {
-                    LiteralContext::Unknown
-                };
-                out.push((n as u32 + 1, s, context));
-            }
-            continue;
-        }
-        let mut k = 0;
-        while k < found.len() {
-            let mut last = k;
-            let mut joined = found[k].2.clone();
-            while last + 1 < found.len() {
-                let between: String = c[found[last].1..found[last + 1].0].iter().collect();
-                if between.trim() != ".." {
-                    break;
-                }
-                joined.push_str(&found[last + 1].2);
-                last += 1;
-            }
-            let left: String = c[..found[k].0].iter().collect();
-            let right: String = c[found[last].1..].iter().collect();
-            // Parentheses around an operand belong to the chain: `'a/' .. ('b/' .. 'c.png')` is one expression. Only a
-            // `..` outside them means a non-literal operand, which cannot be folded.
-            let mut before = left.trim_end().to_string();
-            while before.ends_with('(') {
-                before.pop();
-                before = before.trim_end().to_string();
-            }
-            let mut after = right.trim_start().to_string();
-            while after.starts_with(')') {
-                after = after[1..].trim_start().to_string();
-            }
-            let dynamic = before.ends_with("..") || after.starts_with("..");
-            k = last + 1;
-            if dynamic {
                 continue;
             }
-            let context = if joined.contains(char::is_whitespace) { literal_context(&left, &right, true) } else { LiteralContext::Unknown };
-            out.push((n as u32 + 1, joined, context));
+            let mut j = i + 1;
+            let mut part = j;
+            let mut value = String::new();
+            while j < bytes.len() && bytes[j] != quote {
+                // In TOML, single-quoted literal strings do not have escapes.
+                if bytes[j] == b'\\' && quote == b'"' && j + 1 < bytes.len() {
+                    value.push_str(&line[part..j]);
+                    j += 1;
+                    part = j;
+                }
+                j += 1;
+            }
+            if j < bytes.len() {
+                value.push_str(&line[part..j]);
+                out.push((n as u32 + 1, value, literal_context(&line[..i], false), None));
+            }
+            i = j + 1;
         }
     }
     out
@@ -573,7 +580,7 @@ pub fn references(dir: &Path, assets: &[Entry]) -> Result<Vec<Reference>, String
 
 /// Resolves known ids in scripts without rewriting them when an asset moves.
 pub fn references_with_registry(dir: &Path, assets: &[Entry], registry: Option<&Registry>) -> Result<Vec<Reference>, String> {
-    Ok(read_references(dir, assets, registry, &BTreeMap::new(), |_, _, _| {}))
+    Ok(read_references(dir, assets, registry, &BTreeMap::new(), ReferenceScan::default(), |_, _, _| {}))
 }
 
 /// [`references_with_registry`] that also resolves `guid:<32 hex>` identity references through `guids` (see
@@ -584,7 +591,31 @@ pub fn references_with_identity(
     registry: Option<&Registry>,
     guids: &BTreeMap<AssetGuid, String>,
 ) -> Result<Vec<Reference>, String> {
-    Ok(read_references(dir, assets, registry, guids, |_, _, _| {}))
+    Ok(read_references(dir, assets, registry, guids, ReferenceScan::default(), |_, _, _| {}))
+}
+
+/// Keep the public inventory, optional rename locations, and definite export requirements separate.
+/// For example, a path in `game.toml`'s exclude list is not a request to load the file.
+#[derive(Default)]
+struct ReferenceScan<'a> {
+    references: Vec<Reference>,
+    script_sites: Option<&'a mut BTreeMap<usize, ScriptSite>>,
+    exports: Option<&'a mut validate::ExportDependencies>,
+}
+
+impl ReferenceScan<'_> {
+    fn record(&mut self, reference: Reference, site: Option<ScriptSite>, required: bool) {
+        if required
+            && let Some(deps) = &mut self.exports
+            && let Some(target) = &reference.resolved
+        {
+            deps.record(&reference.from, reference.line, target);
+        }
+        if let (Some(sites), Some(site)) = (&mut self.script_sites, site) {
+            sites.insert(self.references.len(), site);
+        }
+        self.references.push(reference);
+    }
 }
 
 fn read_references(
@@ -592,6 +623,7 @@ fn read_references(
     assets: &[Entry],
     registry: Option<&Registry>,
     guids: &BTreeMap<AssetGuid, String>,
+    mut out: ReferenceScan<'_>,
     mut source_read: impl FnMut(String, Vec<u8>, &[Reference]),
 ) -> Vec<Reference> {
     let paths: BTreeSet<&str> = assets.iter().map(|e| e.path.as_str()).collect();
@@ -599,10 +631,9 @@ fn read_references(
     let mut sources = Vec::new();
     walk_sources(dir, dir, &mut sources);
     sources.sort();
-    let mut out = Vec::new();
     let ids: BTreeMap<_, _> =
         registry.into_iter().flat_map(|registry| &registry.assets).map(|asset| (asset.id.as_str(), asset.entry.path.as_str())).collect();
-    let read_source = |rel: &str, bytes: &[u8], out: &mut Vec<Reference>| {
+    let read_source = |rel: &str, bytes: &[u8], out: &mut ReferenceScan<'_>| {
         let folder = rel.rsplit_once('/').map_or("", |(f, _)| f);
         if is_model_source(rel) {
             if let Some(mut model) = ModelSource::parse(bytes) {
@@ -610,7 +641,7 @@ fn read_references(
                     if let Some(target) = model_target(folder, &uri) {
                         let resolved = dir.join(&target).is_file().then_some(target);
                         let suggestion = resolved.is_none().then(|| suggest(&uri, assets)).flatten();
-                        out.push(Reference { from: rel.into(), line: 1, text: uri, resolved, suggestion });
+                        out.record(Reference { from: rel.into(), line: 1, text: uri, resolved, suggestion }, None, true);
                     }
                 }
             }
@@ -623,36 +654,78 @@ fn read_references(
                     let Some(path) = value.as_str() else { continue };
                     let resolved = spark_core::vfs::asset_relative(rel, path).ok().filter(|target| dir.join(target).is_file());
                     let suggestion = resolved.is_none().then(|| suggest(&path.replace('\\', "/"), assets)).flatten();
-                    out.push(Reference { from: rel.into(), line: 1, text: path.into(), resolved, suggestion });
+                    out.record(Reference { from: rel.into(), line: 1, text: path.into(), resolved, suggestion }, None, true);
                 }
             }
             return;
         }
-        let comment = if rel.ends_with(".luau") { "--" } else { "#" };
-        for (line, s, context) in literals(text, comment) {
+        let luau = rel.ends_with(".luau") || rel.ends_with(".lua");
+        for (line, s, context, site) in literals(text, luau) {
+            if context == LiteralContext::Prose {
+                continue;
+            }
+            if context == LiteralContext::Module {
+                if let Some(deps) = &mut out.exports {
+                    deps.module(dir, rel, line, &s);
+                }
+                continue;
+            }
+            if context == LiteralContext::AttachedScript {
+                if let Some(deps) = &mut out.exports {
+                    deps.module(dir, rel, line, &format!("@game/{s}"));
+                }
+                continue;
+            }
+            // JSON can also be arbitrary user data; do not make every JSON file an asset.
+            if context == LiteralContext::GamePath
+                && s.to_ascii_lowercase().ends_with(".json")
+                && let Some(deps) = &mut out.exports
+                && let Ok(target) = spark_core::vfs::game_relative(&s)
+                && dir.join(&target).is_file()
+            {
+                deps.record(rel, line, &target);
+            }
+            let required = context == LiteralContext::GamePath
+                || context == LiteralContext::Path && (rel.ends_with(".scene") || rel.ends_with(".prefab"));
+            if required
+                && !luau
+                && (s.ends_with(".luau") || s.ends_with(".lua"))
+                && let Some(deps) = &mut out.exports
+            {
+                deps.module(dir, rel, line, &format!("@game/{s}"));
+                continue;
+            }
             if is_guid_reference(&s) {
                 // An identity reference names the asset itself, never a file: it resolves through the engine import
                 // cache and the registry (a guid the game does not know is *broken*, like a path that is gone), and a
                 // rename of the file does not change it.
                 let resolved =
                     guid_of_reference(&s).and_then(|guid| guids.get(&guid).filter(|path| paths.contains(path.as_str())).cloned());
-                out.push(Reference { from: rel.into(), line, text: s, resolved, suggestion: None });
+                if required
+                    && resolved.is_some()
+                    && let Some(deps) = &mut out.exports
+                {
+                    deps.record(rel, line, IMPORT_CACHE_FILE);
+                }
+                out.record(Reference { from: rel.into(), line, text: s, resolved, suggestion: None }, None, required);
                 continue;
             }
-            if rel.ends_with(".luau")
-                && let Some(path) = ids.get(s.as_str())
-            {
+            if luau && let Some(path) = ids.get(s.as_str()) {
                 let resolved = paths.contains(path).then(|| (*path).to_owned());
-                out.push(Reference { from: rel.into(), line, text: s, resolved, suggestion: None });
+                if required && let Some(deps) = &mut out.exports {
+                    deps.record(rel, line, REGISTRY_FILE);
+                }
+                out.record(Reference { from: rel.into(), line, text: s, resolved, suggestion: None }, None, required);
                 continue;
             }
             if s.len() > 260 || s.contains("://") || kind_of(&s).is_none() {
                 continue;
             }
-            // Relative to the file for `./x` and `../x`, to the game folder otherwise; a plain name next to the file
-            // also counts (glTF files name their images that way).
+            // Like Assets::resolve, direct Luau asset calls never fall back to the module's directory.
             let mut candidates = Vec::new();
-            if s.starts_with("./") || s.starts_with("../") {
+            if context == LiteralContext::GamePath {
+                candidates.extend(spark_core::vfs::game_relative(&s).ok());
+            } else if s.starts_with("./") || s.starts_with("../") {
                 candidates.extend(join(folder, &s));
             } else {
                 candidates.extend(join("", &s));
@@ -661,10 +734,7 @@ fn read_references(
             let resolved = candidates.iter().find(|c| paths.contains(c.as_str())).cloned();
             // Known path arguments and hierarchical literals can name a missing directory with spaces.
             // In display text, do not treat a status message containing a path as a dependency.
-            if resolved.is_none()
-                && s.contains(char::is_whitespace)
-                && (context == LiteralContext::Prose || context == LiteralContext::Unknown && !s.contains('/'))
-            {
+            if resolved.is_none() && s.contains(char::is_whitespace) && context == LiteralContext::Unknown && !s.contains('/') {
                 continue;
             }
             let suggestion = if resolved.is_some() {
@@ -672,17 +742,17 @@ fn read_references(
             } else {
                 candidates.iter().find_map(|c| lower.get(&c.to_ascii_lowercase()).map(|p| (*p).to_string())).or_else(|| suggest(&s, assets))
             };
-            out.push(Reference { from: rel.into(), line, text: s, resolved, suggestion });
+            out.record(Reference { from: rel.into(), line, text: s, resolved, suggestion }, site, required);
         }
     };
     for rel in sources {
         if let Ok(bytes) = std::fs::read(dir.join(&rel)) {
-            let start = out.len();
+            let start = out.references.len();
             read_source(&rel, &bytes, &mut out);
-            source_read(rel, bytes, &out[start..]);
+            source_read(rel, bytes, &out.references[start..]);
         }
     }
-    out
+    out.references
 }
 
 /// An asset with the same file name (it moved), or the closest file name.
@@ -894,11 +964,19 @@ fn plan_rename(dir: &Path, from: &str, to: &str) -> Result<RenamePlan, String> {
     }
     // Keep the bytes that produced the reference locations, not another read of a potentially newer file.
     let mut originals = BTreeMap::new();
-    let refs = read_references(dir, &assets, None, &BTreeMap::new(), |file, bytes, found| {
-        if file == from || found.iter().any(|r| r.resolved.as_deref() == Some(from.as_str())) {
-            originals.insert(file, bytes);
-        }
-    });
+    let mut script_sites = BTreeMap::new();
+    let refs = read_references(
+        dir,
+        &assets,
+        None,
+        &BTreeMap::new(),
+        ReferenceScan { script_sites: Some(&mut script_sites), ..Default::default() },
+        |file, bytes, found| {
+            if file == from || found.iter().any(|r| r.resolved.as_deref() == Some(from.as_str())) {
+                originals.insert(file, bytes);
+            }
+        },
+    );
     let original = |file: &str| originals.get(file).ok_or_else(|| format!("cannot read '{file}' while planning the rename"));
     let mut edits = Vec::new();
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -969,12 +1047,17 @@ fn plan_rename(dir: &Path, from: &str, to: &str) -> Result<RenamePlan, String> {
             files.insert(path, serde_json::to_vec_pretty(&json).map_err(|error| error.to_string())?);
         }
     }
-    for r in refs
-        .iter()
-        .filter(|r| !is_model_source(&r.from) && TiledSource::of(&r.from).is_none() && r.resolved.as_deref() == Some(from.as_str()))
-    {
+    // Rewrite from right to left so earlier byte offsets remain valid. Return edits in source order as before.
+    let first_text_edit = edits.len();
+    for (index, r) in refs.iter().enumerate().rev() {
+        if is_model_source(&r.from) || TiledSource::of(&r.from).is_some() || r.resolved.as_deref() != Some(from.as_str()) {
+            continue;
+        }
+        let site = script_sites.get(&index);
         let folder = r.from.rsplit_once('/').map_or("", |(f, _)| f);
-        let new = if r.text.starts_with("./") || r.text.starts_with("../") {
+        let new = if site.is_some_and(|site| site.game_path) {
+            if r.text.starts_with("./") { format!("./{to}") } else { to.clone() }
+        } else if r.text.starts_with("./") || r.text.starts_with("../") {
             relative(folder, &to)
         } else if join("", &r.text).as_deref() == Some(from.as_str()) {
             to.clone()
@@ -995,17 +1078,27 @@ fn plan_rename(dir: &Path, from: &str, to: &str) -> Result<RenamePlan, String> {
         // A valid filename can contain the quote used by the original script or TOML key.
         // TOML literal strings have no escape syntax: switch to a basic string when necessary.
         let quoted = |value: &str, q: char| format!("{q}{}{q}", value.replace(q, &format!("\\{q}")));
-        let Some((q, old)) = ['"', '\''].into_iter().map(|q| (q, quoted(&r.text, q))).find(|(_, old)| line.contains(old.as_str())) else {
+        let matches = |old: &str| match site {
+            Some(site) => line.get(site.offset..).is_some_and(|rest| rest.starts_with(old)),
+            None => line.contains(old),
+        };
+        let Some((q, old)) = ['"', '\''].into_iter().map(|q| (q, quoted(&r.text, q))).find(|(_, old)| matches(old)) else {
             return Err(format!(
                 "{}:{}: cannot rewrite '{}' (written with an escape?); fix it by hand and run again",
                 r.from, r.line, r.text
             ));
         };
         let delimiter = if new.contains(q) { '"' } else { q };
-        *line = line.replacen(&old, &quoted(&new, delimiter), 1);
+        let replacement = quoted(&new, delimiter);
+        if let Some(site) = site {
+            line.replace_range(site.offset..site.offset + old.len(), &replacement);
+        } else {
+            *line = line.replacen(&old, &replacement, 1);
+        }
         files.insert(r.from.clone(), lines.join("\n").into_bytes());
         edits.push((r.from.clone(), r.line, r.text.clone(), new));
     }
+    edits[first_text_edit..].reverse();
     if let Some(profile) = files.get(crate::import_profile::FILE) {
         // A stale pin at the destination must not turn a successful rename into an unreadable project.
         crate::import_profile::ImportProfile::parse(std::str::from_utf8(profile).map_err(|e| e.to_string())?)?;
@@ -1384,6 +1477,43 @@ mod tests {
         // Comments, URLs and strings with spaces are not references.
         assert!(!refs.iter().any(|r| r.text.contains("gone") || r.text.contains("http") || r.text.contains("not a path")), "{refs:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nested_luau_asset_calls_use_the_game_root_for_validation_and_rename() {
+        let script = "local prefix = require('./helper')\n\
+                      local label = '拾取'; local alias = './assets/bell.wav'; sound.play('./assets/bell.wav'); sound.play('assets/bell.wav')\n\
+                      Texture.load('./icon.png'); Model.load('./hero.glb'); Shader.load('./lit.wgsl'); scene.load('./level.scene')\n\
+                      sound.play(prefix .. 'dynamic.wav')\n";
+        let dir = game(&[
+            ("main.luau", b"require('./src/hud')"),
+            ("src/helper.luau", b"return 'assets/'"),
+            ("assets/dynamic.wav", b"dynamic"),
+            ("src/hud.luau", script.as_bytes()),
+            ("src/assets/bell.wav", b"module"),
+            ("assets/bell.wav", b"game"),
+            ("icon.png", b"icon"),
+            ("hero.glb", b"hero"),
+            ("lit.wgsl", b"shader"),
+            ("level.scene", b"level"),
+            ("src/missing.wav", b"not at the game root"),
+        ]);
+        assert!(validate::validate(&dir).unwrap().ok());
+        let moved = rename(&dir, "assets/bell.wav", "sfx/pickup.wav", false).unwrap();
+        assert_eq!(moved.edits.len(), 2);
+        let hud = dir.join("src/hud.luau");
+        let expected = script
+            .replace("sound.play('./assets/bell.wav')", "sound.play('./sfx/pickup.wav')")
+            .replace("sound.play('assets/bell.wav')", "sound.play('sfx/pickup.wav')");
+        assert_eq!(std::fs::read_to_string(&hud).unwrap(), expected);
+        assert!(validate::validate(&dir).unwrap().ok());
+        std::fs::write(&hud, format!("{expected}sound.play('missing.wav')\n")).unwrap();
+        let report = validate::validate(&dir).unwrap();
+        assert_eq!(report.findings.len(), 1, "{report:?}");
+        let issue = &report.findings[0];
+        assert_eq!((issue.code, issue.line), (validate::CODE_PATH_MISSING, Some(5)));
+        assert!(issue.cause.contains("src/missing.wav") && !issue.repair_is_command);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
