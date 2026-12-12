@@ -60,6 +60,7 @@ impl UserData for NetRef {
         f.add_field_method_get("id", |lua, _| {
             Ok(state(lua)?.borrow().net.as_ref().filter(|n| !n.is_closed() && !n.is_joining()).map(Net::id))
         });
+        f.add_field_method_get("dedicated", |lua, _| with(lua, |w| Ok(w.serve.is_some())));
         f.add_field_method_get("is_host", |lua, _| Ok(state(lua)?.borrow().net.as_ref().is_some_and(Net::is_host)));
         f.add_field_method_get("connected", |lua, _| {
             Ok(state(lua)?.borrow().net.as_ref().is_some_and(|n| !n.is_closed() && !n.is_joining()))
@@ -344,6 +345,7 @@ impl UserData for NetRef {
             let known = [
                 "id",
                 "is_host",
+                "dedicated",
                 "connected",
                 "joining",
                 "reconnecting",

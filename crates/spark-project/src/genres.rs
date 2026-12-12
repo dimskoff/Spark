@@ -658,50 +658,82 @@ test.eq(shots, 2)
 test.expect(score == 1, "the centre target should be hit")
 "##########;
 
-const MULTIPLAYER: &str = r##########"-- {TITLE}: a multiplayer starter. The host owns the world; every player moves their own replicated cube.
--- Controls: H - host a game on this machine, J - join 127.0.0.1, L - leave, WASD - move your cube.
--- Run:   spark .          (start two instances: press H in one and J in the other)
--- Test:  spark test .     (tests/duel.luau runs a host and a client on an in-process network)
+const MULTIPLAYER: &str = r##########"-- {TITLE}: the host owns the world; each player moves their own replicated cube.
+-- One PC: run two copies. H hosts locally, J with an empty address joins this PC.
+-- Two PCs: same game.toml title and Spark version. Click Host LAN, then enter the host's IPv4:7777 on the other PC.
+-- No window: spark serve . --port 7777 (localhost). Add --public only on a trusted network.
+-- spark test . runs a simulated link only. UDP here is for a trusted network, without encryption or a relay.
 
 local PORT = 7777
 local SPEED = 5
-local players = {} -- the host's cubes; client copies are removed by net.close()
+local LANES = { 0, 2, -2 }
+local LIMIT_X, LIMIT_Z = 5.5, 3.5 -- keep the players on the visible part of the floor
+local players, occupied = {}, {}
+local address, notice = "", ""
+local action, session
 
 local function add_player(peer)
+    -- A voluntary rejoin gets a new peer number, not another metre of floor. Reuse an empty starting pad.
+    local pad = 1
+    while occupied[pad] do pad += 1 end
+    local i = pad - 1
     local cube = spawn(Mesh.cube(), peer == 1 and "#5ad1ff" or "#ffb347", {
         name = "player" .. peer,
-        position = vec3((peer - 1) * 2, 0.5, 0),
+        position = vec3(LANES[i % #LANES + 1], 0.5, LANES[math.floor(i / #LANES) + 1]),
     })
-    players[peer] = cube
-    -- The owner moves it; the host checks the moves (the validate callback may refuse them).
-    net.replicate(cube, { owner = peer, validate = function(who, position, rotation) return math.abs(position.x) < 50 and math.abs(position.z) < 50 end })
+    occupied[pad] = true
+    if net.dedicated then print("Player " .. peer .. " joined") end
+    players[peer] = { cube = cube, pad = pad }
+    net.replicate(cube, { owner = peer, validate = function(who, position, rotation)
+        return math.abs(position.x) <= LIMIT_X and math.abs(position.z) <= LIMIT_Z
+    end })
 end
 
 local function remove_player(peer)
-    local cube = players[peer]
+    local player = players[peer]
+    if not player then return end
+    occupied[player.pad] = nil
+    if net.dedicated then print("Player " .. peer .. " left") end
     players[peer] = nil
-    if cube and cube:exists() then cube:destroy() end
+    if player.cube:exists() then player.cube:destroy() end
 end
 
--- Global so that tests can call them too.
-function host_game()
-    net.host({ port = PORT })
-    add_player(1)
+-- A dedicated runner can override the address and port; it does not call net.host for the game.
+function host_game(lan)
+    local port = net.host({ port = PORT, public = lan == true, max_players = #LANES * #LANES - 1 })
+    if not net.dedicated then add_player(1) end
     net.on("join", add_player)
     net.on("leave", remove_player)
+    session = (net.dedicated and "Dedicated" or lan and "LAN" or "Local") .. "   UDP " .. port
+    print("Hosting on UDP port " .. port)
 end
 
-function join_game(address)
-    net.join(address or ("127.0.0.1:" .. PORT))
+local function menu_address(target)
+    local endpoint = string.match(target or "", "^%s*(.-)%s*$")
+    if endpoint == "" then endpoint = "127.0.0.1" end
+    if not string.find(endpoint, ":", 1, true) then endpoint ..= ":" .. PORT end
+    local ip, port = string.match(endpoint, "^(%d+%.%d+%.%d+%.%d+):(%d+)$")
+    if not ip or tonumber(port) < 1 or tonumber(port) > 65535 then
+        error("Use the host's IPv4 address and port, e.g. 192.168.1.5:7777", 0)
+    end
+    for octet in string.gmatch(ip, "%d+") do
+        if tonumber(octet) > 255 or tostring(tonumber(octet)) ~= octet then error("Invalid IPv4 address", 0) end
+    end
+    return endpoint
+end
+
+function join_game(target)
+    net.on("leave", function(_, reason) notice = "Disconnected: " .. reason end)
+    session = target or ("127.0.0.1:" .. PORT)
+    net.join(session)
 end
 
 function leave_game()
-    if net.is_host then
-        net.on("join", nil)
-        net.on("leave", nil)
-        for peer in players do remove_player(peer) end
-    end
+    net.on("join", nil)
+    net.on("leave", nil)
+    for peer in players do remove_player(peer) end
     net.close()
+    notice = "Left the session"
 end
 
 function start()
@@ -711,49 +743,106 @@ function start()
     spawn(Mesh.plane(40), "#5a8f4e")
     camera.position = vec3(0, 8, 10)
     camera:look_at(vec3(0, 0, 0))
+    if net.dedicated then host_game() end
 end
 
 function update(dt)
+    if net.dedicated then return end
     if net.connected or net.joining then
         if input.pressed("l") then leave_game() end
-    elseif input.pressed("h") then
-        host_game()
-    elseif input.pressed("j") then
-        join_game()
+    else
+        if not ui.focused() then
+            if input.pressed("h") then action = "local" end
+            if input.pressed("j") then action = "join" end
+        end
+        if not action then return end
+        ui.focus(nil)
+        notice = ""
+        local ok, reason
+        if action == "join" then
+            ok, reason = pcall(function() join_game(menu_address(address)) end)
+        else
+            ok, reason = pcall(host_game, action == "lan")
+        end
+        action = nil
+        if not ok then
+            leave_game()
+            notice = string.match(tostring(reason), "[^\n]+") or "Could not start session"
+        end
     end
     local me = net.id and find("player" .. net.id)
-    if me then
+    if me and net.owner(me) == net.id then
         local move = vec3(0, 0, 0)
         if input.down("w") then move += vec3(0, 0, -1) end
         if input.down("s") then move += vec3(0, 0, 1) end
         if input.down("a") then move += vec3(-1, 0, 0) end
         if input.down("d") then move += vec3(1, 0, 0) end
-        if length(move) > 0 then me.position += normalize(move) * SPEED * dt end
+        if length(move) > 0 then
+            local p = me.position + normalize(move) * SPEED * dt
+            me.position = vec3(math.clamp(p.x, -LIMIT_X, LIMIT_X), p.y, math.clamp(p.z, -LIMIT_Z, LIMIT_Z))
+        end
     end
 end
 
+local function player_status(peer, y)
+    local body = find("player" .. peer)
+    if not body then return end
+    local line = string.format("player%d   owner %s   x %.1f   z %.1f", peer, tostring(net.owner(body)), body.position.x, body.position.z)
+    draw.text(line, 20, y, { size = 18, shadow = true })
+end
+
 function render()
-    local status = if net.is_host then "hosting"
-        elseif net.reconnecting then "reconnecting..."
-        elseif net.connected then "connected as player " .. tostring(net.id)
-        elseif net.joining then "joining..."
-        else "H - host, J - join"
-    if net.connected or net.joining then status ..= "   L - leave" end
-    draw.text(status, 20, 20, { size = 28, shadow = true })
-    draw.text("peers: " .. #net.peers(), 20, 56, { size = 20, color = "#ffffffaa" })
+    if net.connected or net.joining then
+        local state = if net.reconnecting then "Reconnecting"
+            elseif net.joining then "Joining"
+            elseif net.is_host then "Hosting"
+            else "Connected"
+        draw.text(state .. "   " .. session, 20, 20, { size = 24, shadow = true })
+        local peers = net.peers()
+        draw.text("WASD - move    L - leave    peers: " .. #peers, 20, 54, { size = 18, shadow = true })
+        if net.id then player_status(net.id, 80) end
+        if peers[1] then player_status(peers[1], 104) end
+        return
+    end
+    local w = math.clamp(screen.width - 48, 260, 520)
+    local half = (w - 8) / 2
+    ui.panel(12, 12, w + 24, 246, "#101c30ee")
+    ui.label(24, 22, "Start a game", 22)
+    if ui.button("host-local", 24, 54, half, 40, "H   Host locally") then action = "local" end
+    if ui.button("host-lan", 32 + half, 54, half, 40, "Host LAN") then action = "lan" end
+    ui.label(24, 100, "LAN: all IPv4 interfaces, UDP " .. PORT .. ". Trusted networks only.", 15)
+    ui.label(24, 131, "Join a game", 22)
+    local text, enter = ui.text_field("address", 24, 162, w - 98, 40, address, { hint = "Host IPv4:port (blank for this PC)", max = 64 })
+    address = text
+    if ui.button("join", w - 66, 162, 90, 40, "J   Join") or enter then action = "join" end
+    ui.label(24, 215, notice, 16, "#ffcd96")
 end
 "##########;
 
-const MULTIPLAYER_TEST: &str = r##########"-- A host and a client on an in-process network: the client moves its own cube and the host sees it.
+const MULTIPLAYER_TEST: &str = r##########"-- A host and client share an in-process network. This tests the UI and ownership, not real LAN reachability.
 -- players: 2
-if test.player == 1 then host_game() end
+test.eq(net.dedicated, false, "simulated peers are players, not dedicated servers")
+test.wait_text("Start a game")
+if test.player == 1 then
+    test.click_widget("host-local")
+    test.wait_until(function() return net.is_host end, 5, "hosting")
+end
 test.sync("hosting")
-if test.player == 2 then join_game() end
+if test.player == 2 then
+    test.click_widget("address")
+    -- The lab routes by port only. A non-default address checks that the field reached the join request.
+    test.type("127.0.0.2:7777")
+    test.click_widget("join")
+    test.wait_text("Connected   127.0.0.2:7777")
+end
 test.wait_until(function() return net.connected end, 5, "connected")
 test.sync("connected")
 
 test.step("every player has a cube on both sides")
 test.wait_until(function() return find("player1") ~= nil and find("player2") ~= nil end, 5, "both cubes")
+test.eq(net.owner(find("player1")), 1)
+test.eq(net.owner(find("player2")), 2)
+local spawnX = find("player2").position.x
 
 test.step("the client moves its own cube and the host follows")
 test.sync("moving")
@@ -769,7 +858,7 @@ test.sync("moved")
 
 test.step("leaving removes the client's cube; a new join gets a new owner")
 if test.player == 2 then
-    leave_game()
+    test.tap("l")
     test.expect(not net.connected and net.id == nil and find("player1") == nil, "client copies removed")
 end
 test.wait_until(function() return find("player2") == nil and #net.peers() == 0 end, 5, "old player removed")
@@ -780,8 +869,15 @@ if test.player == 2 then
 end
 test.wait_until(function() return find("player3") ~= nil end, 5, "new player")
 test.eq(net.owner(find("player3")), 3)
+test.eq(find("player3").position.x, spawnX, "the free starting pad is reused, not the peer number")
 test.expect(find("player2") == nil, "old player did not come back")
 test.sync("rejoined")
+
+test.step("the new owner can still play and the host receives the move")
+if test.player == 2 then test.hold("w", 0.5) end
+test.wait_until(function() return find("player3").position.z < -1 end, 5, "movement after rejoining")
+test.eq(net.owner(find("player3")), 3)
+test.sync("played again")
 
 test.step("the host can start the next round immediately after a kick")
 if test.player == 1 then
@@ -791,6 +887,7 @@ if test.player == 1 then
     marker:destroy()
 end
 test.wait_until(function() return find("player3") == nil end, 5, "kicked player removed")
+if test.player == 2 then test.wait_text("Disconnected: kicked") end
 test.sync("kicked")
 if test.player == 1 then leave_game() end
 test.expect(not net.connected and find("player1") == nil, "session closed")

@@ -61,8 +61,9 @@ fn ci_from_env() -> bool {
     std::env::var("CI").is_ok_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "false"))
 }
 
-/// An absolute path, `.`/`..` prefixes, a trailing separator or an existing folder: never a test filter.
-fn looks_like_game_path(a: &str) -> bool {
+/// Before the game is selected, an existing folder is a path. After it, a filter like `duel`
+/// must not depend on whether the caller happens to have a directory named `duel`.
+fn looks_like_game_path(a: &str, looking_for_game: bool) -> bool {
     let p = Path::new(a);
     p.is_absolute()
         || a == "."
@@ -73,7 +74,7 @@ fn looks_like_game_path(a: &str) -> bool {
         || a.starts_with("..\\")
         || a.ends_with('/')
         || a.ends_with('\\')
-        || p.is_dir()
+        || (looking_for_game && p.is_dir())
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -110,7 +111,7 @@ pub fn run(args: &[String]) -> i32 {
             _ if game.is_none() && Path::new(a).join("main.luau").is_file() => game = Some(PathBuf::from(a)),
             // A filter is part of a path relative to the game; this is a game folder that does not exist (a typo), not a
             // filter that silently selects tests of the game in the current folder.
-            _ if looks_like_game_path(a) => return usage(format!("'{a}' is not a game folder (no main.luau there)")),
+            _ if looks_like_game_path(a, game.is_none()) => return usage(format!("'{a}' is not a game folder (no main.luau there)")),
             _ => opts.filters.push(a.clone()),
         }
     }

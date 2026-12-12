@@ -123,7 +123,7 @@ pub struct World {
     pub window: WindowSettings,
     /// What the script host's streamed world (`world.stream`) is doing; empty until a game streamed a world.
     pub stream: crate::stream::StreamStats,
-    /// Set by `spark serve` (a dedicated server): `net.host` listens on this port and on every address.
+    /// Set by `spark serve` before startup. The server may override `net.host`'s port and opt in to listening beyond loopback.
     pub serve: Option<ServeSettings>,
     /// Debug overlay (FPS, GPU, scene stats). Toggle with F1 in the runner.
     pub debug: crate::debug::DebugOverlay,

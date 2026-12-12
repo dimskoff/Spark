@@ -2728,6 +2728,8 @@ declare function tr(key: string, params: { [string]: any }?): string
 declare net: {
     -- Peer number (host 1, clients 2, 3, ...); nil before welcome or after close. Unchanged during reconnect.
     id: number?,
+    -- Read-only: true when launched by `spark serve` or `--serve`, even before net.host; false in ordinary headless runs.
+    dedicated: boolean,
     is_host: boolean,
     connected: boolean,
     -- A client that sent its hello and waits for the host's answer

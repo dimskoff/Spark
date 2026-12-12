@@ -13122,6 +13122,13 @@
         },
         {
           "Field": {
+            "name": "dedicated",
+            "ty": "boolean",
+            "doc": "Read-only: true when launched by `spark serve` or `--serve`, even before net.host; false in ordinary headless runs."
+          }
+        },
+        {
+          "Field": {
             "name": "is_host",
             "ty": "boolean",
             "doc": ""

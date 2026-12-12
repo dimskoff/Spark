@@ -119,13 +119,28 @@ first owned object (they wait and are sent when they come near). The object itse
 every `net.replicate` spawn are sent to a joining client whatever the distance, and `always = true` keeps its states
 coming too.
 
-**Dedicated server:** `spark serve path/to/game --port 7777 --public` runs the game in real time without a window,
-GPU or sound until it calls `quit()`; `net.host` listens on `--port` (whatever port the game asks for) and, with
-`--public`, on every address. A packed game does the same with `game.exe --serve --port 7777 --public`. A script error
-ends the server with exit code 1 (let a supervisor restart it).
+**Dedicated server:** `spark serve path/to/game --port 7777` or `game.exe --serve --port 7777` runs the game in
+real time without a window, GPU or sound. It does not start a match on its own. The read-only `net.dedicated`
+is true from `start()`, even before `net.host`. It is false in a normal `--headless` run, editor Play and
+`spark test`. Use `net.is_host` to ask whether a session is actually hosting.
 
-Testing a multiplayer game on one machine: `spark serve server_game --port 7777` and the client in a window (or a second
-`spark serve` that calls `quit()` when it is done).
+```lua
+function start()
+    if net.dedicated then net.host({ port = 7777 }) end
+end
+```
+
+`--port` overrides the port requested by `net.host`. The default bind is local to this PC. `--public` or
+`public = true` listens on every IPv4 interface. This is unencrypted UDP; use only trusted networks.
+Call `quit()` to stop. A script error exits with code 1.
+
+Try the shipped game: `spark new Duel --template multiplayer`, then `spark serve Duel` in one terminal and
+`spark Duel` in another. In the client press J with a blank address. A dedicated host has no player cube.
+For two local players, open two windows instead: H hosts on this PC and J joins. For different PCs, copy
+the same game, choose **Host LAN** on one and enter its IPv4 address and optional port in the other.
+Move with WASD. Press L to leave, then join again: a new player number gets a free starting pad, not
+another player's cube. A short automatic reconnect keeps the original peer number. `spark test Duel duel`
+uses a simulated network; it does not prove that the two machines can reach each other.
 
 ## Discord Rich Presence
 
@@ -165,6 +180,7 @@ Named messages between a host and its clients (UDP; ADR 0008, 0009). Handlers ru
 
 ```luau
 net.id: number?
+net.dedicated: boolean
 net.is_host: boolean
 net.connected: boolean
 net.joining: boolean
@@ -194,6 +210,7 @@ net.stats(peer: number) -> { rtt: number, loss: number, bytes_sent: number, byte
 ```
 
 - `id`: Peer number (host 1, clients 2, 3, ...); nil before welcome or after close. Unchanged during reconnect.
+- `dedicated`: Read-only: true when launched by `spark serve` or `--serve`, even before net.host; false in ordinary headless runs.
 - `joining`: A client that sent its hello and waits for the host's answer
 - `reconnecting`: A client whose link was lost and that dials the host again (up to 10 s; reliable messages wait)
 - `tick`: Host: its fixed-step tick; client: the host's tick now (estimated); nil when not connected
