@@ -91,7 +91,7 @@ must activate it in a running game, and undo, replacement and reload must preser
 | ID | Work |
 |---|---|
 | ED-HOOKS | Scene components include vehicles, cloth, trails, splines, decals and probes. The editor, importer and both exporters share the v1 texture and glTF LOD profile. Left: nested prefab overrides, visual editing parity, extension points beyond import settings and stable asset browser/profiler APIs |
-| ED-2D | Finite orthogonal Tiled JSON maps: paint and flood fill, layered previews, undo, drafts, conflict checks, a shared image atlas via `.tsj` and Play. Left: multiple tilesets, editing the tileset descriptor itself, groups, infinite maps and object layers |
+| ED-2D | Finite orthogonal Tiled JSON maps: paint and flood fill, layered previews, undo, drafts, conflict checks, multiple embedded and shared `.tsj` atlases and Play. Left: editing the tileset descriptor itself, groups, infinite maps and object layers |
 | ED-DISPLAY | Check the native editor at multiple operating-system DPIs, narrow panels and both languages. A screenshot taken at a UI zoom factor is not a system-DPI test |
 
 ## External blockers

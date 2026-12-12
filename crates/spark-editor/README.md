@@ -66,9 +66,14 @@ returned by `Tilemap:get`. A map with `firstgid: 7` stores GID 8 for tile 2. Pai
 the reference and the shared tileset are left intact. Save changes to the tileset or its image to refresh
 the palette. If a replacement removes a tile the map or undo history still needs, restore it and retry.
 
-The visual view accepts finite orthogonal JSON maps with one embedded or linked image atlas, including
-margin and spacing. Use a single image up to 4096×4096, explicit columns and tile count, matching tile
-dimensions with no offset, and aligned, uncompressed tile layers (up to 262,144 cells including hidden
+You can mix embedded tilesets and linked `.tsj` files. Choose a set next to **Erase**, or middle-click
+a cell to select its set, tile and orientation. Keep `firstgid` ranges in increasing order without overlap.
+ID gaps are preserved: if the first set starts at 7 and the next at 12, its first tile is 6 in Luau.
+Refreshing one image keeps the others in memory. An invalid replacement leaves the current map intact.
+
+The visual view accepts finite orthogonal JSON maps. Use one image per set (up to 4096×4096, 96 MiB of
+decoded RGBA across distinct images), explicit columns and tile count, matching tile dimensions with no
+offset, optional margin and spacing, and aligned, uncompressed tile layers (up to 262,144 cells including hidden
 layers). The external .tsj must be at most 8 MiB. Image collections, nested sets and XML .tsx are not supported.
 Other maps open in the text editor with an explanation. The JSON button switches to the source; switch back
 with **Tile editor**. Editing the raw source replaces the visual undo history. This does not change the

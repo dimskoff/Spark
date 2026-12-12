@@ -25,6 +25,8 @@ const ID: u32 = 0x0fff_ffff;
 const CELL_LIMIT: usize = 262_144;
 const HISTORY_LIMIT: usize = 64;
 const MAX_TILESET_BYTES: u64 = 8 << 20;
+// Bound the whole palette, not merely one texture: maps can share an image across sets.
+const PALETTE_BYTES: u64 = 96 << 20;
 
 #[derive(Deserialize)]
 struct Source<'a> {
@@ -160,7 +162,7 @@ struct Edit {
 struct Board {
     width: usize,
     height: usize,
-    atlas: Atlas,
+    atlases: Atlases,
     layers: Vec<Layer>,
     original: String,
     changed: BTreeMap<usize, (usize, u32)>,
@@ -173,13 +175,12 @@ impl Board {
     fn parse(text: &str, path: &Path, root: &Path) -> Result<Self, String> {
         let map: Source<'_> = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let unsupported = t("tiles.unsupported");
-        let [set] = <[Value; 1]>::try_from(map.tilesets).map_err(|_| unsupported)?;
         let count = map.width.saturating_mul(map.height);
         if map.orientation != "orthogonal" || map.infinite || !(1..=CELL_LIMIT).contains(&count) {
             return Err(unsupported.into());
         }
-        let atlas = Atlas::read(set, path, root)?;
-        atlas.validate(map.tilewidth, map.tileheight)?;
+        let sets = map.tilesets.into_iter().map(|set| Atlas::read(set, path, root)).collect::<Result<Vec<_>, _>>()?;
+        let atlases = Atlases::checked(sets, map.tilewidth, map.tileheight)?;
         let mut layers = Vec::new();
         for layer in map.layers {
             if layer.kind == "group" {
@@ -206,7 +207,7 @@ impl Board {
             let offset = data.as_ptr() as usize - text.as_ptr() as usize;
             for token in data[1..data.len() - 1].split(',').map(str::trim) {
                 let gid: u32 = token.parse().map_err(|_| unsupported)?;
-                if cells.len() >= count || !atlas.contains(gid) || (gid & 0x2000_0000 != 0 && atlas.tilewidth != atlas.tileheight) {
+                if cells.len() >= count || !atlases.contains(gid) || (gid & 0x2000_0000 != 0 && map.tilewidth != map.tileheight) {
                     return Err(unsupported.into());
                 }
                 let start = offset + (token.as_ptr() as usize - data.as_ptr() as usize);
@@ -224,7 +225,7 @@ impl Board {
         Ok(Self {
             width: map.width,
             height: map.height,
-            atlas,
+            atlases,
             layers,
             original: text.to_owned(),
             changed: BTreeMap::new(),
@@ -236,10 +237,17 @@ impl Board {
 
     /// A smaller replacement set must still represent every GID the user can
     /// restore. Do not silently drop undo or redo to make a new set fit.
-    fn fits(&self, atlas: &Atlas) -> bool {
-        atlas.tilecount >= self.atlas.tilecount
-            || self.layers.iter().all(|l| l.cells.iter().all(|&gid| atlas.contains(gid)))
-                && self.undo.iter().chain(&self.redo).flatten().all(|edit| atlas.contains(edit.old) && atlas.contains(edit.new))
+    fn fits(&self, atlases: &Atlases) -> bool {
+        // Refresh never changes a firstgid. If none shrank, all old IDs still fit.
+        self.atlases.0.iter().zip(&atlases.0).all(|(old, new)| old.tilecount <= new.tilecount)
+            || self.layers.iter().all(|l| l.cells.iter().all(|&gid| atlases.contains(gid)))
+                && self
+                    .undo
+                    .iter()
+                    .chain(&self.redo)
+                    .flatten()
+                    .chain(&self.stroke)
+                    .all(|edit| atlases.contains(edit.old) && atlases.contains(edit.new))
     }
 
     fn set(&mut self, edit: Edit, value: u32) {
@@ -424,23 +432,14 @@ impl Atlas {
         Ok(())
     }
 
-    fn contains(&self, gid: u32) -> bool {
-        let id = gid & ID;
-        id == 0 || (self.firstgid..self.firstgid + self.tilecount).contains(&id)
+    fn label(&self) -> String {
+        let path = self.external.as_deref().unwrap_or_else(|| Path::new(&self.image));
+        format!("#{}  {}", self.firstgid, path.file_name().unwrap_or_default().to_string_lossy())
     }
 
-    fn tile_hint(&self, gid: u32) -> String {
-        let id = gid & ID;
-        if id == 0 {
-            return t("tiles.erase").into();
-        }
-        format!("Tiled GID: {id}  ·  Tilemap:get → {}", id - self.firstgid + 1)
-    }
-
-    fn decode(&self, path: &Path, root: &Path) -> Result<(PathBuf, egui::ColorImage), String> {
+    fn decode(image: &Path, remaining: u64) -> Result<egui::ColorImage, String> {
+        use image::ImageDecoder;
         let bad = t("tiles.atlas_error");
-        let source = dependency(self.external.as_deref().unwrap_or(path), &self.image, root)?;
-        let image = project_file(&source, root)?;
         let mut reader = image::ImageReader::open(image).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string())?;
         if !reader.format().is_some_and(engine::ImageData::supports_format) {
             return Err(bad.into());
@@ -448,22 +447,33 @@ impl Atlas {
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(4096);
         limits.max_image_height = Some(4096);
-        limits.max_alloc = Some(96 << 20);
-        reader.limits(limits);
-        let bitmap = reader.decode().map_err(|e| e.to_string())?.to_rgba8();
-        let (w, h) = bitmap.dimensions();
+        limits.max_alloc = Some(PALETTE_BYTES);
+        reader.limits(limits.clone());
+        let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+        let (w, h) = decoder.dimensions();
+        if u64::from(w) * u64::from(h) * 4 > remaining {
+            return Err(t("tiles.budget").into());
+        }
+        // Keep ImageReader::decode's original allocation check for formats wider than RGBA8.
+        limits.reserve(decoder.total_bytes()).map_err(|e| e.to_string())?;
+        decoder.set_limits(limits).map_err(|e| e.to_string())?;
+        let bitmap = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?.into_rgba8();
+        Ok(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], bitmap.as_raw()))
+    }
+
+    fn check_grid(&self, [w, h]: [usize; 2]) -> Result<(), String> {
         // Tiled leaves margin on both edges but spacing only between cells.
         let slots = |pixels, tile| {
-            let inner = u64::from(pixels).saturating_sub(2 * u64::from(self.margin));
+            let inner = (pixels as u64).saturating_sub(2 * u64::from(self.margin));
             let spacing = u64::from(self.spacing);
             (inner + spacing) / (u64::from(tile) + spacing)
         };
         if u64::from(self.columns) > slots(w, self.tilewidth)
             || u64::from(self.tilecount.div_ceil(self.columns)) > slots(h, self.tileheight)
         {
-            return Err(bad.into());
+            return Err(format!("{}: {}", t("tiles.atlas_error"), self.image));
         }
-        Ok((source, egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], bitmap.as_raw())))
+        Ok(())
     }
 
     fn tile(&self, mesh: &mut egui::Mesh, size: Vec2, cell: Rect, gid: u32, color: Color32) {
@@ -493,10 +503,68 @@ impl Atlas {
     }
 }
 
-struct Canvas {
-    board: Board,
+/// A nonempty ordered index of disjoint Tiled GID ranges. Gaps are legal but not paintable.
+#[derive(Clone)]
+struct Atlases(Vec<Atlas>);
+
+impl Atlases {
+    fn checked(sets: Vec<Atlas>, width: u32, height: u32) -> Result<Self, String> {
+        if sets.is_empty() {
+            return Err(t("tiles.unsupported").into());
+        }
+        let mut next = 1;
+        for set in &sets {
+            set.validate(width, height)?;
+            if set.firstgid < next {
+                return Err(t("tiles.overlap").into());
+            }
+            next = set.firstgid + set.tilecount;
+        }
+        Ok(Self(sets))
+    }
+
+    fn index(&self, gid: u32) -> Option<usize> {
+        let id = gid & ID;
+        let i = self.0.partition_point(|set| set.firstgid <= id).checked_sub(1)?;
+        let set = &self.0[i];
+        (id < set.firstgid + set.tilecount).then_some(i)
+    }
+
+    fn contains(&self, gid: u32) -> bool {
+        gid & ID == 0 || self.index(gid).is_some()
+    }
+
+    fn tile_hint(&self, gid: u32) -> String {
+        let id = gid & ID;
+        if id == 0 {
+            return t("tiles.erase").into();
+        }
+        // Tilemap:get uses a single ID space, not local offsets within each set.
+        format!("Tiled GID: {id}  ·  Tilemap:get → {}", id - self.0[0].firstgid + 1)
+    }
+
+    fn refresh(mut self, root: &Path) -> Result<Self, String> {
+        let (w, h) = (self.0[0].tilewidth, self.0[0].tileheight);
+        for set in &mut self.0 {
+            if let Some(path) = &set.external {
+                *set = Atlas::read_external(path, set.firstgid, root)?;
+            }
+        }
+        Self::checked(self.0, w, h)
+    }
+}
+
+struct Sheet {
     source: PathBuf,
     image: egui::TextureHandle,
+    // Invalidated on the UI thread, cleared only when the entire replacement succeeds.
+    stale: bool,
+}
+
+struct Canvas {
+    board: Board,
+    sheets: Vec<Sheet>,
+    palette: usize,
     layer: usize,
     brush: u32,
     zoom: Option<f32>,
@@ -510,36 +578,62 @@ struct Canvas {
 
 enum Load {
     Map(String),
-    Texture(Atlas),
+    Textures(Atlases, BTreeMap<PathBuf, egui::TextureHandle>),
+}
+
+// Revalidating a descriptor or updating another sheet must not re-decode the entire palette.
+enum Raster {
+    Cached(egui::TextureHandle),
+    New(egui::ColorImage),
+}
+
+impl Raster {
+    fn size(&self) -> [usize; 2] {
+        match self {
+            Self::Cached(image) => image.size(),
+            Self::New(bitmap) => bitmap.size,
+        }
+    }
 }
 
 struct Decoded {
     board: Option<Board>,
-    atlas: Atlas,
-    source: PathBuf,
-    bitmap: egui::ColorImage,
+    atlases: Atlases,
+    sources: Vec<PathBuf>,
+    bitmaps: BTreeMap<PathBuf, Raster>,
 }
 
 impl Load {
     fn decode(self, path: &Path, root: &Path) -> Result<Decoded, String> {
-        let (board, atlas) = match self {
+        let (board, atlases, mut cached) = match self {
             Self::Map(text) => {
                 let board = Board::parse(&text, path, root)?;
-                let atlas = board.atlas.clone();
-                (Some(board), atlas)
+                let atlases = board.atlases.clone();
+                (Some(board), atlases, BTreeMap::new())
             }
-            Self::Texture(atlas) => {
-                if let Some(set) = &atlas.external {
-                    let updated = Atlas::read_external(set, atlas.firstgid, root)?;
-                    updated.validate(atlas.tilewidth, atlas.tileheight)?;
-                    (None, updated)
-                } else {
-                    (None, atlas)
-                }
-            }
+            Self::Textures(atlases, cached) => (None, atlases.refresh(root)?, cached),
         };
-        let (source, bitmap) = atlas.decode(path, root)?;
-        Ok(Decoded { board, atlas, source, bitmap })
+        let mut sources = Vec::with_capacity(atlases.0.len());
+        let mut bitmaps = BTreeMap::new();
+        let mut remaining = PALETTE_BYTES;
+        for atlas in &atlases.0 {
+            let source = dependency(atlas.external.as_deref().unwrap_or(path), &atlas.image, root)?;
+            let bitmap = match bitmaps.entry(source.clone()) {
+                std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    let raster = match cached.remove(&source) {
+                        Some(handle) => Raster::Cached(handle),
+                        None => Raster::New(Atlas::decode(&project_file(&source, root)?, remaining)?),
+                    };
+                    let [w, h] = raster.size();
+                    remaining = remaining.checked_sub(w as u64 * h as u64 * 4).ok_or(t("tiles.budget"))?;
+                    e.insert(raster)
+                }
+            };
+            atlas.check_grid(bitmap.size())?;
+            sources.push(source);
+        }
+        Ok(Decoded { board, atlases, sources, bitmaps })
     }
 }
 
@@ -564,10 +658,17 @@ impl TileEditor {
             };
             // While a new descriptor is loading (or its image is still missing),
             // the old canvas may not yet know the new image's name.
-            let external = canvas.board.atlas.external.as_deref();
-            if !(changed(&canvas.source)
-                || external.is_some_and(changed)
-                || external.is_some() && (self.job.is_some() || self.error.is_some()) && image_changed())
+            let mut external = canvas.board.atlases.0.iter().filter_map(|atlas| atlas.external.as_deref());
+            let mut dirty = false;
+            for sheet in &mut canvas.sheets {
+                if changed(&sheet.source) {
+                    sheet.stale = true;
+                    dirty = true;
+                }
+            }
+            if !(dirty
+                || external.clone().any(changed)
+                || external.next().is_some() && (self.job.is_some() || self.error.is_some()) && image_changed())
             {
                 return;
             }
@@ -584,7 +685,11 @@ impl TileEditor {
     fn request(&mut self, text: &str) -> Load {
         self.refresh = false;
         match &self.canvas {
-            Some(canvas) => Load::Texture(canvas.board.atlas.clone()),
+            Some(canvas) => {
+                let fresh =
+                    canvas.sheets.iter().filter(|sheet| !sheet.stale).map(|sheet| (sheet.source.clone(), sheet.image.clone())).collect();
+                Load::Textures(canvas.board.atlases.clone(), fresh)
+            }
             None => Load::Map(text.to_owned()),
         }
     }
@@ -594,22 +699,31 @@ impl TileEditor {
             return;
         }
         match result {
-            Ok(Decoded { board: Some(board), source, bitmap, .. }) => {
-                let image = ctx.load_texture(source.to_string_lossy(), bitmap, egui::TextureOptions::NEAREST);
-                self.canvas = Some(Canvas::new(board, source, image));
-            }
-            Ok(Decoded { board: None, atlas, source, bitmap }) => {
-                if let Some(canvas) = &mut self.canvas {
-                    if !canvas.board.fits(&atlas) {
-                        self.error = Some(t("tiles.set_shrunk").into());
-                        return;
+            Ok(Decoded { board, atlases, sources, bitmaps }) => {
+                if board.is_none() && self.canvas.as_ref().is_some_and(|canvas| !canvas.board.fits(&atlases)) {
+                    self.error = Some(t("tiles.set_shrunk").into());
+                    return;
+                }
+                // Validate the entire update first. Shared images get one GPU texture.
+                let images: BTreeMap<_, _> = bitmaps
+                    .into_iter()
+                    .map(|(path, bitmap)| {
+                        let image = match bitmap {
+                            Raster::Cached(handle) => handle,
+                            Raster::New(raw) => ctx.load_texture(path.to_string_lossy(), raw, egui::TextureOptions::NEAREST),
+                        };
+                        (path, image)
+                    })
+                    .collect();
+                let sheets = sources.into_iter().map(|source| Sheet { image: images[&source].clone(), source, stale: false }).collect();
+                if let Some(board) = board {
+                    self.canvas = Some(Canvas::new(board, sheets));
+                } else if let Some(canvas) = &mut self.canvas {
+                    if !atlases.contains(canvas.brush) {
+                        canvas.brush = atlases.0[canvas.palette].firstgid;
                     }
-                    if !atlas.contains(canvas.brush) {
-                        canvas.brush = atlas.firstgid;
-                    }
-                    canvas.board.atlas = atlas;
-                    canvas.source = source;
-                    canvas.image.set(bitmap, egui::TextureOptions::NEAREST);
+                    canvas.board.atlases = atlases;
+                    canvas.sheets = sheets;
                 }
             }
             Err(e) if self.canvas.is_none() => self.error = Some(format!("{}: {e}", t("tiles.text_only"))),
@@ -712,9 +826,9 @@ impl TileEditor {
 }
 
 impl Canvas {
-    fn new(board: Board, source: PathBuf, image: egui::TextureHandle) -> Self {
+    fn new(board: Board, sheets: Vec<Sheet>) -> Self {
         Self {
-            brush: board.atlas.firstgid,
+            brush: board.atlases.0[0].firstgid,
             layer: board
                 .layers
                 .iter()
@@ -722,8 +836,8 @@ impl Canvas {
                 .or_else(|| board.layers.iter().position(|layer| !layer.hidden()))
                 .unwrap_or(0),
             board,
-            source,
-            image,
+            sheets,
+            palette: 0,
             zoom: None,
             last: None,
             cursor: None,
@@ -755,7 +869,8 @@ impl Canvas {
 
     fn inspector_ui(&mut self, ui: &mut egui::Ui) {
         let board = &self.board;
-        let atlas = &board.atlas;
+        let atlas = &board.atlases.0[self.palette];
+        let image = &self.sheets[self.palette].image;
         if let Some(reason) = board.layers[self.layer].read_only() {
             ui.label(format!("{}  {reason}", theme::icon::LOCK));
         }
@@ -775,10 +890,10 @@ impl Canvas {
         });
         ui.horizontal(|ui| {
             let (rect, preview) = ui.allocate_exact_size(Vec2::splat(35.0), egui::Sense::hover());
-            preview.on_hover_text(atlas.tile_hint(self.brush));
+            preview.on_hover_text(board.atlases.tile_hint(self.brush));
             ui.painter().rect_filled(rect, 3.0, theme::SURFACE);
-            let mut mesh = egui::Mesh::with_texture(self.image.id());
-            atlas.tile(&mut mesh, self.image.size_vec2(), rect.shrink(2.0), self.brush, Color32::WHITE);
+            let mut mesh = egui::Mesh::with_texture(image.id());
+            atlas.tile(&mut mesh, image.size_vec2(), rect.shrink(2.0), self.brush, Color32::WHITE);
             ui.painter().add(mesh);
             ui.vertical(|ui| {
                 if self.brush == 0 {
@@ -805,18 +920,23 @@ impl Canvas {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.strong(format!("{}×{}", map.width, map.height));
-            egui::ComboBox::from_id_salt("tile-layer")
-                .width(97.0)
-                .selected_text(map.layers[self.layer].title(self.layer))
-                .show_ui(ui, |ui| {
-                    for (idx, layer) in map.layers.iter().enumerate() {
-                        if ui.selectable_value(&mut self.layer, idx, layer.title(idx)).changed() {
-                            self.last = None;
+            let layer_title = map.layers[self.layer].title(self.layer);
+            ui.scope(|ui| {
+                ui.set_max_width(97.0);
+                egui::ComboBox::from_id_salt("tile-layer")
+                    .width(97.0)
+                    .selected_text(&layer_title)
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        for (idx, layer) in map.layers.iter().enumerate() {
+                            if ui.selectable_value(&mut self.layer, idx, layer.title(idx)).changed() {
+                                self.last = None;
+                            }
                         }
-                    }
-                })
-                .response
-                .on_hover_text(t("tiles.layer"));
+                    })
+                    .response
+                    .on_hover_text(format!("{}: {layer_title}", t("tiles.layer")));
+            });
             for (redo, icon, key, enabled) in [
                 (false, theme::icon::UNDO, "scene.undo", !map.undo.is_empty()),
                 (true, theme::icon::REDO, "scene.redo", !map.redo.is_empty()),
@@ -838,39 +958,65 @@ impl Canvas {
                 as_text = true;
             }
         });
-        let atlas = &map.atlas;
-        let image_size = self.image.size_vec2();
         ui.horizontal(|ui| {
+            if map.atlases.0.len() > 1 {
+                let width = (ui.available_width() * 0.32).clamp(72.0, 148.0);
+                ui.scope(|ui| {
+                    // ComboBox::width is only a minimum. Long names must leave room for Erase and the brushes.
+                    ui.set_max_width(width);
+                    egui::ComboBox::from_id_salt("tile-atlas")
+                        .width(width)
+                        .selected_text(map.atlases.0[self.palette].label())
+                        .truncate()
+                        .show_ui(ui, |ui| {
+                            for (i, set) in map.atlases.0.iter().enumerate() {
+                                if ui.selectable_value(&mut self.palette, i, set.label()).on_hover_text(&set.image).changed() {
+                                    self.brush = set.firstgid;
+                                    self.last = None;
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text(t("tiles.atlas"));
+                });
+            }
+            let atlas = &map.atlases.0[self.palette];
+            let image = &self.sheets[self.palette].image;
+            let image_size = image.size_vec2();
             if ui.selectable_label(self.brush == 0, t("tiles.erase")).clicked() {
                 self.brush = 0;
             }
-            egui::ScrollArea::horizontal().id_salt("tile-palette").max_height(35.0).show_viewport(ui, |ui, visible| {
-                let (bounds, _) = ui.allocate_exact_size(egui::vec2(34.0 * atlas.tilecount as f32, 32.0), egui::Sense::hover());
-                let mut mesh = egui::Mesh::with_texture(self.image.id());
-                let start = (visible.left() / 34.0).floor() as u32;
-                let end = ((visible.right() / 34.0).ceil() as u32).min(atlas.tilecount);
-                for i in start..end {
-                    let gid = atlas.firstgid + i;
-                    let r = Rect::from_min_size(bounds.min + egui::vec2(i as f32 * 34.0, 0.0), Vec2::splat(32.0));
-                    let response = ui.interact(r, ui.id().with(gid), egui::Sense::click()).on_hover_ui(|ui| {
-                        ui.label(atlas.tile_hint(gid));
-                    });
-                    if response.clicked() {
-                        self.brush = gid;
+            egui::ScrollArea::horizontal().id_salt(("tile-palette", self.palette)).min_scrolled_width(35.0).max_height(35.0).show_viewport(
+                ui,
+                |ui, visible| {
+                    let (bounds, _) = ui.allocate_exact_size(egui::vec2(34.0 * atlas.tilecount as f32, 32.0), egui::Sense::hover());
+                    let mut mesh = egui::Mesh::with_texture(image.id());
+                    let start = (visible.left() / 34.0).floor() as u32;
+                    let end = ((visible.right() / 34.0).ceil() as u32).min(atlas.tilecount);
+                    for i in start..end {
+                        let gid = atlas.firstgid + i;
+                        let r = Rect::from_min_size(bounds.min + egui::vec2(i as f32 * 34.0, 0.0), Vec2::splat(32.0));
+                        let response = ui.interact(r, ui.id().with(gid), egui::Sense::click()).on_hover_ui(|ui| {
+                            ui.label(map.atlases.tile_hint(gid));
+                        });
+                        if response.clicked() {
+                            self.brush = gid;
+                        }
+                        let border = if self.brush & ID == gid {
+                            theme::ACCENT
+                        } else if response.hovered() {
+                            theme::TEXT
+                        } else {
+                            theme::BORDER
+                        };
+                        ui.painter().rect_stroke(r, 3.0, (1.5, border), egui::StrokeKind::Inside);
+                        atlas.tile(&mut mesh, image_size, r.shrink(3.0), gid, Color32::WHITE);
                     }
-                    let border = if self.brush & ID == gid {
-                        theme::ACCENT
-                    } else if response.hovered() {
-                        theme::TEXT
-                    } else {
-                        theme::BORDER
-                    };
-                    ui.painter().rect_stroke(r, 3.0, (1.5, border), egui::StrokeKind::Inside);
-                    atlas.tile(&mut mesh, image_size, r.shrink(3.0), gid, Color32::WHITE);
-                }
-                ui.painter().add(mesh);
-            });
+                    ui.painter().add(mesh);
+                },
+            );
         });
+        let atlas = &map.atlases.0[self.palette];
         let tile = egui::vec2(atlas.tilewidth as f32, atlas.tileheight as f32);
         let full = egui::vec2(map.width as f32, map.height as f32) * tile;
         let space = (ui.available_size() - Vec2::splat(4.0)).max(Vec2::splat(1.0));
@@ -895,24 +1041,38 @@ impl Canvas {
             let last = grid_pos(visible.max).ceil();
             let cell = |x: usize, y: usize| Rect::from_min_size(rect.min + egui::vec2(x as f32, y as f32) * step, step);
             ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(28, 38, 53));
-            let mut mesh = egui::Mesh::with_texture(self.image.id());
-            for y in first.y as usize..(last.y as usize).min(map.height) {
-                for x in first.x as usize..(last.x as usize).min(map.width) {
-                    let tile_rect = cell(x, y);
-                    for (i, l) in map.layers.iter().enumerate() {
-                        if (self.solo && i != self.layer) || (!self.solo && l.hidden()) {
-                            continue;
-                        }
-                        // Solo is an explicit preview, not permission to change a hidden collision layer.
-                        let tint = if self.solo && l.hidden() { Color32::WHITE } else { l.tint };
-                        atlas.tile(&mut mesh, image_size, tile_rect, l.cells[y * map.width + x], tint);
+            let rows = first.y as usize..(last.y as usize).min(map.height);
+            let cols = first.x as usize..(last.x as usize).min(map.width);
+            // Grid-aligned cells never overlap within a layer. Batch visible cells by atlas
+            // there, then submit that layer before drawing the next one (even for alpha).
+            for (i, layer) in map.layers.iter().enumerate() {
+                if (self.solo && i != self.layer) || (!self.solo && layer.hidden()) {
+                    continue;
+                }
+                let tint = if self.solo && layer.hidden() { Color32::WHITE } else { layer.tint };
+                let mut meshes = BTreeMap::new();
+                for y in rows.clone() {
+                    for x in cols.clone() {
+                        let gid = layer.cells[y * map.width + x];
+                        let Some(index) = map.atlases.index(gid) else { continue };
+                        let sheet = &self.sheets[index].image;
+                        // TextureHandle::size takes the texture-manager lock. Query once per batch, not per cell.
+                        let (mesh, pixels) =
+                            meshes.entry(index).or_insert_with(|| (egui::Mesh::with_texture(sheet.id()), sheet.size_vec2()));
+                        map.atlases.0[index].tile(mesh, *pixels, cell(x, y), gid, tint);
                     }
-                    if step.min_elem() > 8.0 {
-                        ui.painter().rect_stroke(tile_rect, 0.0, (0.5, Color32::from_white_alpha(32)), egui::StrokeKind::Inside);
+                }
+                for (mesh, _) in meshes.into_values() {
+                    ui.painter().add(mesh);
+                }
+            }
+            if step.min_elem() > 8.0 {
+                for y in rows {
+                    for x in cols.clone() {
+                        ui.painter().rect_stroke(cell(x, y), 0.0, (0.5, Color32::from_white_alpha(32)), egui::StrokeKind::Inside);
                     }
                 }
             }
-            ui.painter().add(mesh);
             ui.painter().rect_stroke(rect, 0.0, (1.0, theme::TEXT_DIM), egui::StrokeKind::Outside);
             if let Some(p) = response.hover_pos().or_else(|| response.interact_pointer_pos())
                 && rect.contains(p)
@@ -927,6 +1087,9 @@ impl Canvas {
                 if response.middle_clicked() && (self.solo || !map.layers[self.layer].hidden()) {
                     // Eyedropper samples the orientation as well as the atlas cell.
                     self.brush = map.layers[self.layer].cells[y * map.width + x];
+                    if let Some(index) = map.atlases.index(self.brush) {
+                        self.palette = index;
+                    }
                 } else if let Some(reason) = map.layers[self.layer].read_only() {
                     response.clone().on_hover_text(reason);
                 } else if filling {
@@ -982,11 +1145,11 @@ mod tests {
         let path = root.join("assets/terrain/valley.tmj");
         let mut doc = Document::load(&path).unwrap();
         let original = doc.text.clone();
-        let board = Board::parse(&doc.text, &path, &root).unwrap();
         let ctx = egui::Context::default();
-        let (source, bitmap) = board.atlas.decode(&path, &root).unwrap();
-        let image = ctx.load_texture("valley", bitmap, egui::TextureOptions::NEAREST);
-        let mut canvas = Canvas::new(board, source, image);
+        let mut editor = TileEditor::default();
+        let initial = editor.request(&doc.text).decode(&path, &root);
+        editor.accept(&ctx, initial);
+        let mut canvas = editor.canvas.take().unwrap();
         let frame = |canvas: &mut Canvas, text: &mut String, events| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(690.0, 340.0))),
@@ -1094,7 +1257,7 @@ mod tests {
         let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
         out.textures_delta.clear();
         assert!(editor.error.is_none());
-        assert_eq!(editor.canvas.as_ref().unwrap().image.size(), [2, 1]);
+        assert_eq!(editor.canvas.as_ref().unwrap().sheets[0].image.size(), [2, 1]);
         editor.history(false, &mut text);
         assert_eq!(text, original);
         editor.history(true, &mut text);
@@ -1116,25 +1279,35 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         }
         let original = r#"{"orientation":"orthogonal","width":2,"height":1,"tilewidth":8,"tileheight":8,
-            "tilesets":[{"firstgid":7,"source":"../sets/terrain.tsj"}],
-            "layers":[{"type":"tilelayer","width":2,"height":1,"data":[2147483655,   0]}],"custom":1.00}"#;
+            "tilesets":[{"firstgid":7,"source":"../sets/terrain.tsj"},
+                        {"firstgid":12,"tilewidth":8,"tileheight":8,"columns":1,"tilecount":1,"image":"island.png"}],
+            "layers":[{"type":"tilelayer","width":2,"height":1,"data":[2147483655,   0]},
+                      {"type":"tilelayer","name":"detail","width":2,"height":1,"data":[2147483660,7]}],"custom":1.00}"#;
         let descriptor = r#"{"tilewidth":8,"tileheight":8,"columns":2,"tilecount":2,"margin":1,"spacing":2,
             "image":"../art/sand.png","tiles":[{"id":1,"properties":[{"name":"solid","value":true}]}]}"#;
         std::fs::write(&map, original).unwrap();
         std::fs::write(&set, format!("\u{feff}{descriptor}")).unwrap();
         image::RgbaImage::new(20, 10).save(&png).unwrap();
+        let island = map.with_file_name("island.png");
+        image::RgbaImage::new(8, 8).save(&island).unwrap();
         let mut doc = Document::load(&map).unwrap();
         let ctx = egui::Context::default();
         theme::apply(&ctx, 1.5);
         let mut editor = TileEditor::default();
         let initial = editor.request(&doc.text).decode(&map, &root).unwrap();
-        assert_eq!(initial.source, png);
+        assert_eq!(initial.sources, [png.clone(), island]);
+        // A gap between firstgid ranges is legal. A cell cannot refer to a gap or to overlapping sets.
+        let gap = original.replace("2147483660", "10");
+        assert!(Board::parse(&gap, &map, &root).is_err());
+        let overlap = original.replace(r#""firstgid":12"#, r#""firstgid":8"#).replace("2147483660", "2147483656");
+        assert_eq!(Board::parse(&overlap, &map, &root).err().as_deref(), Some(t("tiles.overlap")));
         editor.accept(&ctx, Ok(initial));
         let canvas = editor.canvas.as_mut().unwrap();
         assert_eq!(canvas.brush, 7);
+        let island_texture = canvas.sheets[1].image.id();
         let mut mesh = egui::Mesh::default();
         let cell = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0));
-        canvas.board.atlas.tile(&mut mesh, canvas.image.size_vec2(), cell, 8, Color32::WHITE);
+        canvas.board.atlases.0[0].tile(&mut mesh, canvas.sheets[0].image.size_vec2(), cell, 8, Color32::WHITE);
         assert_eq!(mesh.vertices[0].uv, egui::pos2(11.0 / 20.0, 1.0 / 10.0));
         assert_eq!(mesh.vertices[2].uv, egui::pos2(19.0 / 20.0, 9.0 / 10.0));
         let dock = Rect::from_min_size(Pos2::ZERO, egui::vec2(260.0, 148.0));
@@ -1151,6 +1324,34 @@ mod tests {
                 "clipped: {label}"
             );
         }
+        // Middle-click should select the second set and keep the horizontal flip. Painting
+        // another layer must use the same raw GID and preserve the original spacing on undo.
+        canvas.layer = 1;
+        let mut frame = |canvas: &mut Canvas, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(690.0, 340.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                canvas.ui(ui, &mut doc.text);
+            });
+            out.textures_delta.clear();
+        };
+        frame(canvas, vec![]);
+        let pos = canvas.grid.min + canvas.grid.size() * egui::vec2(0.25, 0.5);
+        let sample =
+            |pressed| egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Middle, modifiers: Default::default() };
+        frame(canvas, vec![egui::Event::PointerMoved(pos), sample(true)]);
+        frame(canvas, vec![sample(false)]);
+        assert_eq!((canvas.palette, canvas.brush), (1, 2147483660));
+        assert!(canvas.board.atlases.tile_hint(canvas.brush).ends_with("→ 6"));
+        canvas.layer = 0;
+        assert!(canvas.board.paint(0, (1, 0), (1, 0), canvas.brush));
+        canvas.board.write_text(&mut doc.text);
+        assert_eq!(doc.text, original.replace("   0]", "   2147483660]"));
+        canvas.board.history(false, &mut doc.text);
+        assert_eq!(doc.text, original);
         assert!(canvas.board.paint(0, (1, 0), (1, 0), 8));
         editor.history(false, &mut doc.text);
         assert_eq!(doc.text, original);
@@ -1169,12 +1370,17 @@ mod tests {
         let replacement = editor.request(&doc.text).decode(&map, &root);
         editor.accept(&ctx, replacement);
         assert!(editor.error.is_none());
+        assert_eq!(editor.canvas.as_ref().unwrap().sheets[1].image.id(), island_texture);
         editor.files_changed(&HashSet::from([png]));
         assert!(!editor.loading());
+        let sand = editor.canvas.as_ref().unwrap().sheets[0].image.id();
         editor.files_changed(&HashSet::from([snow]));
         assert!(editor.loading());
         let refreshed = editor.request(&doc.text).decode(&map, &root);
         editor.accept(&ctx, refreshed);
+        let sheets = &editor.canvas.as_ref().unwrap().sheets;
+        assert_ne!(sheets[0].image.id(), sand);
+        assert_eq!(sheets[1].image.id(), island_texture);
         editor.history(true, &mut doc.text);
         doc.save().unwrap();
         assert_eq!(std::fs::read_to_string(&map).unwrap(), original.replace("   0]", "   8]"));
@@ -1186,6 +1392,7 @@ mod tests {
             r#"function start()
             local map = Tilemap.load("maps/shore.tmj")
             assert(map:get(1,1) == 1 and map:get(2,1) == 2 and map:solid(2,1))
+            assert(map:get(1,1,"detail") == 6 and map:get(2,1,"detail") == 1)
         end"#,
         )
         .unwrap();

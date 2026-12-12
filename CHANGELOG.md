@@ -79,7 +79,8 @@ read the entries below for your old version and the new one, fix the code, then 
 - Assistant changes stay on the original scene and script revision. Review the old and new lines before applying;
   rejecting a proposal or failing a write blocks dependent edits until your next message.
 - Open a finite orthogonal Tiled `.tmj` in the project browser to paint, pick, fill or erase cells and undo whole strokes.
-  The map can name a shared `.tsj` tileset. Changing its image, margin or spacing preserves the map's editing history.
+  Mix embedded and shared `.tsj` tilesets. Middle-click a tile to pick its atlas and orientation.
+  Changing an image, margin or spacing preserves the map's editing history and reuses unchanged textures.
   Save before Play to see the new collision geometry. Unsupported maps remain editable as JSON.
 - The platformer includes an editable character animation strip, gamepad controls, pause and contrast settings,
   and a saved best score. Its scenario covers both keyboard and controller play.

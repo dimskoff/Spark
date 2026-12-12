@@ -18,7 +18,7 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   revision check. When Spark writers conflict, the rejected editor edit can be recovered without
   overwriting the newer file. The `platformer` starter is a playable anchor for the 2D workflow:
   open `assets/terrain/valley.tmj`, change a platform, save and Play. The visual editor handles finite
-  orthogonal maps with one embedded atlas or a linked `.tsj` and plain JSON tile arrays. Locked layers remain read-only in the visual
+  orthogonal maps with multiple embedded or linked `.tsj` tilesets and plain JSON tile arrays. Locked layers remain read-only in the visual
   editor. Unsupported maps open in the text editor.
 - **Streamed worlds.** A level can be a folder of `world/cell_X_Z.scene` cells: `world.stream` loads the cells around
   the camera on a background thread (parse, prefab expansion, texture and model decode), instantiates at most `budget`
