@@ -147,6 +147,9 @@ const HELP: &str = "\
 A test is a .luau file in tests/. It runs next to the game like a player would:
   test.step(\"talk to anna\")          name of the current step (shown on failure)
   test.tap(\"e\") test.hold(\"w\", 1.5)  press keys (also test.press / test.release)
+  test.tap_pad(\"a\") test.pad_axis(\"left_y\", 1)   gamepad (also test.pad_button; reset axes to 0)
+  test.sees_exact(\"Score: 1\")          match a whole drawn string, not a substring
+  test.played_sounds()                  last frame's file play requests, even when muted
   test.click(x, y) test.type(\"hi\")   mouse and text
   test.wait(2) test.frames(10)        let the game run
   test.wait_until(fn, 5, \"door open\") wait for a condition (fails after 5 s)

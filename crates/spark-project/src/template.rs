@@ -124,9 +124,12 @@ const TEST_2D: &str = r##"-- Scenario test: plays the game headless and checks w
 
 test.step("the HUD shows the score")
 test.wait_text("Coins: 0")
-test.step("the player moves right")
-test.hold("d", 0.5)
-test.expect_text("Coins:")
+test.step("move left, then up to collect the first coin")
+-- From (640, 560) to the coin's column at x = 300, at 420 pixels/s.
+test.hold("a", 0.8)
+test.press("w")
+test.wait_until(function() return test.sees_exact("Coins: 1") end, 1, "the first coin should increase the score")
+test.release("w")
 "##;
 
 /// The starter scenario test of the 3D template (`spark test .`): shows an agent what a test looks like.

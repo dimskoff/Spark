@@ -13,22 +13,24 @@ local hero = spawn(Model.load("models/hero.glb"), { position = vec3(0, 0, 0) })
 hero:play("walk")                                   -- loops, cross-fades from the previous clip (0.2 s)
 hero:play("attack", { loop = false, fade = 0.1 })
 wait_until(function() return not hero:is_playing("attack") end)
-spawn(Mesh.box(0.1, 0.1, 0.6), "gray", { parent = hero:find("hand.R") })   -- sword follows the hand bone
+local hand = assert(hero:find("hand.R"), "missing hand.R on this rig")
+spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand bone
 ```
 
-- Formats: `.glb` (recommended), `.gltf` (+ .bin / images next to it) and **`.fbx`** (binary or ASCII 7.x; see [FBX](../api/fbx.md)). Export from Blender: File > Export > glTF 2.0,
+- Formats: `.glb` (recommended), `.gltf` (+ .bin / images next to it) and **`.fbx`** (binary or ASCII 7.x; see [FBX](fbx.md)). Export from Blender: File > Export > glTF 2.0,
   "+Y up", forward = -Z for Spark (models face -Z like every Spark object; `obj:look_at` turns -Z to the target).
 - Supported: meshes (triangles), node hierarchy, base color factor + texture, normal map, emissive factor + texture,
   metallic / roughness factors + texture and occlusion (packed into one ORM map; used once you set `pbr = true` on its
   objects), alpha mask with its cutoff, `KHR_materials_unlit`,
-  skins (up to 4 bones per vertex, CPU skinning), morph targets and animations of translation / rotation / scale / morph
+  skins (up to 4 bones per vertex, CPU or GPU skinning), morph targets and animations of translation / rotation / scale / morph
   weights (step, linear, cubic). Not (yet): vertex colors, a second UV set (a warning names what was ignored), cameras / lights in the file.
 - `Model.load(path)` -> Model (cached by path). `model.name`, `model.animations` (list of clip names), `model.size`
   (bind-pose size vector), `model:duration(name)`. `model:free()` drops it with its meshes and textures when a level is left (an
   error while objects of the scene use it); nothing loaded from files goes away on its own before `restart()`.
 - `spawn(model_or_path, material?, props?)` -> root Object (empty, named after the file); every glTF node becomes a
   child object with the node's name, so bones can be found, moved and used as parents. `spawn("models/x.glb", props)`
-  loads and spawns in one go. A `material` replaces every part's material.
+  loads and spawns in one go. A `material` replaces every part's material. The second argument can be a color table,
+  e.g. `spawn(model, {1, 0, 0}, {name = "Red"})`. As with a mesh, use only one table of object properties.
 - `obj:play(name, { loop = true, speed = 1, fade = 0.2, restart = false })` - starts / cross-fades to a clip.
   Playing the clip that is already playing only changes its options (use `restart = true` to start over).
   A finished one-shot clip (`loop = false`) holds its last frame.

@@ -97,7 +97,8 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   corrected depth per pixel (snapped / wobbling geometry keeps its true order), which turns off early depth testing for
   everything drawn with it; `false` = the engine's vertex stage and plain depth (faster, e.g. a "PS1 wobble" option)
 - Per material / object: `mat:with_shader(s)`, `mat:with_data(a, b, c, d)`; `obj.shader`, `obj.data` (read/write);
-  spawn props `shader = s`, `data = {a, b, c, d}`. `data` arrives in WGSL as `object.data` (per-object values, e.g. a hit flash).
+  spawn props `shader = s`, `data = {a, b, c, d}`. Reading `obj.data` returns a copy with named fields `.x .y .z .w`, not
+  an array. To edit it, use `local d = obj.data; d.x = 1; obj.data = d`. In WGSL these values are `object.data` (e.g. a hit flash).
 
 ### Built-in post effects
 

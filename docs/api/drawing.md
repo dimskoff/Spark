@@ -168,6 +168,7 @@ draw.spark_badge(opts: { align: Align?, margin: number?, width: number?, alpha: 
 
 - `light2d`: Light what is drawn after it on its layer: a point of light with a radius, applied per pixel on the GPU. `shadows` makes 2D bodies and solid tile cells (merged into long walls) between it and a shape cast a shadow; `soft` is the width of the shadow edge in pixels. `layer` defaults to the current draw layer.
 - `bones`: Draws the bones of an object's attached 2D skeleton as lines and joints.
+- `text`: Draw on the active canvas layer at x,y in virtual pixels; return the text block's width and height.
 - `camera`: what is drawn next is seen from (x, y) in the middle of the screen (undo with draw.push / draw.pop)
 - `pixel_camera`: Snap the camera to the active layer's pixel grid and use nearest-neighbour filtering.
 

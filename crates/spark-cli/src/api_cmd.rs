@@ -4,6 +4,36 @@ use serde_json::{Value, json};
 
 use crate::util::*;
 
+/// Keep CLI and MCP lookups tied to the same versioned guide pages as spark docs.
+fn guide(hit: &spark_api::Hit) -> Option<String> {
+    use spark_api::{Kind, page_of};
+    let page = if let Some((owner, _)) = hit.name.split_once('.') {
+        page_of("table", owner).or_else(|| page_of("class", owner))
+    } else {
+        let kind = match hit.kind {
+            Kind::Class => "class",
+            Kind::Table => "table",
+            Kind::Field => "value",
+            Kind::Function | Kind::Method => "fn",
+            Kind::Type => "type",
+        };
+        page_of(kind, &hit.name)
+    };
+    page.map(|id| format!("docs/api/{id}.md"))
+}
+
+fn documented(hits: &[spark_api::Hit]) -> Vec<Value> {
+    hits.iter()
+        .map(|hit| {
+            let mut item = json!(hit);
+            if let Some(path) = guide(hit) {
+                item["guide"] = Value::String(path);
+            }
+            item
+        })
+        .collect()
+}
+
 const USAGE: &str = "usage: spark api search <words...> [--limit N] [--json]\n       spark api show <name> [--json]     (name: spawn, Mesh.cube, Object.rotate_x, ...)\n       spark api list [--json]            (every global function, table and class)";
 
 /// In-process JSON execution for `spark api search`. Returns `(json_envelope, exit_code)`.
@@ -16,7 +46,7 @@ pub fn search_json(query: &str, limit: usize) -> (Value, i32) {
             EXIT_FAILED,
         )
     } else {
-        (json!({ "command": "api search", "ok": true, "query": query, "hits": hits }), EXIT_OK)
+        (json!({ "command": "api search", "ok": true, "query": query, "hits": documented(&hits) }), EXIT_OK)
     }
 }
 
@@ -32,13 +62,17 @@ pub fn show_json(name: &str) -> (Value, i32) {
         );
     }
     let members = members(&api, name);
-    (json!({ "command": "api show", "ok": true, "items": hits, "members": members }), EXIT_OK)
+    (json!({ "command": "api show", "ok": true, "items": documented(&hits), "members": documented(&members) }), EXIT_OK)
 }
 
 pub fn run(mut args: Vec<String>) -> i32 {
     let json = take_flag(&mut args, "--json");
     let limit = match take_value(&mut args, "--limit") {
-        Ok(v) => v.and_then(|n| n.parse::<usize>().ok()).unwrap_or(8).clamp(1, 100),
+        Ok(Some(n)) => match n.parse::<usize>() {
+            Ok(n @ 1..=100) => n,
+            _ => return usage(json, "--limit must be an integer from 1 to 100"),
+        },
+        Ok(None) => 8,
         Err(e) => return usage(json, &e),
     };
     let api = spark_api::api();
@@ -84,6 +118,9 @@ pub fn run(mut args: Vec<String>) -> i32 {
             let members = members(&api, name);
             for h in hits {
                 println!("{}\n    {}", h.signature, h.doc);
+                if let Some(path) = guide(&h) {
+                    println!("    {path}");
+                }
             }
             if !members.is_empty() {
                 println!("members ({}; `spark api show {name}.<member>` for one in full):", members.len());
@@ -248,6 +285,18 @@ fn suggestions(api: &spark_api::Api, name: &str, limit: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_discovery_includes_basic_operations_and_the_installed_guide() {
+        let (body, code) = search_json("save", 8);
+        assert_eq!(code, EXIT_OK);
+        for name in ["save.get", "save.set"] {
+            let hit = body["hits"].as_array().unwrap().iter().find(|h| h["name"] == name).unwrap();
+            assert_eq!(hit["guide"], "docs/api/save-misc.md");
+            assert!(!hit["doc"].as_str().unwrap().is_empty());
+        }
+        assert_eq!(show_json("draw.text").0["items"][0]["guide"], "docs/api/drawing.md");
+    }
 
     #[test]
     fn a_typo_gets_the_closest_full_api_name() {

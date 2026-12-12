@@ -193,6 +193,7 @@ pub const PAGES: &[Page] = &[
             "type:ColorLike",
             "type:BlendMode",
             "type:MeshOptions",
+            "type:LightOptions",
             "type:LightSpec",
         ],
     },
@@ -567,9 +568,12 @@ pub const PAGES: &[Page] = &[
                 "Snapshots: save a frame, restore it (spark state-diff --restore)",
                 "Save the simulation state of one frame, restore it and print the canonical state hash - the time-travel check.",
             ),
-            section("The scene as a map (spark map)", "The whole scene as one JSON, grouped by role, for an agent to plan against."),
+            section("The scene as a map (spark map)", "Objects grouped by role or a compact --summary, plus loaded scene files."),
             section("Diagnosis (spark diagnose)", "Stable `SPK-` codes that explain why an object is invisible, still or lost."),
-            section("Scenario tests (spark test)", "Headless `tests/*.luau` scenarios that drive input and assert outcomes."),
+            section(
+                "Scenario tests (spark test)",
+                "Drive keyboard, mouse or gamepad; check state, drawn text and sound requests in headless scenarios.",
+            ),
         ],
         items: &["table:test", "type:TestWidget"],
     },
@@ -924,11 +928,9 @@ fn rewrite_target(target: &str, from: &str, anchors: &[(String, &str)]) -> Strin
             _ => target.to_string(),
         };
     }
-    if target.is_empty() || target.starts_with('/') || target.contains("://") || target.starts_with("mailto:") {
-        target.to_string()
-    } else {
-        format!("../{target}")
-    }
+    // Both _guide.md and the generated pages live in docs/api. Only local
+    // anchors can move: another "../" would point outside a scaffold's docs.
+    target.to_string()
 }
 
 #[cfg(test)]

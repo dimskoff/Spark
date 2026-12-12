@@ -14,6 +14,12 @@ read the entries below for your old version and the new one, fix the code, then 
 - Luau games and packed players accept `--save-file PATH` for isolated persistence, including when run headless.
   The slot has its own `.storage` directory and reports write failures on exit. Save migrations reject direct
   writes inside a step to keep rollback atomic. `save.delete` now documents its existing boolean result.
+- An in-memory save survives `restart()` within the same game, not a new process. Restoring a scene during a
+  collision stops delivery of obsolete contacts without using up one-shot handlers for the next scene.
+- Scenario tests can drive a virtual gamepad with `test.pad_button`, `test.pad_axis` and `test.tap_pad`.
+  `test.sees_exact` checks a whole drawn string. `test.played_sounds()` reports file play requests even in a muted run.
+- `spark inspect --json` includes canvas HUD strings, UI range values and camera visibility at the requested aspect.
+  `spark api` links to the installed guides and prioritizes a namespace's own functions when looking up that namespace.
 - `spark map --summary` and the MCP map tool report counts and loaded scenes from a fresh headless run.
 - MCP supports per-request protocol negotiation with `2026-07-28` clients and retains the legacy handshake.
   Background requests use a four-worker pool with eight queue slots and support cancellation.
@@ -31,6 +37,11 @@ read the entries below for your old version and the new one, fix the code, then 
   Terrain atlases keep their per-tile levels to avoid seams.
 - TAA tracks moving opaque models and CPU/GPU-deformed meshes as well as camera motion. Replaced models,
   camera cuts and newly uncovered surfaces reject the previous frame rather than dragging it over the new image.
+
+### Editor and playable starters
+
+- The platformer includes an editable character animation strip, gamepad controls, pause and contrast settings,
+  and a saved best score. Its scenario covers both keyboard and controller play.
 
 ### Editor
 

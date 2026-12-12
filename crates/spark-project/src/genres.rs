@@ -64,20 +64,45 @@ pub(crate) fn platformer_assets(dir: &std::path::Path) -> Result<(), String> {
                     0 | 1 if y % 12 == 11 || (x + (y / 12) * 6) % 16 == 0 => [32, 49, 69, 255],
                     0 | 1 if noise < 3 => [67, 93, 114, 255],
                     0 | 1 => [50, 72, 94, 255],
-                    _ if (5..26).contains(&x) && (6..25).contains(&y) => {
-                        if (9..24).contains(&x) && (12..18).contains(&y) {
-                            [21, 59, 82, 255]
-                        } else {
-                            [103, 229, 224, 255]
-                        }
-                    }
-                    _ if (6..25).contains(&x) && (25..29).contains(&y) => [54, 141, 181, 255],
+                    // The third brush is decorative; it has no solid property.
+                    _ if (26..32).contains(&y) && (x + y) % 9 < y - 24 => [72, 179, 132, 255],
                     _ => [0, 0, 0, 0],
                 };
                 pixels.extend(rgba);
             }
         }
         ImageData::new((TILE * 3) as u32, TILE as u32, pixels).save_png(&atlas).map_err(|e| format!("{}: {e}", atlas.display()))?;
+    }
+    // Keep characters out of the paint palette. The editable strip contains
+    // idle, two alternating strides and a tucked airborne pose.
+    let runner = dir.join("runner.png");
+    if !runner.exists() {
+        let mut pixels = Vec::with_capacity(TILE * TILE * 16);
+        for y in 0..TILE as i32 {
+            for col in 0..TILE as i32 * 4 {
+                let (frame, x) = (col / TILE as i32, col % TILE as i32);
+                let stride = [0, 4, -4, 2][frame as usize];
+                let bob = i32::from(frame == 2);
+                let foot = |center: i32, raised: bool| (x - center).abs() <= 3 && (y - if raised { 24 } else { 28 }).abs() <= 2;
+                let rgba = if (6..26).contains(&x) && (4 + bob..25 + bob).contains(&y) {
+                    if (10..26).contains(&x) && (10 + bob..17 + bob).contains(&y) {
+                        if x == 21 && (11 + bob..14 + bob).contains(&y) { [222, 255, 255, 255] } else { [21, 59, 82, 255] }
+                    } else if (20 + bob..23 + bob).contains(&y) {
+                        [245, 162, 71, 255]
+                    } else {
+                        [103, 229, 224, 255]
+                    }
+                } else if foot(11 - stride, frame == 2 || frame == 3) {
+                    [45, 124, 170, 255]
+                } else if foot(21 + stride, frame == 1 || frame == 3) {
+                    [85, 186, 222, 255]
+                } else {
+                    [0, 0, 0, 0]
+                };
+                pixels.extend(rgba);
+            }
+        }
+        ImageData::new((TILE * 4) as u32, TILE as u32, pixels).save_png(&runner).map_err(|e| format!("{}: {e}", runner.display()))?;
     }
     Ok(())
 }
@@ -111,20 +136,31 @@ pub(crate) fn thirdperson() -> Files {
 }
 
 const PLATFORMER: &str = r##########"-- {TITLE}: a platformer with Tiled terrain and Spark's XY solver.
--- Controls: A/D or arrows - run, Space/W/Up - jump. Collect every coin.
+-- Controls: A/D, arrows or left stick - run; Space or pad A - jump. Esc/Start opens settings.
+-- Open assets/terrain/valley.tmj in Spark Editor to draw platforms. Save, then Play (F5).
 -- Run:   spark .          (saving any file reloads the game instantly)
 
 local JUMP, SPEED = 660, 320
 local spots = { vec3(195, 615, 0), vec3(500, 478, 0), vec3(890, 615, 0) }
 local map, atlas, coins
-local vy, face_left = 0, false
+local vy, face_left, distance = 0, false, 0
+local paused, high_contrast, best = false, false, 0
 local motion = { snap = 2 }
 
 function start()
-    input.bind({ left = { "a", "left" }, right = { "d", "right" }, jump = { "space", "w", "up" } })
+    input.bind({
+        left = { "a", "left", "pad:left_x-", "pad:left" },
+        right = { "d", "right", "pad:left_x+", "pad:right" },
+        jump = { "space", "w", "up", "pad:a" },
+        pause = { "escape", "pad:start" },
+        contrast = { "c", "pad:y" },
+        retry = { "r", "pad:x" },
+    })
+    high_contrast = save.get("high_contrast", false)
+    best = save.get("best_coins", 0)
     physics2d.gravity = vec3(0, 1400, 0) -- world units are virtual pixels in this game
     map = Tilemap.load("assets/terrain/valley.tmj")
-    atlas = Texture.load("assets/terrain/valley.png")
+    atlas = Texture.load("assets/terrain/runner.png")
     local ground = group({ name = "Cliffside terrain" })
     map:collide2d(ground, { collision_layer = "terrain" })
 
@@ -142,32 +178,61 @@ function start()
         coin:on("collision2d", function(other, info)
             if other == player and info.sensor and coin:exists() then
                 collected += 1
+                if collected > best then
+                    best = collected
+                    save.set("best_coins", best)
+                end
                 coin:destroy()
             end
         end)
     end
 end
 
+local function toggle_contrast()
+    high_contrast = not high_contrast
+    save.set("high_contrast", high_contrast)
+end
+
+function update()
+    if input.action_pressed("pause") then paused = not paused end
+    if paused and input.action_pressed("contrast") then toggle_contrast() end
+    if paused and input.pressed("enter") then paused = false end
+    if input.action_pressed("retry") then restart() end
+end
+
 function fixed_update(dt)
+    if paused then return end
     local dir = input.axis("left", "right")
     if dir ~= 0 then face_left = dir < 0 end
     if input.action_pressed("jump") and grounded then vy = -JUMP end
     vy += physics2d.gravity.y * dt
     local dy = vy * dt
     local moved, landed = player:move2d(vec3(dir * SPEED * dt, dy, 0), motion)
+    if landed and math.abs(moved.x) > 0.01 then distance += math.abs(moved.x) else distance = 0 end
     grounded = landed
     if grounded or (dy < 0 and moved.y > dy + 0.2) then vy = 0 end
 end
 
 function render()
     draw.layer("scene")
-    draw.rect(0, 0, screen.width, screen.height, "#101d37")
+    draw.rect(0, 0, screen.width, screen.height, high_contrast and "#040816" or "#101d37")
     local half = screen.width / 2
-    local cx = math.clamp(player.x, half, math.max(half, map.width - half))
+    -- Narrow views follow the player. On wide docks keep the whole level
+    -- centred and extend the mountain silhouette into both margins.
+    local cx = if screen.width > map.width then map.width / 2 else math.clamp(player.x, half, map.width - half)
     draw.push()
-    draw.pixel_camera(cx, 360)
+    draw.pixel_camera(cx, screen.height / 2)
     draw.circle(1060, 190, 75, "#325782")
     draw.circle(1060, 190, 58, "#6ba1bc")
+    if screen.width > map.width then
+        local side = half - map.width / 2
+        for i = 0, math.ceil(side / 420) - 1 do
+            for _, x in { -420 * (i + 1), map.width + 420 * i } do
+                draw.polygon({ x, 660, x+210, 390, x+420, 660, x+420, 720, x, 720 }, "#1e3554")
+                draw.polygon({ x, 680, x+100, 550, x+420, 680, x+420, 720, x, 720 }, "#172c47")
+            end
+        end
+    end
     draw.polygon({ 0, 650, 260, 410, 490, 650 }, "#1e3554")
     draw.polygon({ 180, 650, 580, 330, 900, 650 }, "#223e5b")
     draw.polygon({ 630, 650, 990, 390, 1280, 630, 1280, 680 }, "#1e3554")
@@ -175,17 +240,30 @@ function render()
     for _, coin in coins do
         if coin:exists() then
             draw.circle(coin.x, coin.y, 12, "#df9f46")
-            draw.circle(coin.x - 1, coin.y - 2, 8, "#ffdf84")
+            draw.circle(coin.x - 1, coin.y - 2, 8, high_contrast and "#ffffff" or "#ffdf84")
         end
     end
-    draw.sprite(atlas, player.x, player.y, { region = {64, 0, 32, 32}, w = 44, h = 50, flip_x = face_left })
+    local pose = if not grounded then 3 elseif distance > 0 then 1 + math.floor(distance / 30) % 2 else 0
+    draw.sprite(atlas, player.x, player.y, { region = {pose * 32, 0, 32, 32}, w = 44, h = 48, flip_x = face_left })
     draw.pop()
     draw.layer("ui")
-    draw.rect(40, 32, 208, 58, "#1e3554")
-    draw.text("Coins: " .. collected .. "/" .. #spots, 60, 43, { size = 30 })
-    draw.text("A/D  Run      SPACE  Jump", 40, 106, { size = 20, color = "#9fbfdd" })
+    local margin = math.max(0, half - map.width / 2) + 40
+    draw.rect(margin, 32, 208, 58, "#1e3554")
+    draw.text("Coins: " .. collected .. "/" .. #spots, margin + 20, 43, { size = 30 })
+    draw.text("Best: " .. best, margin + 230, 48, { size = 24, color = "#ffdf84" })
+    draw.text("A/D  Run    SPACE  Jump    ESC  Settings", margin, 106, { size = 20, color = high_contrast and "#ffffff" or "#9fbfdd" })
     if collected == #spots then
         draw.text("Cliffside cleared!", screen.width / 2, 160, { size = 48, align = "center", shadow = true })
+        draw.text("R / X  Play again", screen.width / 2, 224, { size = 24, align = "center" })
+    end
+    if paused then
+        local x, y = screen.width / 2, screen.height / 2
+        draw.rect(0, 0, screen.width, screen.height, "#040816bb")
+        ui.panel(x - 190, y - 122, 380, 244)
+        draw.text("Paused", x, y - 100, { size = 34, align = "center" })
+        local label = high_contrast and "Contrast: high" or "Contrast: normal"
+        if ui.button("contrast", x - 154, y - 36, 308, 44, "C / Y    " .. label) then toggle_contrast() end
+        if ui.button("resume", x - 154, y + 26, 308, 44, "Esc / Start    Resume") then paused = false end
     end
 end
 "##########;
@@ -212,6 +290,22 @@ test.wait_until(function() return grounded end, 2, "land beyond the wall")
 test.step("reach the last coin")
 test.hold("d", 1.25)
 test.eq(collected, 3)
+test.eq(save.get("best_coins"), 3)
+
+test.step("pause with a gamepad, change a setting, resume and move")
+test.tap_pad("start")
+test.wait_text("Paused")
+local paused_x = player.x
+test.pad_axis("left_x", -1)
+test.frames(8)
+test.near(player.x, paused_x, 0.01)
+test.tap_pad("y")
+test.eq(save.get("high_contrast"), true)
+test.tap("esc")
+test.frames(12)
+test.expect(player.x < paused_x - 20, "left stick should move again after resuming")
+test.pad_axis("left_x", 0)
+test.expect(not test.sees_exact("Paused"))
 "##########;
 
 const TOPDOWN: &str = r##########"-- {TITLE}: a top-down shooter drawn with draw.* only.

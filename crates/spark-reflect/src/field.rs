@@ -302,16 +302,11 @@ macro_rules! impl_vec {
             }
             fn set_path(&mut self, rest: &str, v: Value) -> Result<(), ReflectError> {
                 let i = component(rest, $n)?;
-                match v {
-                    Value::Float(f) if f.is_finite() => self[i] = f as f32,
-                    Value::Int(n) => self[i] = n as f32,
-                    Value::Float(_) => {
-                        return Err(ReflectError::NotFinite { path: COMPONENTS[i].to_string() });
-                    }
-                    other => {
-                        return Err(ReflectError::WrongType { path: COMPONENTS[i].to_string(), expected: "float", got: other.type_name() });
-                    }
-                }
+                // A finite f64 can overflow f32. Validate a component edit just like a scalar before touching the slot.
+                self[i] = match v {
+                    Value::Int(n) => n as f32,
+                    other => f32::from_val(&other).map_err(|e| e.at(COMPONENTS[i]))?,
+                };
                 Ok(())
             }
         }
@@ -359,5 +354,23 @@ impl<T: ReflectField> ReflectField for Vec<T> {
             Value::List(items) => items.iter().enumerate().map(|(i, x)| T::from_val(x).map_err(|e| e.at(&format!("[{i}]")))).collect(),
             _ => Err(mismatch(&Self::FIELD_TYPE, v)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn component_edits_check_the_narrowed_float_before_assignment() {
+        let mut position = [1.0f32, 2.0, 3.0];
+        for (number, code) in [(f64::MAX, "out_of_range"), (-f64::MAX, "out_of_range"), (f64::NAN, "not_finite")] {
+            let err = position.set_path("y", Value::Float(number)).unwrap_err();
+            assert_eq!((err.code(), err.path()), (code, "y"));
+            assert_eq!(position, [1.0, 2.0, 3.0]);
+        }
+        position.set_path("x", Value::Float(f64::from(f32::MAX))).unwrap();
+        position.set_path("z", Value::Int(4)).unwrap();
+        assert_eq!(position, [f32::MAX, 2.0, 4.0]);
     }
 }

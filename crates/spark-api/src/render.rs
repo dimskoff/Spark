@@ -122,7 +122,16 @@ pub fn search(api: &Api, query: &str, limit: usize) -> Vec<Hit> {
     let mut hits = Vec::new();
     let mut push = |kind, name: &str, owner: &str, sig: String, doc: &str| {
         let full = if owner.is_empty() { name.to_string() } else { format!("{owner}.{name}") };
-        let s = if full.eq_ignore_ascii_case(wanted) { 100_000 } else { score(&words, name, owner, doc) };
+        let s = if full.eq_ignore_ascii_case(wanted) {
+            100_000
+        } else if owner.eq_ignore_ascii_case(wanted) {
+            // An exact namespace search is a request to discover its API.
+            // Keep the author's declaration order rather than losing common
+            // entry points past the alphabetical cutoff.
+            5_000
+        } else {
+            score(&words, name, owner, doc)
+        };
         let s = aliases.iter().position(|alias| *alias == full).map_or(s, |index| 10_000 + (aliases.len() - index) as u32);
         if s > 0 {
             hits.push(Hit { kind, name: full, signature: sig, doc: doc.to_string(), score: s });
@@ -170,7 +179,7 @@ pub fn search(api: &Api, query: &str, limit: usize) -> Vec<Hit> {
     for v in &api.values {
         push(Kind::Field, &v.name, "", format!("{}: {}", v.name, v.ty), &v.doc);
     }
-    hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.name.cmp(&b.name)));
+    hits.sort_by_key(|hit| std::cmp::Reverse(hit.score));
     hits.truncate(limit);
     hits
 }

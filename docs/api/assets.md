@@ -80,7 +80,7 @@ registered textures and models. Model totals include decoded embedded textures. 
 the initial frames included, counts frames over the 60 Hz budget and reports GPU mesh and texture payload bytes.
 Set `asset_memory_limit_kib` in `game.toml` to enforce a per-asset decoded CPU budget for textures, cubemaps and models.
 
-Run `spark import . --bc3 --lod` to bake PNG/JPEG mip chains and glTF/GLB geometry, tangent frames and animation data into
+Run `spark import . --bc3 --lod` to bake PNG, JPEG, BMP and WebP mip chains and glTF/GLB geometry, tangent frames and animation data into
 `spark-import/`. `--bc3` adds compressed color mips for compatible images and GPUs; normal maps (a file whose name ends in one of the words
 `normal`, `nrm`, `norm` or `n` after `_`, `-` or `.`, like `rock_normal.png` or `rock.normal.png`) are stored as BC5 then, which keeps only x and y and lets the shader rebuild z,
 so they cost half the bytes of a four-channel codec. `--bc7` stores color as BC7 instead of BC3 (slower to bake, far closer

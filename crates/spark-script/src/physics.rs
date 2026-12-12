@@ -886,6 +886,9 @@ pub(crate) fn dispatch_collisions(lua: &Lua) -> LuaResult<()> {
     }
     let rtc = runtime::runtime(lua)?;
     for (c, is_2d) in spatial.into_iter().map(|c| (c, false)).chain(planar.into_iter().map(|c| (c, true))) {
+        // The entire step is drained before any Lua runs. A pickup can destroy itself, or a
+        // checkpoint can replace the whole level, during this pair or any earlier pair.
+        let live = || with(lua, |w| Ok(w.scene.contains(c.a) && w.scene.contains(c.b)));
         let name = match (is_2d, c.started) {
             (false, true) => "collision",
             (false, false) => "collision_end",
@@ -900,11 +903,11 @@ pub(crate) fn dispatch_collisions(lua: &Lua) -> LuaResult<()> {
             let ev = object_event(name, me);
             if listeners(&ev) {
                 let args = MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(Obj(other))?), Value::Table(info.clone())]);
-                runtime::emit(lua, &ev, args)?;
+                runtime::emit_while(lua, &ev, args, live)?;
             }
             // Per-object scripts get one `on_collision` for a start, 2D and 3D alike: a door that works in 3D must
             // not be dead in a 2D game. The event names stay split, because a script can listen to both worlds.
-            if c.started {
+            if c.started && live()? {
                 crate::object_scripts::on_collision(lua, me, other, &info)?;
             }
         }
@@ -914,7 +917,7 @@ pub(crate) fn dispatch_collisions(lua: &Lua) -> LuaResult<()> {
                 Value::UserData(lua.create_userdata(Obj(c.b))?),
                 Value::Table(info),
             ]);
-            runtime::emit(lua, name, args)?;
+            runtime::emit_while(lua, name, args, live)?;
         }
     }
     Ok(())
@@ -946,6 +949,43 @@ pub(crate) fn dispatch_water(lua: &Lua) -> LuaResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restoring_a_checkpoint_discards_stale_contacts_without_consuming_once() -> LuaResult<()> {
+        let lua = Lua::new();
+        let mut world = spark_core::World::new();
+        spark_physics::install(&mut world);
+        lua.set_app_data(Shared(std::rc::Rc::new(std::cell::RefCell::new(world))));
+        lua.set_app_data::<runtime::SharedRuntime>(Default::default());
+        crate::api::install(&lua)?;
+        lua.load(
+            r#"
+            local runner = group({ name = "Runner", body2d = { type = "kinematic" } })
+            for i = 1, 2 do
+                group({ name = "Coin" .. i, body2d = { type = "static", sensor = true } })
+            end
+            save.set("checkpoint", scene.snapshot())
+            restored, delivered = false, 0
+            once("collision2d", function()
+                scene.restore(save.get("checkpoint"))
+                restored = not runner:exists() and find("Runner") ~= nil
+            end)
+            once("collision2d", function(a, b, info)
+                assert(a:exists() and b:exists() and info.sensor)
+                delivered += 1
+            end)
+            "#,
+        )
+        .exec()?;
+        let step = || {
+            with(&lua, |w| spark_core::physics2d::step(w, 1.0 / 60.0).map_err(rt))?;
+            dispatch_collisions(&lua)
+        };
+        step()?;
+        lua.load("assert(restored and delivered == 0)").exec()?;
+        step()?;
+        lua.load("assert(delivered == 1)").exec()
+    }
 
     fn documented(table: &str) -> Vec<String> {
         spark_api::spec_fields(table).expect("a generated spec table").into_iter().map(|f| f.name).collect()

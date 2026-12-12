@@ -20,9 +20,10 @@
 //! | `5.0`, `0.25` | `Float` (for float fields: write the `.0`) |
 //! | `"text"` | `Str` (also a unit enum variant) |
 //! | `[x, y]`, `[x, y, z]`, `[x, y, z, w]` of numbers | `Vec2`, `Vec3`, `Vec4` (a color is a `Vec4`) |
-//! | any other array | `List` |
+//! | arrays in a reflected list of floats (including 2-4 elements), or any other array | `List` |
 //! | `{"$variant":"cylinder","radius":0.5}` | `Enum` |
 //! | `{"$color":[r,g,b,a]}`, `{"$node":"id"}`, `{"$asset":"path"}` | `Color`, `NodeRef`, `Asset` |
+//! | `{"variant":"box","size":[1,1]}` from `docs/api.json` | `Enum` only for a reflected enum field; otherwise `Map` |
 //! | other objects | `Map` |
 //! | `null` | `None` |
 //!
@@ -33,7 +34,7 @@
 use serde_json::{Map, Number, Value as Json};
 use spark_core::doc::strip_transient;
 use spark_core::{Command, MeshDoc, MeshSource, MeshState, NodeDoc, NodeId, Object, SceneDoc, registry::registry};
-use spark_reflect::{ReflectEnum, Value};
+use spark_reflect::{FieldType, ReflectEnum, Value};
 
 /// Why a JSON command could not be read (or written).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,6 +124,30 @@ fn floats<const N: usize>(a: &[Json]) -> Option<[f32; N]> {
 }
 
 fn value_at(j: &Json, at: &str) -> Res<Value> {
+    typed_value_at(j, at, None)
+}
+
+fn unwrapped(mut ty: FieldType) -> FieldType {
+    while let FieldType::Option(inner) = ty {
+        ty = *inner;
+    }
+    ty
+}
+
+fn member_type(ty: FieldType, name: &str) -> Option<FieldType> {
+    let FieldType::Struct(info) = unwrapped(ty) else { return None };
+    info().field(name).map(|field| field.ty)
+}
+
+fn property_type(path: &str) -> Option<FieldType> {
+    let mut parts = path.split('.');
+    let component = registry().component(parts.next()?)?;
+    parts.try_fold(FieldType::Struct(component.type_info), member_type)
+}
+
+// Use the declared field type only to disambiguate short numeric lists and API enum defaults.
+// Free-form script values keep vector inference and ordinary map keys. The registry validates the result.
+fn typed_value_at(j: &Json, at: &str, ty: Option<FieldType>) -> Res<Value> {
     Ok(match j {
         Json::Null => Value::None,
         Json::Bool(b) => Value::Bool(*b),
@@ -132,19 +157,26 @@ fn value_at(j: &Json, at: &str) -> Res<Value> {
         },
         Json::String(s) => Value::Str(s.clone()),
         Json::Array(a) => {
-            let numeric = a.iter().all(Json::is_number);
-            match (numeric, a.len()) {
+            let item = match ty.map(unwrapped) {
+                Some(FieldType::List(inner)) => Some(*inner),
+                _ => None,
+            };
+            let vector = !matches!(item, Some(FieldType::Float)) && a.iter().all(Json::is_number);
+            match (vector, a.len()) {
                 (true, 2) => Value::Vec2(floats(a).expect("numbers")),
                 (true, 3) => Value::Vec3(floats(a).expect("numbers")),
                 (true, 4) => Value::Vec4(floats(a).expect("numbers")),
-                _ => Value::List(a.iter().enumerate().map(|(i, x)| value_at(x, &format!("{at}[{i}]"))).collect::<Res<_>>()?),
+                _ => Value::List(a.iter().enumerate().map(|(i, x)| typed_value_at(x, &format!("{at}[{i}]"), item)).collect::<Res<_>>()?),
             }
         }
         Json::Object(m) => {
-            if let Some(Json::String(variant)) = m.get("$variant") {
+            // The devtools wire tag always wins. The API's plain "variant" key is not reserved in user maps.
+            let tag =
+                if !m.contains_key("$variant") && matches!(ty.map(unwrapped), Some(FieldType::Enum(_))) { "variant" } else { "$variant" };
+            if let Some(Json::String(variant)) = m.get(tag) {
                 let fields = m
                     .iter()
-                    .filter(|(k, _)| *k != "$variant")
+                    .filter(|(k, _)| *k != tag)
                     .map(|(k, v)| Ok((k.clone(), value_at(v, &format!("{at}.{k}"))?)))
                     .collect::<Res<_>>()?;
                 return Ok(Value::Enum { variant: variant.clone(), fields });
@@ -161,7 +193,14 @@ fn value_at(j: &Json, at: &str) -> Res<Value> {
                     _ => {}
                 }
             }
-            Value::Map(m.iter().map(|(k, v)| Ok((k.clone(), value_at(v, &format!("{at}.{k}"))?))).collect::<Res<_>>()?)
+            Value::Map(
+                m.iter()
+                    .map(|(k, v)| {
+                        let field = ty.and_then(|t| member_type(t, k));
+                        Ok((k.clone(), typed_value_at(v, &format!("{at}.{k}"), field)?))
+                    })
+                    .collect::<Res<_>>()?,
+            )
         }
     })
 }
@@ -307,7 +346,7 @@ fn node_from_json(j: &Json, at: &str) -> Res<NodeDoc> {
                 mesh = Some(mesh_doc(cj, &cat)?);
                 continue;
             }
-            let v = value_at(cj, &cat)?;
+            let v = typed_value_at(cj, &cat, Some(FieldType::Struct(info.type_info)))?;
             let res = if info.required { (info.set)(&mut o, "", v) } else { (info.add)(&mut o, Some(&v)) };
             res.map_err(|e| reflect_err(&cat, e))?;
         }
@@ -485,24 +524,26 @@ fn command_at(j: &Json, at: &str, resolve: &dyn Fn(u64) -> Option<Command>) -> R
             index: opt_index_field(m, "index", at)?,
         },
         "delete" => Command::Delete { node: node_field(m, "node", at)? },
-        "set" => Command::SetProperty {
-            node: node_field(m, "node", at)?,
-            path: string(m, "path", at)?,
-            value: value_at(field(m, "value", at)?, &join(at, "value"))?,
-        },
+        "set" => {
+            let node = node_field(m, "node", at)?;
+            let path = string(m, "path", at)?;
+            let value = typed_value_at(field(m, "value", at)?, &join(at, "value"), property_type(&path))?;
+            Command::SetProperty { node, path, value }
+        }
         "reparent" => Command::Reparent {
             node: node_field(m, "node", at)?,
             parent: opt_node_field(m, "parent", at)?,
             index: opt_index_field(m, "index", at)?,
         },
-        "add_component" => Command::AddComponent {
-            node: node_field(m, "node", at)?,
-            component: string(m, "component", at)?,
-            value: match m.get("value") {
+        "add_component" => {
+            let node = node_field(m, "node", at)?;
+            let component = string(m, "component", at)?;
+            let value = match m.get("value") {
                 None | Some(Json::Null) => None,
-                Some(v) => Some(value_at(v, &join(at, "value"))?),
-            },
-        },
+                Some(v) => Some(typed_value_at(v, &join(at, "value"), property_type(&component))?),
+            };
+            Command::AddComponent { node, component, value }
+        }
         "remove_component" => Command::RemoveComponent { node: node_field(m, "node", at)?, component: string(m, "component", at)? },
         "batch" => {
             let Json::Array(list) = field(m, "commands", at)? else {
@@ -806,6 +847,65 @@ mod tests {
         assert_eq!(anchor.terrain_spec.as_ref().unwrap().width, 128.0);
         assert_eq!(anchor.nav_agent.as_ref().unwrap().speed, 6.25);
         assert!(!anchor.nav_obstacle.as_ref().unwrap().carve);
+    }
+
+    #[test]
+    fn api_shape_defaults_apply_as_enums_without_reserving_variant_in_maps() {
+        use serde_json::json;
+        use spark_core::Shape2d;
+        let api: Json = serde_json::from_str(include_str!("../../../docs/api.json")).unwrap();
+        let body = api["components"]["components"].as_array().unwrap().iter().find(|c| c["name"] == "body2d").unwrap();
+        let shape = body["fields"].as_array().unwrap().iter().find(|f| f["name"] == "shape").unwrap();
+        let default = &shape["default"];
+        assert_eq!(default["variant"], "box");
+        let user = json!({"variant":"box","label":"custom"});
+        assert_eq!(value_to_json(&value_from_json(&user).unwrap()), user);
+        assert!(matches!(typed_value_at(&user, "value", property_type("body2d")).unwrap(), Value::Map(_)));
+
+        let parse = |j| command_from_json(&j, &none).unwrap();
+        let spawn = parse(json!({"op":"spawn","node":{"id":"hero","name":"Hero","components":{
+            "body2d":{"shape":{"variant":"circle","radius":2.5}}
+        }}}));
+        let mut world = spark_core::World::new();
+        world.apply(&round_trip(&spawn)).unwrap();
+        let id = world.scene.find("Hero").unwrap();
+        assert_eq!(world.scene[id].body2d.as_ref().unwrap().shape, Shape2d::Circle { radius: 2.5 });
+
+        let set = parse(json!({"op":"set","node":"hero","path":"body2d.shape","value":default}));
+        let wire = command_to_json(&set).unwrap();
+        assert_eq!(wire["value"]["$variant"], "box");
+        assert!(wire["value"].get("variant").is_none());
+        world.apply(&round_trip(&set)).unwrap();
+        assert_eq!(world.scene[id].body2d.as_ref().unwrap().shape, Shape2d::default());
+    }
+
+    #[test]
+    fn short_gear_lists_survive_spawn_set_undo_and_add_without_retyping_vectors() {
+        use serde_json::json;
+        let wire = |request: Json| round_trip(&command_from_json(&request, &none).unwrap());
+        let spawn = wire(json!({"op":"spawn", "node":{"id":"car", "name":"Car", "components":{
+            "transform":{"position":[3,2,1]},
+            "vehicle":{"drivetrain":{"gears":[3.8,2.4,1.7,1.3]}}
+        }}}));
+        let mut world = spark_core::World::new();
+        world.apply(&spawn).unwrap();
+        let id = world.scene.find("Car").unwrap();
+        let gears = |w: &spark_core::World| w.scene[id].vehicle.as_ref().unwrap().drivetrain.as_ref().unwrap().gears.clone();
+        assert_eq!(gears(&world), [3.8, 2.4, 1.7, 1.3]);
+        assert_eq!(world.scene[id].transform.position, Vec3::new(3.0, 2.0, 1.0));
+        assert_eq!(value_from_json(&json!([3, 2, 1])).unwrap(), Value::Vec3([3.0, 2.0, 1.0]));
+
+        let set = wire(json!({"op":"set", "node":"car", "path":"vehicle.drivetrain.gears", "value":[3,2,1]}));
+        let undo = world.apply(&set).unwrap().inverse;
+        assert_eq!(gears(&world), [3.0, 2.0, 1.0]);
+        let restored = round_trip(&undo);
+        assert!(matches!(&restored, Command::SetProperty { value: Value::List(items), .. } if items.len() == 4));
+        world.apply(&restored).unwrap();
+        assert_eq!(gears(&world), [3.8, 2.4, 1.7, 1.3]);
+
+        let add = wire(json!({"op":"add_component", "node":"car", "component":"vehicle", "value":{"drivetrain":{"gears":[2.5,1.4]}}}));
+        world.apply(&add).unwrap();
+        assert_eq!(gears(&world), [2.5, 1.4]);
     }
 
     #[test]

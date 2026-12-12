@@ -165,6 +165,8 @@ pub struct ScriptGame {
     consecutive_restarts: u32,
     /// File behind the `save` global (`None` = memory only).
     save_path: Option<PathBuf>,
+    // The last accepted in-memory save while replacing the VM, including retries after a failed load.
+    memory_checkpoint: Option<save::MemorySave>,
     isolated_save: bool,
     application: application::Settings,
     asset_memory_limit: Option<u64>,
@@ -232,6 +234,7 @@ impl ScriptGame {
             last_restart_frame: None,
             consecutive_restarts: 0,
             save_path: None,
+            memory_checkpoint: None,
             isolated_save: false,
             application: application::Settings::default(),
             asset_memory_limit: None,
@@ -348,7 +351,8 @@ impl ScriptGame {
         self
     }
 
-    /// Where `save.set(...)` stores data (see [`default_save_path`]). Default: memory only.
+    /// Where `save.set(...)` stores data (see [`default_save_path`]). By default the slot lives in
+    /// this game only: `restart()` keeps it, but a new `ScriptGame` starts empty.
     pub fn save_path(mut self, path: Option<PathBuf>) -> Self {
         self.save_path = path;
         self.isolated_save = false;
@@ -460,6 +464,13 @@ impl ScriptGame {
     }
 
     fn load(&mut self, world: &mut World) {
+        // A restart replaces Lua, not the game's in-memory slot. Keep an independent checkpoint
+        // until startup succeeds: a broken script may write to its save before raising an error.
+        if self.save_path.is_some() {
+            self.memory_checkpoint = None;
+        } else if self.memory_checkpoint.is_none() {
+            self.memory_checkpoint = Some(self.lua.as_ref().and_then(save::take_memory).unwrap_or_default());
+        }
         self.drop_lua();
         self.error = None;
         self.error_view = None;
@@ -507,6 +518,9 @@ impl ScriptGame {
         lua.set_app_data(self.objects.clone());
         lua.set_app_data::<SharedRuntime>(Rc::default());
         lua.set_app_data(save::SavePath(self.save_path.clone()));
+        if let Some(checkpoint) = &self.memory_checkpoint {
+            lua.set_app_data(checkpoint.clone());
+        }
         if self.isolated_save
             && let Some(path) = &self.save_path
         {
@@ -552,6 +566,7 @@ impl ScriptGame {
         });
         self.start_test(world);
         if self.error.is_none() {
+            self.memory_checkpoint = None;
             log::info!("script loaded: {}", self.path.display());
             let lines = source.lines().count();
             let split = self.modules.as_ref().is_some_and(|m| !m.borrow().files.is_empty());
@@ -991,6 +1006,13 @@ impl Game for ScriptGame {
             save::flush_frame(lua);
             Ok(())
         });
+        if let Some(test) = &self.test
+            && let Ok(mut state) = test.shared.try_borrow_mut()
+        {
+            // Audio is flushed just after draw, also when headless. Keep the
+            // observable requests for the scenario resuming next frame.
+            state.record_sounds(world);
+        }
         if let Some(v) = self.shader_view.as_ref().or(self.module_view.as_ref()) {
             error_screen::draw(world, v);
         }

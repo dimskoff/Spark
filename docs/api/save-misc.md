@@ -10,7 +10,8 @@ source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](.
 
 Small persistent key/value storage in `%APPDATA%/SparkGames/<title>/save.json` (Windows),
 `~/Library/Application Support/SparkGames/<title>/` (macOS), `~/.local/share/SparkGames/<title>/` (Linux).
-Headless runs keep it in memory by default. Launch a loose or packed Luau game with `--save-file PATH` to test
+In headless runs the default slot lives in memory: `restart()` keeps it, but a new process starts empty.
+Launch a loose or packed Luau game with `--save-file PATH` to test
 persistence across process restarts. Use a disposable path outside the game folder, e.g. `--save-file ../slot.dat`.
 This also isolates `storage` in `../slot.dat.storage`. The player reports an output error if the requested save fails.
 Changes are written once at the end of the frame, by a background thread
@@ -43,8 +44,9 @@ save.migrate(2, {
 })
 ```
 
-Whole scenes: `scene.snapshot()` is the current scene as text (objects, materials, bodies with their velocity, object script
-props, environment), `scene.restore(text)` replaces the scene with it. Unlike `scene.save` this works in a packed game:
+`scene.snapshot()` returns the scene as text: objects, materials, body settings, script properties and environment.
+`scene.restore(text)` replaces the scene. Both work in a packed game. This is not a running-game checkpoint:
+save live velocity, Luau variables and other gameplay state separately.
 
 ```lua
 save.set("slot1", { scene = scene.snapshot(), gold = gold })
@@ -52,7 +54,8 @@ local slot = save.get("slot1")
 if slot then scene.restore(slot.scene) gold = slot.gold end
 ```
 
-The same limits as `scene.save` apply (meshes and textures made by code are errors); objects found before are gone, look them up again.
+The same limits as `scene.save` apply (meshes and textures made by code are errors). Look up objects again and
+reconnect event handlers after a restore or a replacing load.
 
 ## Platforms and versions
 
@@ -137,6 +140,13 @@ save.version() -> number
 save.migrate(version: number, steps: { [number]: (data: { [string]: any }) -> { [string]: any }? }) -> number
 ```
 
+- `set`: Store a value in this game's slot. Changes are batched at frame end; nil removes the key.
+- `get`: Read a stored value or the supplied default if the key is absent.
+- `has`: Whether this slot contains the key.
+- `delete`: Remove a key and return whether it was present.
+- `clear`: Remove game keys but keep the migration version.
+- `flush`: Finish outstanding writes synchronously; an I/O failure raises an error.
+- `path`: The file backing this slot, or nil for an in-memory headless run.
 - `version`: the data version stored with the save (0 for a save that never ran save.migrate)
 - `migrate`: upgrades old saves: the function steps[v] gets the data and turns version v-1 into v (change data in place or return a new table); runs the missing steps in order, all or nothing, and stores `version`. A save from a newer game is an error and is never overwritten
 

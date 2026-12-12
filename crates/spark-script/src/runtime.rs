@@ -417,10 +417,19 @@ pub(crate) fn flush_deferred(lua: &Lua) -> LuaResult<()> {
 
 /// Immediate emit. Returns true if a handler consumed the event (returned `true`).
 pub(crate) fn emit(lua: &Lua, name: &str, args: MultiValue) -> LuaResult<bool> {
+    emit_while(lua, name, args, || Ok(true))
+}
+
+/// A handler can invalidate the payload for the rest of the dispatch. Check before claiming a
+/// one-shot listener (including a waiting task), so it stays armed for the next valid event.
+pub(crate) fn emit_while(lua: &Lua, name: &str, args: MultiValue, valid: impl Fn() -> LuaResult<bool>) -> LuaResult<bool> {
     let rtc = runtime(lua)?;
     let dispatch = crate::convert::try_mut(&rtc, "runtime")?.bus.begin_emit(name).map_err(rt)?;
     let result = (|| -> LuaResult<bool> {
         for (id, handler) in dispatch.listeners {
+            if !valid()? {
+                break;
+            }
             if !crate::convert::try_mut(&rtc, "runtime")?.bus.claim(id) {
                 continue;
             }

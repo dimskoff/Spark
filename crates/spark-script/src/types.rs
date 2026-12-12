@@ -153,6 +153,8 @@ fn unknown_property(key: &str) -> mlua::Error {
 /// `spawn(mesh, mat, { position = ..., ... })` property table.
 pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> LuaResult<()> {
     let Some(t) = props else { return Ok(()) };
+    // Setting metallic or roughness turns PBR on. An explicit flag in the same table wins regardless of pairs() order.
+    let mut explicit_pbr = None;
     for pair in t.pairs::<String, Value>() {
         let (k, v) = pair?;
         let what = format!("property '{k}'");
@@ -185,6 +187,9 @@ pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> 
                 // name, position, rotation, scale, visible and the material fields: the registry accessors.
                 if let Some(acc) = crate::reflect_bind::prop_accessor(&k) {
                     acc.apply_prop(o, &v, &k, &what)?;
+                    if k == "pbr" {
+                        explicit_pbr = Some(o.material.pbr);
+                    }
                     continue;
                 }
                 match k.as_str() {
@@ -195,6 +200,9 @@ pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> 
                 }
             }
         }
+    }
+    if let Some(enabled) = explicit_pbr {
+        w.scene.get_mut(id).ok_or_else(dead)?.material.pbr = enabled;
     }
     Ok(())
 }

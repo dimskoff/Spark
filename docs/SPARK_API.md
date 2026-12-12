@@ -348,7 +348,7 @@ Save the simulation state of one frame, restore it and print the canonical state
 
 ## The scene as a map (spark map)
 
-The whole scene as one JSON, grouped by role, for an agent to plan against.
+Objects grouped by role or a compact --summary, plus loaded scene files.
 
 [Read Diagnosis and scenario tests](api/tooling.md#the-scene-as-a-map-spark-map).
 
@@ -360,7 +360,7 @@ Stable `SPK-` codes that explain why an object is invisible, still or lost.
 
 ## Scenario tests (spark test)
 
-Headless `tests/*.luau` scenarios that drive input and assert outcomes.
+Drive keyboard, mouse or gamepad; check state, drawn text and sound requests in headless scenarios.
 
 [Read Diagnosis and scenario tests](api/tooling.md#scenario-tests-spark-test).
 

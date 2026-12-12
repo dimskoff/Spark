@@ -355,6 +355,21 @@ fn is_props(t: &Table) -> LuaResult<bool> {
     Ok(!any)
 }
 
+/// Mesh and model spawns share the same overloaded material slot. An absent material must stay absent here:
+/// a mesh will use the default material, while a model keeps the ones supplied by its parts.
+pub(crate) fn spawn_args(second: Value, third: Option<Table>) -> LuaResult<(Option<Material>, Option<Table>)> {
+    match (second, third) {
+        (Value::Nil, props) => Ok((None, props)),
+        (Value::Table(t), props) if is_props(&t)? => {
+            if props.is_some() {
+                return Err(rt("spawn: the second argument is the material or color, the third the properties; got two property tables"));
+            }
+            Ok((None, Some(t)))
+        }
+        (mat, props) => Ok((Some(to_material(&mat, "spawn")?), props)),
+    }
+}
+
 fn spawn_with(w: &mut World, id: spark_core::ObjectId, props: Option<Table>) -> LuaResult<Obj> {
     if let Err(e) = apply_props(w, id, props) {
         w.destroy_object(id);
@@ -644,19 +659,9 @@ fn install_scene(lua: &Lua, g: &Table) -> LuaResult<()> {
                 Value::UserData(ud) => ud.borrow::<LuaMesh>().map_err(|_| bad())?.0,
                 _ => return Err(bad()),
             };
-            // `spawn(mesh, { position = ... })`: a table with names that are not those of a color is the properties.
-            let (mat, props) = match (mat, props) {
-                (Value::Table(t), None) if is_props(&t)? => (Value::Nil, Some(t)),
-                (Value::Table(t), Some(_)) if is_props(&t)? => {
-                    return Err(rt(
-                        "spawn: the second argument is the material or color, the third the properties; got two property tables",
-                    ));
-                }
-                other => other,
-            };
-            let material = to_material(&mat, "spawn")?;
+            let (material, props) = spawn_args(mat, props)?;
             with(lua, |w| {
-                let id = w.spawn(mesh, material);
+                let id = w.spawn(mesh, material.unwrap_or_default());
                 spawn_with(w, id, props)
             })
         })?,

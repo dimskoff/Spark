@@ -19,6 +19,18 @@ use crate::convert::*;
 #[derive(Clone, Default)]
 pub(crate) struct SavePath(pub Option<PathBuf>);
 
+/// Only JSON crosses the VM boundary. Never transfer a disk-backed slot, writer or Lua value.
+#[derive(Clone, Default)]
+pub(crate) struct MemorySave(Map<String, Json>);
+
+pub(crate) fn take_memory(lua: &Lua) -> Option<MemorySave> {
+    let mut store = lua.app_data_mut::<Store>()?;
+    if store.path.is_some() {
+        return None;
+    }
+    Some(MemorySave(std::mem::take(store.data.get_mut())))
+}
+
 /// An explicit CLI file gets its own storage directory, even when two slots share a parent.
 #[derive(Clone)]
 pub(crate) struct IsolatedStorage(pub PathBuf);
@@ -544,7 +556,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             (Map::new(), Some(e))
         }
         Some(Ok(m)) => (m, None),
-        None => (Map::new(), None),
+        None => (lua.remove_app_data::<MemorySave>().unwrap_or_default().0, None),
     };
     lua.set_app_data(Store {
         path,
@@ -635,6 +647,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn restart_keeps_a_checkpoint_per_game_and_retries_from_the_last_good_load() {
+        use spark_core::{Game, World, run_frame_fixed};
+
+        let dir = temp("restart");
+        let main = dir.join("main.luau");
+        let source = r#"
+            function start()
+                if save.has("checkpoint") then
+                    scene.restore(save.get("checkpoint"))
+                    assert(find("Runner"))
+                    group({ name = "Restored" })
+                else
+                    group({ name = "Runner" })
+                    save.set("checkpoint", scene.snapshot())
+                    restart()
+                end
+            end
+        "#;
+        std::fs::write(&main, source).unwrap();
+        let restart = |game: &mut crate::ScriptGame| {
+            let mut world = World::new();
+            game.start(&mut world);
+            assert!(game.error().is_none(), "{:?}", game.error());
+            assert!(world.scene.find("Runner").is_some() && world.scene.find("Restored").is_none());
+            run_frame_fixed(game, &mut world, 1.0 / 60.0, 1.0 / 60.0);
+            assert!(game.error().is_none(), "{:?}", game.error());
+            assert!(world.scene.find("Restored").is_some());
+        };
+        let mut game = crate::ScriptGame::new(&main).hot_reload(false);
+        restart(&mut game);
+
+        let mut world = World::new();
+        std::fs::write(&main, "save.set('checkpoint', 'bad'); error('broken load')").unwrap();
+        game.start(&mut world);
+        assert!(game.error().is_some_and(|e| e.contains("broken load")));
+        std::fs::write(&main, source).unwrap();
+        game.start(&mut world);
+        assert!(game.error().is_none(), "{:?}", game.error());
+        assert!(world.scene.find("Restored").is_some());
+
+        // A separate run never inherits this slot, even if it runs the very same project.
+        restart(&mut crate::ScriptGame::new(&main).hot_reload(false));
+        // Switching to a real file starts from that file, not the last in-memory checkpoint.
+        let path = dir.join("slot.json");
+        let mut game = game.save_path(Some(path.clone()));
+        restart(&mut game);
+        // Returning to memory must not import the player's on-disk checkpoint either.
+        let mut game = game.save_path(None);
+        restart(&mut game);
+        drop(game);
+        assert!(load(&path).unwrap()["checkpoint"].is_string());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

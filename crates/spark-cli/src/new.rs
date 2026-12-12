@@ -135,6 +135,22 @@ mod tests {
         ] {
             assert!(dir.join(f).is_file(), "{f}");
         }
+        // Check the shipped game, not the repository: a generated link can
+        // accidentally reach an engine-only file outside a starter's docs.
+        let guides = dir.join("docs/api");
+        for file in std::fs::read_dir(&guides).unwrap().flatten() {
+            let path = file.path();
+            if path.extension().is_none_or(|ext| ext != "md") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for link in text.split("](").skip(1).filter_map(|s| s.split_once(')')) {
+                let target = link.0.split('#').next().unwrap();
+                if !target.is_empty() && !target.contains(':') {
+                    assert!(guides.join(target).is_file(), "{}: missing {target}", path.display());
+                }
+            }
+        }
         let attributes = std::fs::read_to_string(dir.join(".gitattributes")).unwrap();
         assert!(attributes.contains("/packages/** -text") && attributes.contains("/spark.lock -text"), "{attributes}");
         let toml = std::fs::read_to_string(dir.join("game.toml")).unwrap();

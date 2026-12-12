@@ -42,7 +42,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 
 - `spawn(what: Mesh | Model | string, material: (Material | Texture | ColorLike | SpawnProps)?, props: SpawnProps?) -> Object` - global function
 - `group(props: SpawnProps?) -> Object` - global function
-- `light(spec: LightSpec) -> Object` - global function
+- `light(spec: LightSpec?) -> Object` - global function - Creates a standalone light object; `light()` creates a point light with default settings.
 - `find(name: string) -> Object?` - global function
 - `find_all(name: string) -> { Object }` - global function
 - `find_all_tagged(tag: string) -> { Object }` - global function
@@ -119,6 +119,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 - `ColorLike` (type) - "red", "#ff8800", "#f80", "#rrggbbaa", 0xff8800, Color.rgb(...), vec3(r, g, b) or {r, g, b}
 - `BlendMode` (type)
 - `MeshOptions` (type)
+- `LightOptions` (type)
 - `LightSpec` (type)
 
 ## Render settings, post effects and shaders

@@ -1,5 +1,5 @@
 //! Every key a generated spec table (`SpawnProps`, `BodySpec`, `ColliderPart`, `Body2dSpec`, `ColliderPart2d`,
-//! `LightSpec`) documents must be routed by the real parser to a typed converter: passing a function as the value has
+//! `LightOptions`, `LightSpec`) documents must be routed by the real parser to a typed converter: passing a function as the value has
 //! to fail with a type error that names the key, never with `unknown key` / `unknown property`. Undocumented keys must
 //! still be rejected.
 //!
@@ -20,6 +20,7 @@ const CALLS: &[(&str, &str, &str)] = &[
     ("collider", "ColliderPart", "spawn(Mesh.cube(), nil, { body = { colliders = { { {key} = function() end } } } })"),
     ("body2d", "Body2dSpec", "spawn(Mesh.cube(), nil, { body2d = { {key} = function() end } })"),
     ("collider2d", "ColliderPart2d", "spawn(Mesh.cube(), nil, { body2d = { colliders = { { {key} = function() end } } } })"),
+    ("spawn.light", "LightOptions", "spawn(Mesh.cube(), nil, { light = { {key} = function() end } })"),
     ("light", "LightSpec", "light({ {key} = function() end })"),
 ];
 
@@ -64,8 +65,8 @@ assert(Model.load('assets/rig.glb') ~= nil, 'the test rig did not load')
             if *call == "spawn" && field.name == "node" {
                 continue;
             }
-            // `light()` reads `type` before the per-key loop, so mlua reports the conversion without the field name.
-            let named = if *call == "light" && field.name == "type" { "" } else { &field.name };
+            // Both light constructors read `type` before the per-key loop, so mlua reports the conversion without the field name.
+            let named = if matches!(*call, "light" | "spawn.light") && field.name == "type" { "" } else { &field.name };
             let expr = template.replace("{key}", &field.name);
             let _ = writeln!(s, "check('{} ({}): {}', '{}', function() {} end)", field.name, table, call, named, expr);
         }
@@ -76,6 +77,56 @@ assert(Model.load('assets/rig.glb') ~= nil, 'the test rig did not load')
         r#"check('node (SpawnProps): spawn(model)', '', function()
     spawn(Model.load('assets/rig.glb'), { node = function() end })
 end)
+rejected('spawn.light: position', 'position', function()
+    spawn(Mesh.cube(), nil, { light = { position = vec3(1, 2, 3) } })
+end)
+-- A model accepts the same table colors as a mesh, without swallowing a separate properties argument.
+do
+    local rig = Model.load('assets/rig.glb')
+    local red = spawn(rig, {1, 0, 0}, {name = 'RedRig', position = vec3(3, 0, 1)})
+    local part = red:find('body')
+    assert(red.name == 'RedRig' and red.x == 3 and part and part.color.r == 1 and part.color.g == 0, 'model color and props')
+    local pivot = red
+    for i = 1, 70 do pivot = group({parent = pivot}) end
+    local marker = spawn(Mesh.cube(), {name = 'marker', parent = pivot})
+    assert(red:find("marker") == marker, 'the end of a long rig is still searchable')
+    red:paint({0, 1, 0})
+    assert(marker.color.g == 1 and marker.color.r == 0, 'paint reaches the end of the rig')
+    local direct = group({name = 'marker', parent = red})
+    assert(red:find("marker") == direct, 'direct child takes priority over a descendant')
+    assert(spawn(rig, {name = 'Original'}).name == 'Original', 'model props shorthand')
+    for _, source in ipairs({Mesh.cube(), rig}) do
+        local ok, err = pcall(function() spawn(source, {name = 'one'}, {name = 'two'}) end)
+        assert(not ok and tostring(err):find('two property tables', 1, true), 'ambiguous spawn arguments')
+    end
+end
+do
+    local a = spawn(Mesh.cube(), {pbr = false, metallic = 0.5, roughness = 0.25})
+    local b = spawn(Mesh.cube(), {roughness = 0.25, metallic = 0.5, pbr = false})
+    assert(not a.pbr and not b.pbr and a.metallic == 0.5 and b.roughness == 0.25, 'explicit spawn pbr wins')
+    assert(spawn(Mesh.cube(), {metallic = 0.5}).pbr, 'implicit PBR')
+    a.roughness = 0.5
+    assert(a.pbr, 'later material writes enable PBR')
+end
+-- The declared read types must describe the values returned by the getters, not just the input to spawn.
+do
+    local obj = spawn(Mesh.cube(), nil, { light = true, data = {1, 2, 3, 4} })
+    assert(light().light.type == 'point', 'light with no options')
+    assert(not pcall(function() obj:add_body(false) end), 'false removes obj.body but cannot add a body')
+    assert(obj.mass == nil and obj.gravity_scale == nil and obj.layer == nil, 'fields without a body')
+    assert(obj.light.angle == nil and obj.light.softness == nil and obj.light.range == 10, 'point light')
+    local d = obj.data
+    assert(d[1] == nil and d.x == 1 and d.y == 2 and d.z == 3 and d.w == 4, 'named material data')
+    d.x = 5
+    assert(obj.data.x == 1, 'data must be a copy')
+    obj.data = d
+    assert(obj.data.x == 5, 'named material data round trip')
+    local lamp = spawn(Mesh.cube(), nil, { body = true, light = {type = 'spot', angle = 60} })
+    assert(lamp.mass == nil and lamp.gravity_scale == 1 and lamp.layer == 'default', 'automatic body mass')
+    assert(lamp.light.range == 15 and math.abs(lamp.light.angle - 60) < 0.001 and lamp.light.softness ~= nil, 'spot light')
+    lamp.body = false
+    assert(lamp.body == nil, 'false removes the body on assignment')
+end
 -- Spellings the parser keeps accepting for older games, although the spec table does not declare them.
 do
     local ok, err = pcall(function() spawn(Mesh.cube(), nil, { body = { kind = 'dynamic' } }) end)
@@ -102,7 +153,8 @@ fn every_documented_spec_key_reaches_a_typed_converter() {
     common::write_test_rig(&dir.join("assets/rig.glb"));
     let main = dir.join("main.luau");
     let src = script();
-    // A guard against silently losing the generated checks (the six tables currently describe more than 80 keys).
+    // A guard against silently losing the generated checks (the tables currently describe more than 80 keys).
+    assert_eq!(CALLS.len(), spark_api::spec_table_names().len());
     assert!(src.matches("check('").count() >= 80, "the generated script lost its per-key checks");
     std::fs::write(&main, src).unwrap();
 
@@ -128,7 +180,7 @@ fn every_documented_spec_key_reaches_a_typed_converter() {
     assert!(quit, "the option-drift script did not finish");
 }
 
-/// Subsystem option tables documented in `docs/spark.d.luau` (beyond the 6 reflected spec tables):
+/// Subsystem option tables documented in `docs/spark.d.luau` (beyond the reflected spec tables):
 /// every documented key must be recognized by the runtime parser (never rejected as `unknown`), and
 /// an undocumented key (`frobnicate`) must be rejected.
 const SUBSYSTEM_CALLS: &[(&str, &str, &str)] = &[

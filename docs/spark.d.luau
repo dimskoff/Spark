@@ -63,9 +63,8 @@ export type ColliderPart = {
     -- Greater than 0. Default 0.5.
     -- Used by "sphere", "capsule", "cylinder".
     radius: number?,
-    -- Total height including the caps.
-    -- Greater than 0. Default 2.
-    -- Used by "capsule", "cylinder".
+    -- "capsule": Total height including the caps. Greater than 0. Default 2.
+    -- "cylinder": Height. Greater than 0. Default 1.
     height: number?,
     -- Offset from the body origin before the object's scale is applied.
     -- Unit: m. Default vec3(0, 0, 0).
@@ -89,13 +88,12 @@ export type BodySpec = {
     -- Greater than 0. Default 0.5.
     -- Used by "sphere", "capsule", "cylinder".
     radius: number?,
-    -- Total height including the caps.
-    -- Greater than 0. Default 2.
-    -- Used by "capsule", "cylinder".
+    -- "capsule": Total height including the caps. Greater than 0. Default 2.
+    -- "cylinder": Height. Greater than 0. Default 1.
     height: number?,
     -- A nonempty list replaces `shape` with one compound collider. Parts share the body's material, layer and sensor flag.
     colliders: { ColliderPart }?,
-    -- Total mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).
+    -- Explicit mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).
     -- Greater than 0.
     mass: number?,
     -- Surface friction (0 = ice).
@@ -211,6 +209,32 @@ export type Body2dSpec = {
     angular_velocity: number?,
 }
 
+export type LightOptions = {
+    -- Point or spot (Luau: `light.type`, `"point"` / `"spot"`).
+    -- Default "point".
+    type: ("point" | "spot")?,
+    -- Light color.
+    -- Default rgba(1, 1, 1, 1).
+    color: ColorLike?,
+    -- Brightness multiplier (0 = off). Must be 0 or more.
+    -- At least 0. Default 1.
+    intensity: number?,
+    -- Distance in meters where the light has faded out completely. Must be 0.01 m or more.
+    -- At least 0.01 m.
+    -- Defaults to 10 m for point lights and 15 m for spot lights.
+    range: number?,
+    -- Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
+    -- Default false.
+    shadows: boolean?,
+    -- Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45).
+    -- Used by "spot".
+    angle: number?,
+    -- 0..1 = blurry edge.
+    -- Range 0 to 1. Default 0.3.
+    -- Used by "spot".
+    softness: number?,
+}
+
 export type LightSpec = {
     -- Point or spot (Luau: `light.type`, `"point"` / `"spot"`).
     -- Default "point".
@@ -222,7 +246,8 @@ export type LightSpec = {
     -- At least 0. Default 1.
     intensity: number?,
     -- Distance in meters where the light has faded out completely. Must be 0.01 m or more.
-    -- At least 0.01 m. Default 10.
+    -- At least 0.01 m.
+    -- Defaults to 10 m for point lights and 15 m for spot lights.
     range: number?,
     -- Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
     -- Default false.
@@ -261,9 +286,9 @@ export type SpawnProps = {
     -- Base color (multiplied with the texture).
     -- Default rgba(1, 1, 1, 1).
     color: ColorLike?,
-    -- Free per-material numbers for custom shaders (`object.data` in WGSL).
+    -- Up to four numbers for custom shaders (`object.data` in WGSL). Read the values as `x`, `y`, `z`, `w`, not array indices.
     -- Default {0, 0, 0, 0}.
-    data: { number }?,
+    data: (number | vector | { number } | { x: number, y: number, z: number, w: number })?,
     -- Blending with the background (see `BlendMode`).
     -- Default "auto".
     blend: BlendMode?,
@@ -273,16 +298,13 @@ export type SpawnProps = {
     -- Casts a shadow from the sun (`RenderSettings::shadows`).
     -- Default true.
     cast_shadow: boolean?,
-    -- Physically based shading (Cook-Torrance GGX with `metallic` / `roughness`) instead of the
-    -- classic diffuse look. Turned on by `Material::pbr`, `with_metallic`, `with_roughness`.
+    -- Physically based shading. An explicit `pbr` in a spawn table takes priority over `metallic` and `roughness`.
     -- Default false.
     pbr: boolean?,
-    -- 0 = dielectric (plastic, wood, stone), 1 = metal. Used when `pbr` is on. Out-of-range values are clamped
-    -- (like `Material::with_metallic`, which also turns `pbr` on; writing the field alone does not).
+    -- 0 = dielectric (plastic, wood, stone), 1 = metal. Assigning this field clamps it to 0..1 and enables PBR.
     -- Range 0 to 1. Default 0.
     metallic: number?,
-    -- 0 = mirror-smooth, 1 = fully rough. Used when `pbr` is on. Out-of-range values are clamped
-    -- (like `Material::with_roughness`, which also turns `pbr` on; writing the field alone does not).
+    -- 0 = mirror-smooth, 1 = fully rough. Assigning this field clamps it to 0..1 and enables PBR.
     -- Range 0 to 1. Default 0.5.
     roughness: number?,
     -- Light the surface emits by itself, added after lighting (black = none). Works in every mode.
@@ -294,11 +316,11 @@ export type SpawnProps = {
     -- Parent object; position, rotation and scale are then relative to it.
     parent: Object?,
     -- Adds a rigid body: a type name, `true` (dynamic) or a spec table.
-    body: (BodyType | boolean | BodySpec)?,
+    body: (BodyType | true | BodySpec)?,
     -- Adds an XY rigid body. Cannot be used together with `body`.
     body2d: (BodyType | true | Body2dSpec)?,
-    -- Adds a point or spot light.
-    light: LightSpec?,
+    -- Adds a point (`true`) or spot light. Set position, rotation, parent and name on the object, not inside `light`.
+    light: (true | "point" | "spot" | LightOptions)?,
     -- Custom surface shader.
     shader: Shader?,
     -- Normal map: a texture or an image path; `false` removes it.
@@ -895,11 +917,13 @@ declare extern type LightRef with
     shadows: boolean
     -- Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45).
     -- Used by "spot".
-    angle: number
+    -- Reads `nil` on a point light.
+    angle: number?
     -- 0..1 = blurry edge.
     -- Range 0 to 1.
     -- Used by "spot".
-    softness: number
+    -- Reads `nil` on a point light.
+    softness: number?
     -- @generated components end
 end
 
@@ -1101,9 +1125,9 @@ declare extern type Object with
     color: Color
     -- Custom surface shader (`nil` = the engine default).
     shader: Shader?
-    -- Free per-material numbers for custom shaders (`object.data` in WGSL).
-    -- Default {0, 0, 0, 0}.
-    data: { number }
+    -- Up to four numbers for custom shaders (`object.data` in WGSL). Read the values as `x`, `y`, `z`, `w`, not array indices.
+    -- Returns a copy with four named fields, initially all zero.
+    data: { x: number, y: number, z: number, w: number }
     -- Blending with the background (see `BlendMode`).
     -- Default "auto".
     blend: BlendMode
@@ -1113,16 +1137,13 @@ declare extern type Object with
     -- Casts a shadow from the sun (`RenderSettings::shadows`).
     -- Default true.
     cast_shadow: boolean
-    -- Physically based shading (Cook-Torrance GGX with `metallic` / `roughness`) instead of the
-    -- classic diffuse look. Turned on by `Material::pbr`, `with_metallic`, `with_roughness`.
+    -- Physically based shading. An explicit `pbr` in a spawn table takes priority over `metallic` and `roughness`.
     -- Default false.
     pbr: boolean
-    -- 0 = dielectric (plastic, wood, stone), 1 = metal. Used when `pbr` is on. Out-of-range values are clamped
-    -- (like `Material::with_metallic`, which also turns `pbr` on; writing the field alone does not).
+    -- 0 = dielectric (plastic, wood, stone), 1 = metal. Assigning this field clamps it to 0..1 and enables PBR.
     -- Range 0 to 1. Default 0.
     metallic: number
-    -- 0 = mirror-smooth, 1 = fully rough. Used when `pbr` is on. Out-of-range values are clamped
-    -- (like `Material::with_roughness`, which also turns `pbr` on; writing the field alone does not).
+    -- 0 = mirror-smooth, 1 = fully rough. Assigning this field clamps it to 0..1 and enables PBR.
     -- Range 0 to 1. Default 0.5.
     roughness: number
     -- Light the surface emits by itself, added after lighting (black = none). Works in every mode.
@@ -1138,18 +1159,21 @@ declare extern type Object with
     -- Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it.
     -- Range 0 to 1. Default 0.3.
     alpha_cutoff: number
-    -- Total mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).
+    -- Explicit mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).
     -- Greater than 0.
-    mass: number
+    -- Reads `nil` without a 3D body or when mass is automatic.
+    mass: number?
     -- Collision layer: any name (`"player"`, `"debris"`), empty = `"default"`. Layers collide unless
     -- `Physics::set_layers_collide` says otherwise; queries can look at some layers only. At most 32 names.
-    layer: string
+    -- Reads `nil` without a 3D body.
+    layer: string?
     -- Sensors detect overlaps (collision events) but don't push anything.
     -- Default false.
     sensor: boolean
     -- Multiplier of the world gravity for this body (0 = floats, negative = rises).
     -- Default 1.
-    gravity_scale: number
+    -- Reads `nil` without a 3D body.
+    gravity_scale: number?
     -- World-space velocity (m/s). Written back by the simulation; set it to change it.
     -- Unit: m/s. Default vec3(0, 0, 0).
     velocity: vector
@@ -1251,7 +1275,8 @@ declare extern type Object with
     function animation_events(self, clip: string, markers: { { time: number, name: string, payload: ({ [string]: number | string | boolean | vector })? } }): ()
 
     -- physics
-    function add_body(self, spec: (BodyType | boolean | BodySpec)?): ()
+    -- Omit the spec or pass `true` for a dynamic body. To remove a body, call `remove_body()`.
+    function add_body(self, spec: (BodyType | true | BodySpec)?): ()
     function remove_body(self): ()
     function impulse(self, v: vector): ()
     function force(self, v: vector): ()
@@ -1776,6 +1801,7 @@ declare Mesh: {
 }
 
 declare Texture: {
+    -- Loads a PNG, JPEG, BMP or WebP as a single texture. Use Video for playback.
     load: (path: string) -> Texture,
     -- reads and decodes the file on a worker thread: poll `handle.ready` (or wait_until) and take `handle:get()`
     load_async: (path: string) -> Loading,
@@ -1828,7 +1854,8 @@ declare Font: {
 
 declare function spawn(what: Mesh | Model | string, material: (Material | Texture | ColorLike | SpawnProps)?, props: SpawnProps?): Object
 declare function group(props: SpawnProps?): Object
-declare function light(spec: LightSpec): Object
+-- Creates a standalone light object; `light()` creates a point light with default settings.
+declare function light(spec: LightSpec?): Object
 declare function find(name: string): Object?
 declare function find_all(name: string): { Object }
 declare function find_all_tagged(tag: string): { Object }
@@ -2142,6 +2169,7 @@ declare draw: {
     -- Draws the bones of an object's attached 2D skeleton as lines and joints.
     bones: (object: Object, opts: { color: ColorLike?, width: number? }?) -> (),
     sprites: (entries: { { texture: Texture | string, x: number, y: number, depth: number?, opts: { [string]: any }? } }) -> (),
+    -- Draw on the active canvas layer at x,y in virtual pixels; return the text block's width and height.
     text: (text: string | number, x: number, y: number, opts: TextOptions?) -> (number, number),
     measure: (text: string | number, opts: { size: number?, font: Font?, width: number? }?) -> (number, number),
     push: () -> (),
@@ -2411,6 +2439,9 @@ declare test: {
     hold: (key: Key, seconds: number?) -> (),
     mouse: (x: number, y: number) -> (),
     button: (name: string, down: boolean) -> (),
+    pad_button: (button: PadButton, down: boolean) -> (),
+    pad_axis: (axis: PadAxis, value: number) -> (),
+    tap_pad: (button: PadButton) -> (),
     click: (x: number?, y: number?, button: string?) -> (),
     text: (s: string) -> (),
     type: (s: string) -> (),
@@ -2432,8 +2463,12 @@ declare test: {
     snapshot: (name: string, state: any?) -> (),
     -- every text drawn this frame (draw.text and ui), in draw order; shadow copies are listed once
     texts: () -> { string },
+    -- File paths queued for playback in the last completed frame, including muted and headless runs. Not speaker output.
+    played_sounds: () -> { string },
     -- true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)
     sees: (s: string) -> boolean,
+    -- true when one drawn string is exactly s
+    sees_exact: (s: string) -> boolean,
     expect_script_error: (text: string) -> (),
     expect_text: (s: string, msg: string?) -> (),
     wait_text: (s: string, timeout: number?) -> (),
@@ -2446,13 +2481,20 @@ declare test: {
 -- ===================================================================== saving, window, misc
 
 declare save: {
+    -- Store a value in this game's slot. Changes are batched at frame end; nil removes the key.
     set: (key: string, value: any) -> (),
+    -- Read a stored value or the supplied default if the key is absent.
     get: <T>(key: string, default: T?) -> T,
+    -- Whether this slot contains the key.
     has: (key: string) -> boolean,
+    -- Remove a key and return whether it was present.
     delete: (key: string) -> boolean,
+    -- Remove game keys but keep the migration version.
     clear: () -> (),
     keys: () -> { string },
+    -- Finish outstanding writes synchronously; an I/O failure raises an error.
     flush: () -> (),
+    -- The file backing this slot, or nil for an in-memory headless run.
     path: () -> string?,
     -- the data version stored with the save (0 for a save that never ran save.migrate)
     version: () -> number,
@@ -2554,7 +2596,7 @@ export type ReflectionProbeSpec = {
     size: (vector | number)?,
     -- how much the probe replaces the sky in a reflection: 0 = sky only, 1 = the probe only; default 1
     blend: number?,
-    -- "once" (default): on first sight and when the probe changes; "always": every frame; "manual": only on update()
+    -- "once" (default): on first sight and when the probe changes; "always": refresh as capture capacity permits; "manual": on update() or field changes
     update: string?,
     -- capture side in pixels, 16 to 128 (rounded down to a power of two); default 128
     resolution: number?,

@@ -94,11 +94,7 @@ pub(crate) fn to_model(w: &mut World, v: &Value, what: &str) -> LuaResult<Option
 
 /// `spawn(model, [material], [props])`.
 pub(crate) fn spawn_model(lua: &Lua, model: ModelId, second: Value, third: Option<Table>) -> LuaResult<Obj> {
-    let (material, props) = match second {
-        Value::Nil => (None, third),
-        Value::Table(t) => (None, Some(t)),
-        other => (Some(to_material(&other, "spawn")?), third),
-    };
+    let (material, props) = crate::api::spawn_args(second, third)?;
     // `node` is read here, the rest are object properties. The caller's table stays as it was (it is often reused for
     // several spawns), so the properties go on in a copy without `node`.
     let (only, props): (Option<String>, Option<Table>) = match props {
@@ -134,28 +130,28 @@ pub(crate) fn spawn_model(lua: &Lua, model: ModelId, second: Value, third: Optio
     })
 }
 
-fn find_in(w: &World, id: ObjectId, name: &str, depth: u32) -> Option<ObjectId> {
-    if depth > 64 {
-        return None;
+fn find_in(w: &World, id: ObjectId, name: &str) -> Option<ObjectId> {
+    let mut pending = vec![id];
+    while let Some(node) = pending.pop() {
+        let Some(object) = w.scene.get(node) else { continue };
+        let children = object.child_ids();
+        if let Some(&child) = children.iter().find(|&&c| w.scene.get(c).is_some_and(|o| o.name == name)) {
+            return Some(child);
+        }
+        // Check immediate children before descendants, in the same order as the scene tree.
+        pending.extend(children.iter().rev().copied());
     }
-    let children = w.scene.children(id);
-    if let Some(&c) = children.iter().find(|&&c| w.scene.get(c).is_some_and(|o| o.name == name)) {
-        return Some(c);
-    }
-    children.into_iter().find_map(|c| find_in(w, c, name, depth + 1))
+    None
 }
 
-fn paint(w: &mut World, id: ObjectId, m: Material, depth: u32) {
-    if depth > 64 {
-        return;
-    }
-    if let Some(o) = w.scene.get_mut(id)
-        && o.mesh.is_some()
-    {
-        o.material = m;
-    }
-    for c in w.scene.children(id) {
-        paint(w, c, m, depth + 1);
+fn paint(w: &mut World, id: ObjectId, m: Material) {
+    let mut pending = vec![id];
+    while let Some(node) = pending.pop() {
+        let Some(object) = w.scene.get_mut(node) else { continue };
+        if object.mesh.is_some() {
+            object.material = m;
+        }
+        pending.extend(object.child_ids().iter().copied());
     }
 }
 
@@ -680,13 +676,13 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
     });
     m.add_method("find", |lua, this, name: String| {
         must_exist(lua, this.0)?;
-        with(lua, |w| Ok(find_in(w, this.0, &name, 0).map(Obj)))
+        with(lua, |w| Ok(find_in(w, this.0, &name).map(Obj)))
     });
     m.add_method("paint", |lua, this, v: Value| {
         must_exist(lua, this.0)?;
         let mat = to_material(&v, "paint")?;
         with(lua, |w| {
-            paint(w, this.0, mat, 0);
+            paint(w, this.0, mat);
             Ok(())
         })
     });

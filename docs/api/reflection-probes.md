@@ -72,6 +72,6 @@ type ReflectionProbeSpec = { position: vector, size: (vector | number)?, blend: 
 - `position`: `vector` - centre of the box (required): the scene is captured from here
 - `size`: `(vector | number)?` - width, height, depth of the box in meters, or one number for a cube; default 10
 - `blend`: `number?` - how much the probe replaces the sky in a reflection: 0 = sky only, 1 = the probe only; default 1
-- `update`: `string?` - "once" (default): on first sight and when the probe changes; "always": every frame; "manual": only on update()
+- `update`: `string?` - "once" (default): on first sight and when the probe changes; "always": refresh as capture capacity permits; "manual": on update() or field changes
 - `resolution`: `number?` - capture side in pixels, 16 to 128 (rounded down to a power of two); default 128
 

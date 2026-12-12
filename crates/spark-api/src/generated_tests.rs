@@ -160,7 +160,7 @@ fn registry_fields_are_declared() {
 fn spec_tables_match_the_generated_file() {
     let api = crate::api();
     let names = crate::spec_table_names();
-    assert_eq!(names, ["ColliderPart", "BodySpec", "ColliderPart2d", "Body2dSpec", "LightSpec", "SpawnProps"]);
+    assert_eq!(names, ["ColliderPart", "BodySpec", "ColliderPart2d", "Body2dSpec", "LightOptions", "LightSpec", "SpawnProps"]);
     for name in names {
         let alias = api.aliases.iter().find(|a| a.name == name).unwrap_or_else(|| panic!("`{name}` is not declared in docs/spark.d.luau"));
         let file: Vec<(String, String)> = alias
@@ -174,6 +174,34 @@ fn spec_tables_match_the_generated_file() {
     }
 }
 
+/// Pair these declarations with the actual getter and constructor checks in spark-script's option drift test.
+#[test]
+fn component_reads_and_nested_lights_match_the_vm_contract() {
+    let api = crate::api();
+    for (class, name, ty) in [
+        ("Object", "mass", "number?"),
+        ("Object", "gravity_scale", "number?"),
+        ("Object", "layer", "string?"),
+        ("Object", "data", "{ x: number, y: number, z: number, w: number }"),
+        ("LightRef", "angle", "number?"),
+        ("LightRef", "softness", "number?"),
+    ] {
+        let field = api.class(class).unwrap().fields.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(field.ty, ty, "{class}.{name}");
+    }
+
+    let spawn = crate::spec_fields("SpawnProps").unwrap();
+    assert_eq!(spawn.iter().find(|f| f.name == "body").unwrap().ty, "(BodyType | true | BodySpec)?");
+    assert_eq!(spawn.iter().find(|f| f.name == "light").unwrap().ty, r#"(true | "point" | "spot" | LightOptions)?"#);
+    let nested = crate::spec_fields("LightOptions").unwrap();
+    let standalone = crate::spec_fields("LightSpec").unwrap();
+    assert_eq!(nested.iter().find(|f| f.name == "angle").unwrap().unit.as_deref(), Some("deg"));
+    for name in ["position", "rotation", "parent", "name"] {
+        assert!(standalone.iter().any(|f| f.name == name));
+        assert!(!nested.iter().any(|f| f.name == name));
+    }
+}
+
 /// The functions that take a spec table name the generated alias in their signature, so a renamed alias cannot leave a
 /// stale type in the entry points.
 #[test]
@@ -183,12 +211,12 @@ fn entry_points_name_the_generated_spec_types() {
     let spawn = api.function("spawn").expect("spawn");
     assert!(takes(&spawn.params, "SpawnProps"), "spawn must take SpawnProps");
     let light = api.function("light").expect("light");
-    assert!(takes(&light.params, "LightSpec"), "light must take LightSpec");
+    assert!(light.params.iter().any(|p| p.ty == "LightSpec?"), "light() must accept omitted options");
     let object = api.class("Object").expect("Object");
-    for (method, alias) in [("add_body", "BodySpec"), ("add_body2d", "Body2dSpec")] {
-        let f = object.methods.iter().find(|m| m.name == method).unwrap_or_else(|| panic!("Object:{method}"));
-        assert!(takes(&f.params, alias), "Object:{method} must take {alias}");
-    }
+    let add_body = object.methods.iter().find(|f| f.name == "add_body").unwrap();
+    assert!(add_body.params.iter().any(|p| p.ty == "(BodyType | true | BodySpec)?"), "add_body(false) is not valid");
+    let add_body2d = object.methods.iter().find(|f| f.name == "add_body2d").unwrap();
+    assert!(takes(&add_body2d.params, "Body2dSpec"), "Object:add_body2d must take Body2dSpec");
 }
 
 /// The narrative pages must mention every global function and table of the API.
