@@ -189,3 +189,107 @@ pub fn save_scene_as(world: &mut World, source: &mut dyn PrefabSource, name: &st
     let text = to_string(&collapsed.file).map_err(WorldError::Save)?;
     Ok(SavedScene { text, warnings: collapsed.warnings })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spark_core::doc::{instantiate_replacing, instantiate_replacing_at};
+    use spark_core::{Command, History, NodeDoc, SceneDoc};
+
+    fn door(path: &str) -> Result<SceneFile, String> {
+        assert_eq!(path, "door.prefab");
+        Ok(crate::parse("[prefab]\nformat_version = 2\n[[node]]\nid = 'root'\n[[node]]\nid = 'leaf'\nparent = 'root'\n").unwrap().file)
+    }
+
+    fn no_source(path: &str) -> Result<SceneFile, String> {
+        Err(format!("unexpected prefab lookup: {path}"))
+    }
+
+    fn with_door() -> (World, NodeId, NodeId) {
+        let mut world = World::new();
+        let file = crate::parse("[scene]\nformat_version = 2\n[[node]]\nid = 'door'\nprefab = 'door.prefab'\n").unwrap().file;
+        load_scene(&mut world, &file, &mut door, true).unwrap();
+        let root = NodeId::new("door").unwrap();
+        let child = world.prefab_instance(&root).unwrap().members[1].1.clone();
+        (world, root, child)
+    }
+
+    fn plain(id: &NodeId) -> SceneFile {
+        let mut file = SceneFile::new(FileKind::Scene);
+        let mut node = FileNode::new(id.clone());
+        node.name = "Plain".into();
+        file.nodes.push(node);
+        file
+    }
+
+    #[test]
+    fn replace_prefab_by_plain_nodes_reusing_root_and_child_ids_round_trips() {
+        let (mut world, root, child) = with_door();
+        let mut next = plain(&root);
+        let mut leaf = FileNode::new(child.clone());
+        leaf.name = "Ordinary child".into();
+        leaf.parent = Some(root.clone());
+        next.nodes.push(leaf);
+        load_scene(&mut world, &next, &mut no_source, true).unwrap();
+        assert!(world.prefab_instances().is_empty());
+        let saved = save_scene(&mut world, &mut no_source).unwrap();
+        assert!(!saved.text.contains("prefab"), "{}", saved.text);
+        let parsed = crate::parse(&saved.text).unwrap().file;
+        let mut other = World::new();
+        assert_eq!(load_scene(&mut other, &parsed, &mut no_source, true).unwrap().count, 2);
+        let round_trip = capture(&mut other);
+        assert_eq!(round_trip.node(&root).unwrap().name, "Plain");
+        assert_eq!(round_trip.node(&child).unwrap().name, "Ordinary child");
+        assert_eq!(round_trip.node(&child).unwrap().parent.as_ref(), Some(&root));
+    }
+
+    #[test]
+    fn failed_batch_and_additive_load_keep_existing_prefab_registrations() {
+        let (mut world, root, _) = with_door();
+        let occupied = NodeId::new("occupied").unwrap();
+        load_scene(&mut world, &plain(&occupied), &mut no_source, false).unwrap();
+        let before = save_scene(&mut world, &mut door).unwrap();
+        let mut bad = plain(&root);
+        bad.nodes.push(FileNode::new(occupied));
+        assert!(matches!(instantiate_replacing(&bad, &mut world, std::slice::from_ref(&root)), Err(InstantiateError::Spawn(_))));
+        assert_eq!(save_scene(&mut world, &mut door).unwrap(), before);
+        load_scene(&mut world, &plain(&root), &mut no_source, false).unwrap();
+        let saved = save_scene(&mut world, &mut door).unwrap();
+        assert_eq!(saved.text.matches("door.prefab").count(), 1);
+        assert_eq!(crate::parse(&saved.text).unwrap().file.nodes.len(), 3);
+    }
+
+    #[test]
+    fn replacing_only_a_member_keeps_its_plain_successor_out_of_the_instance() {
+        let (mut world, root, child) = with_door();
+        instantiate_replacing_at(&plain(&child), &mut world, std::slice::from_ref(&child), Some(&root), None).unwrap();
+        assert_eq!(world.prefab_instance(&root).unwrap().members.len(), 1);
+        let saved = save_scene(&mut world, &mut door).unwrap();
+        let file = crate::parse(&saved.text).unwrap().file;
+        assert_eq!(file.node(&root).unwrap().prefab.as_deref(), Some("door.prefab"));
+        assert_eq!(file.node(&child).unwrap().name, "Plain");
+    }
+
+    #[test]
+    fn only_undo_restores_the_deleted_prefab_not_an_ordinary_spawn_or_load() {
+        let (mut world, root, _) = with_door();
+        let mut history = History::default();
+        let before = save_scene(&mut world, &mut door).unwrap();
+        history.apply(&mut world, Command::Delete { node: root.clone() }).unwrap();
+        let node = NodeDoc { id: Some(root.clone()), ..NodeDoc::named("Plain") };
+        history.apply(&mut world, Command::Spawn { subtree: SceneDoc::new(node), parent: None, index: None }).unwrap();
+        assert!(save_scene(&mut world, &mut no_source).unwrap().text.contains("Plain"));
+        history.undo(&mut world).unwrap();
+        history.undo(&mut world).unwrap();
+        assert_eq!(save_scene(&mut world, &mut door).unwrap(), before);
+        history.redo(&mut world).unwrap();
+        history.redo(&mut world).unwrap();
+        assert!(world.prefab_instance(&root).is_none());
+        history.undo(&mut world).unwrap();
+        history.undo(&mut world).unwrap();
+        let oid = world.find_node(&root).unwrap();
+        world.destroy_object(oid);
+        load_scene(&mut world, &plain(&root), &mut no_source, false).unwrap();
+        assert!(save_scene(&mut world, &mut no_source).unwrap().text.contains("Plain"));
+    }
+}

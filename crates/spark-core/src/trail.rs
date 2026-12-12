@@ -154,9 +154,6 @@ pub struct Trails {
 }
 
 impl Trails {
-    pub(crate) fn remove_object(&mut self, id: ObjectId) {
-        self.trails.remove(&id);
-    }
     pub fn get(&self, owner: ObjectId) -> Option<&Trail> {
         self.trails.get(&owner)
     }
@@ -207,7 +204,8 @@ pub fn remove(world: &mut World, owner: ObjectId) -> bool {
     drop_runtime(world, owner) | had
 }
 
-fn drop_runtime(world: &mut World, owner: ObjectId) -> bool {
+/// The ribbon is a separate world-space root, not a child of its owner.
+pub(crate) fn drop_runtime(world: &mut World, owner: ObjectId) -> bool {
     let Some(t) = world.trails.trails.remove(&owner) else { return false };
     if let Some((id, mesh)) = t.drawn {
         if world.scene.contains(id) {
@@ -285,7 +283,7 @@ fn update_trails(world: &mut World, dt: f32) {
         while t.samples.len() > MAX_TRAIL_POINTS {
             t.samples.remove(0);
         }
-        if !exists && t.samples.is_empty() {
+        if t.samples.is_empty() && world.scene.get(owner).is_none_or(|o| o.trail.is_none()) {
             drop_runtime(world, owner);
             continue;
         }
@@ -637,6 +635,41 @@ mod tests {
         assert_eq!(world.trails.get(id).unwrap().count(), 0);
         let (object, _) = world.trails.get(id).unwrap().drawn.unwrap();
         assert!(!world.scene[object].visible);
+    }
+
+    #[test]
+    fn destroying_a_subtree_releases_its_ribbon_and_mesh_without_another_frame() {
+        let mut world = World::new();
+        let initial_bytes = world.assets.mesh_bytes();
+        for _ in 0..8 {
+            let root = world.spawn_empty();
+            let owner = world.spawn_empty();
+            world.scene.set_parent(owner, Some(root)).unwrap();
+            attach(&mut world, owner, TrailSpec::default());
+            update(&mut world, 1.0 / 60.0);
+            world.scene[owner].transform.position = Vec3::X;
+            update(&mut world, 1.0 / 60.0);
+            let (ribbon, _) = world.trails.get(owner).unwrap().drawn.unwrap();
+            assert!(world.scene[ribbon].visible);
+            assert!(world.destroy_object(root));
+            assert!(!world.scene.contains(ribbon));
+            assert!(world.trails.is_empty());
+            assert_eq!(world.assets.mesh_bytes(), initial_bytes);
+        }
+    }
+
+    #[test]
+    fn removing_only_the_component_releases_the_ribbon_after_it_fades() {
+        let (mut world, id) = trail_world();
+        update(&mut world, 1.0 / 60.0);
+        let (ribbon, _) = world.trails.get(id).unwrap().drawn.unwrap();
+        let life = world.scene[id].trail.take().unwrap().length_seconds;
+        update(&mut world, life * 0.25);
+        assert!(world.scene.contains(ribbon));
+        update(&mut world, life);
+        assert!(world.scene.contains(id));
+        assert!(!world.scene.contains(ribbon));
+        assert!(world.trails.is_empty());
     }
 
     #[test]

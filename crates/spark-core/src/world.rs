@@ -193,7 +193,7 @@ impl World {
             self.physics.remove_object(oid);
             self.physics2d.remove_object(oid);
             self.skeletons2d.remove_object(oid);
-            self.trails.remove_object(oid);
+            crate::trail::drop_runtime(self, oid);
         }
         true
     }

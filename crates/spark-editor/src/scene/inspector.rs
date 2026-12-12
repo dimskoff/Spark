@@ -415,38 +415,54 @@ fn number(
 
 const AXIS_LABELS: [&str; 4] = ["X", "Y", "Z", "W"];
 
-/// A row of drag values for a vector, one per axis with a colored X/Y/Z/W square badge; only the changed axis is
-/// written to the selected nodes.
+/// Keep complete axis controls together on a narrow dock. The axis index is independent of its row.
 fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &str, a: [f32; N], wrap: fn([f32; N]) -> Value) {
     let gap = ui.spacing().item_spacing.x;
     let row_h = ui.spacing().interact_size.y;
-    let width = ((ui.available_width() - gap * (N as f32 - 1.0)) / N as f32).max(46.0);
-    for i in 0..N {
-        let picked = ui
-            .allocate_ui_with_layout(egui::vec2(width, row_h), Layout::left_to_right(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                let badge_w = 17.0;
-                let (badge, _) = ui.allocate_exact_size(egui::vec2(badge_w, row_h - 2.0), egui::Sense::hover());
-                let cr = egui::CornerRadius { nw: theme::RADIUS, sw: theme::RADIUS, ne: 0, se: 0 };
-                ui.painter().rect_filled(badge, cr, theme::AXES[i]);
-                ui.painter().text(
-                    badge.center(),
-                    egui::Align2::CENTER_CENTER,
-                    AXIS_LABELS[i],
-                    egui::FontId::proportional(10.5),
-                    egui::Color32::WHITE,
-                );
-                ui.spacing_mut().interact_size.x = (ui.available_width()).max(26.0);
-                number(ui, cx, meta, &format!("{path}#{i}"), false, f64::from(a[i]), "", false)
-            })
-            .inner;
-        if let Some((x, continuous)) = picked {
-            let mut out = a;
-            let clean = sanitize_zero(x) as f32;
-            out[i] = clean;
-            cx.edits.push(Edit { path: path.to_string(), value: wrap(out), continuous, axis: Some((i, clean)) });
+    let badge_w = 17.0;
+    let available = ui.available_width();
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let min_axis = a
+        .iter()
+        .map(|value| {
+            let text = format!("{:.4}", to_shown(meta, f64::from(*value)));
+            let width = ui.painter().layout_no_wrap(text, font.clone(), egui::Color32::WHITE).size().x;
+            badge_w + 2.0 * ui.spacing().button_padding.x + width + 2.0
+        })
+        .fold(60.0, f32::max);
+    let columns = ((available + gap) / (min_axis + gap)).floor().clamp(1.0, N as f32) as usize;
+    let width = ((available + gap) / columns as f32 - gap).max(badge_w + 1.0).floor();
+    ui.vertical(|ui| {
+        for start in (0..N).step_by(columns) {
+            ui.horizontal(|ui| {
+                for i in start..(start + columns).min(N) {
+                    let picked = ui
+                        .allocate_ui_with_layout(egui::vec2(width, row_h), Layout::left_to_right(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let (badge, _) = ui.allocate_exact_size(egui::vec2(badge_w, row_h - 2.0), egui::Sense::hover());
+                            let cr = egui::CornerRadius { nw: theme::RADIUS, sw: theme::RADIUS, ne: 0, se: 0 };
+                            ui.painter().rect_filled(badge, cr, theme::AXES[i]);
+                            ui.painter().text(
+                                badge.center(),
+                                egui::Align2::CENTER_CENTER,
+                                AXIS_LABELS[i],
+                                egui::FontId::proportional(10.5),
+                                egui::Color32::WHITE,
+                            );
+                            ui.spacing_mut().interact_size.x = ui.available_width().max(1.0);
+                            number(ui, cx, meta, &format!("{path}#{i}"), false, f64::from(a[i]), "", false)
+                        })
+                        .inner;
+                    if let Some((x, continuous)) = picked {
+                        let mut out = a;
+                        let clean = sanitize_zero(x) as f32;
+                        out[i] = clean;
+                        cx.edits.push(Edit { path: path.to_string(), value: wrap(out), continuous, axis: Some((i, clean)) });
+                    }
+                }
+            });
         }
-    }
+    });
 }
 
 /// A combo box over variant names. Returns the newly picked one.
@@ -714,6 +730,8 @@ pub struct InspectorPanel {
     add_search: String,
     /// Locked target node: stays inspected even when the scene selection changes.
     locked: Option<NodeId>,
+    /// Buffers from the previous node must never be applied to a newly selected node.
+    displayed: Option<NodeId>,
     /// Recently inspected nodes for Back / Forward navigation.
     history: Vec<NodeId>,
     /// Current cursor inside `history`.
@@ -763,6 +781,10 @@ fn card_header(ui: &mut egui::Ui, open: bool, glyph: &str, color: egui::Color32,
 }
 
 impl InspectorPanel {
+    fn targets<'a>(&'a self, doc: &'a SceneDocument) -> &'a [NodeId] {
+        self.locked.as_ref().map_or_else(|| doc.selection(), std::slice::from_ref)
+    }
+
     fn record_history(&mut self, id: &NodeId) {
         if self.history_pos.and_then(|i| self.history.get(i)) == Some(id) {
             return;
@@ -794,7 +816,7 @@ impl InspectorPanel {
         // Compact navigation bar: Back / Forward selection history + Lock toggle.
         let can_back = self.history_pos.is_some_and(|p| p > 0);
         let can_fwd = self.history_pos.is_some_and(|p| p + 1 < self.history.len());
-        let target = self.locked.clone().or_else(|| doc.primary().cloned()).filter(|id| doc.object(id).is_some());
+        let target = self.targets(doc).last().cloned().filter(|id| doc.object(id).is_some());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.add_enabled_ui(can_back, |ui| {
@@ -845,10 +867,20 @@ impl InspectorPanel {
         });
         ui.separator();
 
+        // Navigation and locking above may have changed both the node and the write targets.
+        let selection = self.targets(doc).to_vec();
+        let target = selection.last().cloned().filter(|id| doc.object(id).is_some());
+        if self.displayed != target {
+            doc.end_interaction();
+            self.text = None;
+            self.color_dirty = false;
+            self.mesh_pending = None;
+            self.displayed.clone_from(&target);
+        }
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             match target {
-                Some(id) => self.node(ui, doc, &id, events),
+                Some(id) => self.node(ui, doc, &id, selection, events),
                 None => self.environment(ui, doc, events),
             }
         });
@@ -893,10 +925,8 @@ impl InspectorPanel {
         self.finish_interaction(ui, doc, end);
     }
 
-    fn node(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, id: &NodeId, events: &mut Vec<SceneEvent>) {
+    fn node(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, id: &NodeId, selection: Vec<NodeId>, events: &mut Vec<SceneEvent>) {
         let Some(oid) = doc.object(id) else { return };
-        // Values come from the inspected node; writes go to the locked node or the whole selection.
-        let selection: Vec<NodeId> = if self.locked.is_some() { vec![id.clone()] } else { doc.selection().to_vec() };
         self.header(ui, doc, id, &selection, events);
 
         let present: Vec<(&'static ComponentInfo, Value)> =
@@ -1022,11 +1052,8 @@ impl InspectorPanel {
                 mixed_numbers(component.name, value, &other, &mut cx.mixed);
             }
         }
-        let body = if component.name == "body" {
-            doc.primary().and_then(|id| doc.object(id)).and_then(|id| doc.world.scene[id].body.as_ref())
-        } else {
-            None
-        };
+        let body =
+            if component.name == "body" { inspected_object(doc, selection).and_then(|id| doc.world.scene[id].body.as_ref()) } else { None };
         if let Some(body) = body {
             let has_compound = selection
                 .iter()
@@ -1087,7 +1114,7 @@ impl InspectorPanel {
 
     /// The textures and the shader of the material: typed, picked from the project, or dropped from the explorer.
     fn material_assets(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, selection: &[NodeId], events: &mut Vec<SceneEvent>) {
-        let Some(oid) = doc.primary().cloned().and_then(|id| doc.object(&id)) else { return };
+        let Some(oid) = inspected_object(doc, selection) else { return };
         let material = doc.world.scene[oid].material;
         for field in engine::MATERIAL_ASSETS {
             let current = doc.world.material_asset(&material, field);
@@ -1356,6 +1383,11 @@ fn component_choice(ui: &mut egui::Ui, name: &str, doc: &str) -> egui::Response 
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Read from the same primary *inspected* node to which edits will be written, even when locked.
+fn inspected_object(doc: &SceneDocument, selection: &[NodeId]) -> Option<engine::ObjectId> {
+    selection.last().and_then(|id| doc.object(id))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -1567,6 +1599,65 @@ mod tests {
         assert_eq!(doc.world.scene.fog.map(|f| f.near), Some(3.0));
         doc.set_environment("fog", Value::None, false).unwrap();
         assert_eq!(doc.world.scene.fog, None);
+    }
+
+    #[test]
+    fn narrow_vector_editor_wraps_instead_of_losing_the_last_axis() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(140.0);
+            let mut buffer = None;
+            let mut dirty = false;
+            let mut cx = Cx::new(&mut buffer, &mut dirty);
+            let rect = ui
+                .horizontal(|ui| {
+                    vector(ui, &mut cx, &Meta::PLAIN, "material.data", [-123.4567, 0.0, 0.5, -12.345], Value::Vec4);
+                })
+                .response
+                .rect;
+            assert!(rect.width() <= 141.0, "last axis exceeds the dock: {rect:?}");
+            assert!(rect.height() >= 2.0 * ui.spacing().interact_size.y, "all axes forced onto one line");
+            assert!(cx.edits.is_empty());
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn locked_inspector_keeps_the_pinned_nodes_colliders_and_undo() {
+        let mut doc = document();
+        let a = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
+        let b = doc.create(&NewNode::cube(), None, Vec3::X).unwrap();
+        for (id, parts) in [(&a, 2), (&b, 1)] {
+            let sel = std::slice::from_ref(id);
+            doc.add_component(sel, "body", None).unwrap();
+            let value = vec![ColliderPart::default(); parts].to_val();
+            doc.set_property(sel, COLLIDERS, value, false).unwrap();
+        }
+        let panel = InspectorPanel { locked: Some(a.clone()), ..Default::default() };
+        doc.select(b.clone());
+        let targets = panel.targets(&doc).to_vec();
+        assert_eq!(doc.primary(), Some(&b));
+        let oid = inspected_object(&doc, &targets).unwrap();
+        assert_eq!(Some(oid), doc.object(&a));
+        let before_a = prop(&doc, &a, COLLIDERS);
+        let before_b = prop(&doc, &b, COLLIDERS);
+        let parts = &doc.world.scene[oid].body.as_ref().unwrap().colliders;
+        let edit = Edit {
+            path: join_path(&part_prefix(0), "position"),
+            value: Value::Vec3([3.0, 0.0, 0.0]),
+            continuous: false,
+            axis: Some((0, 3.0)),
+        };
+        let result = collider_edit(parts, vec![(0, edit)], None).unwrap().unwrap();
+        doc.set_property(&targets, &result.path, result.value, false).unwrap();
+        let after = Vec::<ColliderPart>::from_val(&prop(&doc, &a, COLLIDERS)).unwrap();
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[0].position, Vec3::new(3.0, 0.0, 0.0));
+        assert_eq!(after[1], ColliderPart::default());
+        assert_eq!(prop(&doc, &b, COLLIDERS), before_b);
+        doc.undo().unwrap();
+        assert_eq!(prop(&doc, &a, COLLIDERS), before_a);
+        assert_eq!(prop(&doc, &b, COLLIDERS), before_b);
     }
 
     #[test]

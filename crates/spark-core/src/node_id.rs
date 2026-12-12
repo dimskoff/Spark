@@ -187,6 +187,8 @@ impl World {
             self.nodes.map.retain(|k, v| scene.get(*v).and_then(|o| o.node_id.as_ref()) == Some(k));
         }
         if let Some(o) = self.scene.get_mut(oid) {
+            // A direct destroy can leave a dormant prefab record. Binding a new object is not undo.
+            self.prefabs.forget(&id);
             o.node_id = Some(id.clone());
             self.nodes.map.insert(id, oid);
         }

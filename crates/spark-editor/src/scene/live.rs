@@ -48,6 +48,11 @@ fn convert(cmd: &Command) -> Option<Vec<Json>> {
             // applied is still visible in the game's log.
             let mut parts = Vec::new();
             for c in cmds.iter().filter(|c| !matches!(c, Command::Batch(v) if v.is_empty())) {
+                // Prefab registration describes how the editor saves the subtree, not a runtime
+                // component. Its companion Spawn already carries the expanded objects.
+                if matches!(c, Command::Restore { state: ComponentState::Prefab(_), .. }) {
+                    continue;
+                }
                 parts.push(live_json(c)?);
             }
             (!parts.is_empty()).then(|| vec![batch(parts)])
@@ -127,6 +132,7 @@ fn restore(node: &NodeId, state: &ComponentState) -> Option<Vec<Json>> {
             vec![add(node, "mesh", &ms.mesh.source.to_value())]
         }
         ComponentState::Mesh(None) => vec![remove(node, "mesh")],
+        ComponentState::Prefab(_) => return None,
         ComponentState::Environment(e) => {
             let env = NodeId::environment();
             let Value::Map(pairs) = e.to_value() else { return None };
@@ -158,6 +164,16 @@ mod tests {
 
     fn nid(s: &str) -> NodeId {
         NodeId::new(s).unwrap()
+    }
+
+    #[test]
+    fn prefab_undo_sends_the_expanded_spawn_without_document_metadata() {
+        let id = nid("door");
+        let node = NodeDoc { id: Some(id.clone()), ..NodeDoc::named("Door") };
+        let spawn = Command::Spawn { subtree: SceneDoc::new(node), parent: None, index: None };
+        let register = Command::Restore { node: id, state: ComponentState::Prefab(None) };
+        let json = live_json(&Command::Batch(vec![spawn.clone(), register])).unwrap();
+        assert_eq!(json["commands"], json!([live_json(&spawn).unwrap()]));
     }
 
     fn set_cmd(node: &str, path: &str, value: Value) -> Command {

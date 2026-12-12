@@ -47,6 +47,26 @@ pub fn spawn_model(world: &mut World, model_id: ModelId, material: Option<Materi
     spawn_model_node(world, model_id, material, None)
 }
 
+/// Both spawning and reattaching a saved model need a private copy. A detached part or a
+/// second object can still display a retired instance's mesh; leave those copies alone.
+fn deformed_mesh(world: &mut World, key: (ModelId, usize, usize), base: MeshId) -> MeshId {
+    if let Some(pool) = world.animator.spare.get_mut(&key)
+        && let Some(index) = pool
+            .iter()
+            .rposition(|&mesh| !world.scene.iter().any(|(_, o)| o.mesh == Some(mesh) || o.lod.iter().any(|&(_, lod)| lod == mesh)))
+    {
+        let mesh = pool.swap_remove(index);
+        // A model without a starting clip may be drawn before its first animation update.
+        if let Some(vertices) = world.assets.mesh(base).map(|m| m.vertices.clone()) {
+            world.assets.update_mesh_vertices(mesh, vertices);
+        }
+        return mesh;
+    }
+    let data = world.assets.mesh(base).cloned().unwrap_or_default();
+    let source = world.assets.mesh_source(base).clone();
+    world.assets.add_mesh_with_source(data, source)
+}
+
 /// Like [`spawn_model`], but only the node called `only` (and everything below it) is created, moved to the origin
 /// in X / Z (the offsets of its parents too): models that hold a whole kit of parts (a tree pack, a prop sheet) are spawned one part at a time.
 pub fn spawn_model_node(world: &mut World, model_id: ModelId, material: Option<Material>, only: Option<&str>) -> Option<ObjectId> {
@@ -120,20 +140,7 @@ pub fn spawn_model_node(world: &mut World, model_id: ModelId, material: Option<M
                 };
                 let skinned = n.skin.filter(|_| p.skin.is_some());
                 let deformable = skinned.is_some() || !p.morph_targets.is_empty();
-                let mesh = match deformable {
-                    true => {
-                        let reuse = world.animator.spare.get_mut(&(model_id, mi, pi)).and_then(Vec::pop);
-                        match reuse {
-                            Some(m) => m,
-                            None => {
-                                let data = world.assets.mesh(p.mesh).cloned().unwrap_or_default();
-                                let source = world.assets.mesh_source(p.mesh).clone();
-                                world.assets.add_mesh_with_source(data, source)
-                            }
-                        }
-                    }
-                    false => p.mesh,
-                };
+                let mesh = if deformable { deformed_mesh(world, (model_id, mi, pi), p.mesh) } else { p.mesh };
                 world.set_mesh(target, mesh);
                 world.scene[target].material = material.unwrap_or(p.material);
                 if !deformable {
@@ -515,12 +522,7 @@ pub fn update(world: &mut World, dt: f32) {
     // Forget destroyed instances (keep their mesh copies for reuse).
     let dead: Vec<ObjectId> = world.animator.instances.keys().copied().filter(|&r| !world.scene.contains(r)).collect();
     for r in dead {
-        if let Some(inst) = world.animator.instances.remove(&r) {
-            for p in inst.parts {
-                world.animator.gpu_jobs.remove(&p.object);
-                world.animator.spare.entry((inst.model, p.mesh_index, p.prim)).or_default().push(p.mesh);
-            }
-        }
+        world.animator.remove_object(r);
     }
     let roots: Vec<ObjectId> = world.animator.instances.keys().copied().collect();
     let mut fired = Vec::new();
@@ -860,6 +862,9 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool, dt: f
     let mut jobs = Vec::new();
     let mut gpu_jobs = Vec::new();
     for p in &parts {
+        if !world.scene.contains(p.object) {
+            continue;
+        }
         let mut joints = p.skin.map(|skin| {
             let skin = &model.skins[skin];
             let inv_node = world.scene.world_matrix(p.node_object).inverse();
@@ -1212,9 +1217,7 @@ fn attach_as(world: &mut World, root: ObjectId, path: &str) -> bool {
                 world.scene.children(nodes[n]).into_iter().find(|c| world.scene.get(*c).is_some_and(|o| o.name == name))
             };
             let Some(object) = object.filter(|o| world.scene.get(*o).is_some_and(|o| o.mesh.is_some())) else { continue };
-            let data = world.assets.mesh(p.mesh).cloned().unwrap_or_default();
-            let source = world.assets.mesh_source(p.mesh).clone();
-            let mesh = world.assets.add_mesh_with_source(data, source);
+            let mesh = deformed_mesh(world, (model_id, mi, pi), p.mesh);
             world.set_mesh(object, mesh);
             parts.push(SkinnedPart {
                 object,
@@ -1479,6 +1482,64 @@ fn nlerp(a: Quat, b: Quat, k: f32) -> Quat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rig_world() -> (World, ModelId) {
+        let mut world = World::new();
+        world.assets.root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ragdoll-demo/assets");
+        let model = world.assets.load_model("rig.glb").unwrap();
+        (world, model)
+    }
+
+    #[test]
+    fn destroying_a_model_subtree_recycles_its_mesh_and_cancels_skinning() {
+        let (mut world, model) = rig_world();
+        world.gpu_skinning = true;
+        world.gpu_skinning_max_bytes = u64::MAX;
+        world.gpu_skinning_max_workgroups = u32::MAX;
+        let mut first_mesh = None;
+        for _ in 0..8 {
+            let parent = world.spawn_empty();
+            let root = spawn_model(&mut world, model, None).unwrap();
+            world.scene.set_parent(root, Some(parent)).unwrap();
+            let part = &world.animator.instances[&root].parts[0];
+            assert!(world.animator.gpu_jobs.contains_key(&part.object));
+            assert_eq!(part.mesh, *first_mesh.get_or_insert(part.mesh));
+            assert!(world.destroy_object(parent));
+            assert!(world.animator.instances.is_empty());
+            assert!(world.animator.gpu_jobs.is_empty());
+        }
+        free_model(&mut world, model).unwrap();
+        assert_eq!(world.assets.mesh_bytes(), 0);
+    }
+
+    #[test]
+    fn a_detached_part_keeps_its_mesh_until_it_is_destroyed() {
+        let (mut world, model) = rig_world();
+        let root = spawn_model(&mut world, model, None).unwrap();
+        let part = world.animator.instances[&root].parts[0].clone();
+        world.scene.set_parent(part.object, None).unwrap();
+        assert!(world.destroy_object(root));
+        let other = spawn_model(&mut world, model, None).unwrap();
+        assert_ne!(world.animator.instances[&other].parts[0].mesh, part.mesh);
+        assert!(world.destroy_object(other));
+        assert!(free_model(&mut world, model).is_err());
+        assert!(world.destroy_object(part.object));
+        free_model(&mut world, model).unwrap();
+        assert_eq!(world.assets.mesh_bytes(), 0);
+    }
+
+    #[test]
+    fn deleting_one_skinned_part_does_not_queue_it_again() {
+        let (mut world, model) = rig_world();
+        world.gpu_skinning = true;
+        world.gpu_skinning_max_bytes = u64::MAX;
+        world.gpu_skinning_max_workgroups = u32::MAX;
+        let root = spawn_model(&mut world, model, None).unwrap();
+        let part = world.animator.instances[&root].parts[0].object;
+        assert!(world.destroy_object(part));
+        skin(&mut world, root);
+        assert!(!world.animator.gpu_jobs.contains_key(&part));
+    }
 
     #[test]
     fn clip_markers_follow_loops_and_reverse_time() {

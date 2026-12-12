@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use engine::doc::{Environment, FileKind, FileNode, PrefabInstance, SceneFile, capture, instantiate};
 use engine::file_tx::{self, Revision};
 use engine::{
-    Applied, CameraNode, Color, Command, History, Light, MeshDoc, MeshSource, MeshState, NodeDoc, NodeId, ObjectId, Quat, SceneDoc, Vec3,
-    World,
+    Applied, CameraNode, Color, Command, ComponentState, History, Light, MeshDoc, MeshSource, MeshState, NodeDoc, NodeId, ObjectId, Quat,
+    SceneDoc, Vec3, World,
 };
 use spark_reflect::Value;
 use spark_scene::{FsLoader, PrefabSource, ReloadReport, collapse, expand_named, load_scene, reload_prefabs_with, to_string};
@@ -174,8 +174,7 @@ pub struct SceneDocument {
     /// Members of prefab instances -> their root, for the revision it was built at ([`SceneDocument::prefab_role`]).
     member_of: std::cell::RefCell<(Option<u64>, HashMap<NodeId, NodeId>)>,
     selection: Vec<NodeId>,
-    /// Every prefab instance this document has seen, by root id: an undo that brings an instance back finds its
-    /// registration here (the world forgets instances whose root is gone).
+    /// Baselines for hot reload, including instances only in history. A matching id does not imply membership.
     instances: HashMap<NodeId, PrefabInstance>,
     /// Prefab versions used to build the current world, retained until reload.
     prefab_loader: FsLoader,
@@ -502,19 +501,9 @@ impl SceneDocument {
         }
     }
 
-    /// After the world changed: instances that came back (an undo of a delete) are registered again, the selection
-    /// loses what is gone.
+    /// After the world changed: the selection loses what is gone. Registration is part of the edit itself.
     fn after_change(&mut self) {
         self.revision += 1;
-        let back: Vec<(NodeId, PrefabInstance)> = self
-            .instances
-            .iter()
-            .filter(|(root, _)| self.world.find_node(root).is_some() && self.world.prefab_instance(root).is_none())
-            .map(|(r, i)| (r.clone(), i.clone()))
-            .collect();
-        for (root, inst) in back {
-            self.world.register_prefab_instance(root, inst);
-        }
         let world = &self.world;
         self.selection.retain(|id| world.find_node(id).is_some());
         // What no undo or redo can bring back is forgotten (a long session of placing and deleting prefabs).
@@ -872,7 +861,8 @@ impl SceneDocument {
             return Err(e);
         }
         let mut cmds = Vec::new();
-        let mut originals: Vec<Vec<NodeId>> = Vec::new();
+        let mut roots = Vec::new();
+        let mut reserved = HashSet::new();
         let mut taken: HashSet<String> = self.world.scene.iter().map(|(_, o)| o.name.clone()).collect();
         // Where every original sits among its siblings, before anything is inserted.
         let place = |doc: &Self, id: &NodeId| -> (Option<NodeId>, Option<usize>) {
@@ -888,9 +878,9 @@ impl SceneDocument {
         for (n, id) in tops.iter().enumerate() {
             let oid = self.object(id).ok_or_else(|| format!("no node '{id}'"))?;
             let mut copy = self.world.capture(oid);
-            let mut ids_in_order = Vec::new();
-            strip_ids(&mut copy, &mut ids_in_order);
-            originals.push(ids_in_order);
+            let mut map = HashMap::new();
+            remap_copy(&mut copy, &mut self.world, &mut reserved, &mut map);
+            roots.push(map[id].clone());
             copy.name = self.unique_name_among(&copy.name, &taken);
             taken.insert(copy.name.clone());
             // Right after the original. A copy inserted earlier in front of it (same parent, smaller index) moved the
@@ -899,29 +889,16 @@ impl SceneDocument {
             let shift = places[..n].iter().filter(|(p, i)| *p == parent && *i < at).count();
             let index = at.map(|i| i + 1 + shift);
             cmds.push(Command::Spawn { subtree: SceneDoc::new(copy), parent, index });
-        }
-        let changed = self.apply(Command::Batch(cmds))?;
-        // `changed` lists the created ids subtree by subtree, each in the order the originals were captured.
-        let mut roots = Vec::new();
-        let mut at = 0;
-        for old in &originals {
-            let new = &changed[at..(at + old.len()).min(changed.len())];
-            at += old.len();
-            let Some(new_root) = new.first() else { continue };
-            roots.push(new_root.clone());
-            if let Some(inst) = self.world.prefab_instance(&old[0]).cloned() {
-                let map: HashMap<&NodeId, &NodeId> = old.iter().zip(new).collect();
-                let members = inst.members.iter().filter_map(|(p, w)| map.get(w).map(|n| (p.clone(), (*n).clone()))).collect();
-                let replaced_components = inst
-                    .replaced_components
-                    .into_iter()
-                    .filter_map(|(id, names)| map.get(&id).map(|new| ((*new).clone(), names)))
-                    .collect();
-                let copy = PrefabInstance { path: inst.path, members, replaced_components };
-                self.world.register_prefab_instance(new_root.clone(), copy.clone());
-                self.instances.insert(new_root.clone(), copy);
+            if let Some(inst) = self.world.prefab_instance(id) {
+                let members = inst.members.iter().filter_map(|(p, w)| map.get(w).map(|n| (p.clone(), n.clone()))).collect();
+                let replaced_components =
+                    inst.replaced_components.iter().filter_map(|(id, names)| map.get(id).map(|new| (new.clone(), names.clone()))).collect();
+                let copy = PrefabInstance { path: inst.path.clone(), members, replaced_components };
+                cmds.push(Command::Restore { node: map[id].clone(), state: ComponentState::Prefab(Some(copy)) });
             }
         }
+        self.apply(Command::Batch(cmds))?;
+        self.remember_instances();
         self.selection = roots.clone();
         Ok(roots)
     }
@@ -1266,16 +1243,17 @@ impl SceneDocument {
         let unique = self.unique_name_except(&self.world.scene[oid].name.clone(), oid);
         self.world.scene[oid].name = unique;
         let subtree = self.world.capture(oid);
-        // The registration of the instance is kept by the document; the spawn below brings it back.
-        self.remember_instances();
+        let instance = self.world.prefab_instance(&id).cloned();
         self.world.apply(&done.undo).map_err(|e| e.to_string())?;
         if let Some(p) = parent_oid
             && !self.world.scene.contains(p)
         {
             return Err(format!("prefab '{prefab}': the parent is gone"));
         }
-        self.apply(Command::Spawn { subtree: SceneDoc::new(subtree), parent: parent.cloned(), index: None })
-            .map_err(|e| format!("prefab '{prefab}': {e}"))?;
+        let spawn = Command::Spawn { subtree: SceneDoc::new(subtree), parent: parent.cloned(), index: None };
+        let register = Command::Restore { node: id.clone(), state: ComponentState::Prefab(instance) };
+        self.apply(Command::Batch(vec![spawn, register])).map_err(|e| format!("prefab '{prefab}': {e}"))?;
+        self.remember_instances();
         self.warnings.extend(done.warnings);
         self.selection = vec![id.clone()];
         Ok(id)
@@ -1303,11 +1281,15 @@ pub fn euler_degrees(q: Quat) -> Value {
     Value::Vec3([x.to_degrees(), y.to_degrees(), z.to_degrees()])
 }
 
-/// Removes the ids of a captured subtree (a copy gets new ones) and lists them in spawn order.
-fn strip_ids(n: &mut NodeDoc, out: &mut Vec<NodeId>) {
-    out.extend(n.id.take());
+/// Assign the copy's ids before recording it so its registration can travel in the same undo step.
+fn remap_copy(n: &mut NodeDoc, world: &mut World, reserved: &mut HashSet<NodeId>, map: &mut HashMap<NodeId, NodeId>) {
+    let id = world.fresh_node_id(&|id| reserved.contains(id));
+    reserved.insert(id.clone());
+    if let Some(old) = n.id.replace(id.clone()) {
+        map.insert(old, id);
+    }
     for c in &mut n.children {
-        strip_ids(c, out);
+        remap_copy(c, world, reserved, map);
     }
 }
 
@@ -1665,6 +1647,32 @@ mod tests {
         assert_eq!(doc.selection(), &[ids[2].clone()], "without a primary a range is one node");
         doc.set_selection(vec![ids[0].clone(), ids[0].clone(), NodeId::new("nope").unwrap()]);
         assert_eq!(doc.selection(), &[ids[0].clone()]);
+    }
+
+    #[test]
+    fn plain_spawn_reusing_a_deleted_instance_id_stays_plain_through_history() {
+        let game = Game::new(&[("prefabs/door.prefab", DOOR)]);
+        let mut doc = SceneDocument::new_scene(&game.0, &game.path("level.scene"));
+        let id = doc.instantiate_prefab("prefabs/door.prefab", None, Vec3::ZERO).unwrap();
+        doc.delete(std::slice::from_ref(&id)).unwrap();
+        let plain = NodeDoc { id: Some(id.clone()), ..NodeDoc::named("Plain") };
+        doc.apply(Command::Spawn { subtree: SceneDoc::new(plain), parent: None, index: None }).unwrap();
+        assert_eq!(doc.prefab_role(&id), None);
+        assert!(!doc.file_text().unwrap().0.contains("door.prefab"));
+        let plain_object = doc.object(&id).unwrap();
+        let path = game.path("prefabs/door.prefab");
+        std::fs::write(&path, DOOR.replace("Leaf", "Updated")).unwrap();
+        let report = doc.reload_prefab_dependencies(&[path].into());
+        assert!(report.errors.is_empty() && report.instances.is_empty() && !report.files.is_empty(), "{report:?}");
+        assert_eq!(doc.object(&id), Some(plain_object), "reload must not replace the ordinary node");
+        doc.undo().unwrap();
+        doc.undo().unwrap();
+        assert_eq!(names(&doc), "Door(Updated)");
+        assert!(doc.file_text().unwrap().0.contains("door.prefab"));
+        doc.redo().unwrap();
+        doc.redo().unwrap();
+        assert_eq!(doc.prefab_role(&id), None);
+        assert_eq!(names(&doc), "Plain");
     }
 
     #[test]

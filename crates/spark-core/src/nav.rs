@@ -100,6 +100,7 @@ pub fn go_on(
     let from = feet(world, id);
     match world.nav.route(from, target, mode) {
         Some((path, steps)) => {
+            let arrived = path.is_empty();
             world.nav.agents.insert(
                 id,
                 Agent {
@@ -117,7 +118,7 @@ pub fn go_on(
                     stuck: 0.0,
                     patience: 1.0,
                     replan: false,
-                    arrived: false,
+                    arrived,
                 },
             );
             true
@@ -219,6 +220,19 @@ fn choose_velocity(preferred: Vec3, here: Vec3, agents: &[Body], horizon: f32) -
     best.or(fallback).map_or(Vec3::ZERO, |b| b.1)
 }
 
+/// A failed replan is a pause, not an arrival. Keep the target so opening a door or restoring a
+/// link can restart this agent, without searching for an impossible route on every fixed step.
+fn replan(nav: &Nav, agent: &mut Agent, here: Vec3) {
+    let route = nav.route(here, agent.target, agent.mode);
+    agent.replan = false;
+    agent.next = 0;
+    agent.arrived = route.as_ref().is_some_and(|(path, _)| path.is_empty());
+    (agent.path, agent.steps) = route.unwrap_or_default();
+    if !agent.walking() {
+        agent.velocity = Vec3::ZERO;
+    }
+}
+
 /// Moves the agents by one fixed step.
 pub fn update(world: &mut World, dt: f32) {
     if dt <= 0.0 {
@@ -256,18 +270,10 @@ pub fn update(world: &mut World, dt: f32) {
     for (i, (id, a)) in agents.iter_mut().enumerate() {
         let here = places[i].1;
         if a.replan {
-            a.replan = false;
-            match world.nav.route(here, a.target, a.mode) {
-                Some((path, steps)) => {
-                    a.path = path;
-                    a.steps = steps;
-                }
-                None => {
-                    a.path.clear();
-                    a.steps.clear();
-                }
-            }
-            a.next = 0;
+            replan(&world.nav, a, here);
+        }
+        if !a.walking() {
+            continue;
         }
         while let Some(corner) = a.path.get(a.next) {
             let last = a.next + 1 == a.path.len();
@@ -287,6 +293,7 @@ pub fn update(world: &mut World, dt: f32) {
         }
         let Some(corner) = a.path.get(a.next) else {
             a.arrived = true;
+            a.velocity = Vec3::ZERO;
             continue;
         };
         a.arrived = false;
@@ -358,11 +365,7 @@ pub fn update(world: &mut World, dt: f32) {
         if a.stuck > a.patience {
             a.stuck = 0.0;
             a.patience = (a.patience * 2.0).min(8.0);
-            if let Some((path, steps)) = world.nav.route(here, a.target, a.mode) {
-                a.path = path;
-                a.steps = steps;
-                a.next = 0;
-            }
+            replan(&world.nav, a, here);
         }
     }
     world.nav.agents = agents;
@@ -536,6 +539,65 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_door_pauses_walkers_without_reporting_arrival_and_reopens() {
+        for mode in [NavMode::Grid, NavMode::Mesh] {
+            let mut w = World::new();
+            let g = grid(&[".........."]);
+            match mode {
+                NavMode::Grid => w.nav.set_grid(g),
+                NavMode::Mesh => w.nav.set_mesh(NavMesh::from_grid(&g, &[], &[], |_, _| true).unwrap()),
+            }
+            let walker = w.spawn_empty();
+            w.scene[walker].transform.position = p(0.5, 0.5);
+            let goal = p(9.5, 0.5);
+            assert!(go(&mut w, walker, goal, 3.0, 0.2, 0.1, false));
+            update(&mut w, 0.1);
+            let before = w.scene.world_position(walker);
+            let door = w.spawn_empty();
+            w.scene[door].transform.position = p(4.5, 0.5);
+            w.nav.obstacle(door, Obstacle { carve: true, radius: 0.1 });
+            for _ in 0..5 {
+                update(&mut w, 0.1);
+                let agent = w.nav.agent(walker).unwrap();
+                assert!(!agent.arrived() && !agent.walking(), "{mode:?}: {agent:?}");
+                assert_eq!(agent.velocity, Vec3::ZERO);
+                assert_eq!(w.scene.world_position(walker), before);
+            }
+            assert!(w.nav.remove_obstacle(door));
+            for _ in 0..50 {
+                update(&mut w, 0.1);
+            }
+            let agent = w.nav.agent(walker).unwrap();
+            assert!(agent.arrived() && !agent.walking(), "{mode:?}: {agent:?}");
+            assert!(w.scene.world_position(walker).distance(goal) <= 0.31);
+        }
+    }
+
+    #[test]
+    fn unlink_invalidates_a_planned_crossing_and_a_new_link_resumes_it() {
+        let mut w = World::new();
+        w.nav.set_grid(grid(&["....###...."]));
+        let bridge = NavLink { from: p(3.5, 0.5), to: p(7.5, 0.5), bidirectional: true, cost: 1.0 };
+        let old = w.nav.add_link(bridge).unwrap();
+        let walker = w.spawn_empty();
+        let start = p(0.5, 0.5);
+        w.scene[walker].transform.position = start;
+        assert!(go(&mut w, walker, p(10.5, 0.5), 2.5, 0.2, 0.1, false));
+        assert!(w.nav.remove_link(old));
+        for _ in 0..100 {
+            update(&mut w, 0.05);
+        }
+        assert_eq!(w.scene.world_position(walker), start);
+        assert!(w.nav.take_traversals().is_empty());
+        let new = w.nav.add_link(bridge).unwrap();
+        for _ in 0..100 {
+            update(&mut w, 0.05);
+        }
+        assert!(w.nav.agent(walker).unwrap().arrived());
+        assert_eq!(w.nav.take_traversals(), [Traversal { agent: walker, link: new }]);
+    }
+
+    #[test]
     fn a_runtime_link_joins_two_islands_and_reports_the_traversal() {
         let mut w = World::new();
         w.nav.grid = grid(&["....#....."]);
@@ -659,6 +721,25 @@ mod mesh_tests {
             }
             assert!(w.nav.agent(id).unwrap().arrived());
             assert!(w.scene.world_position(id).distance(p(6.4, 0.5)) < 0.05);
+        }
+
+        #[test]
+        fn a_carved_link_endpoint_disables_the_link_not_the_carve() {
+            let g = grid(&["..###.."]);
+            let (a, b) = (p(1.5, 0.5), p(5.5, 0.5));
+            let link = NavLink { from: a, to: b, bidirectional: false, cost: 1.0 };
+            let bad = NavLink { from: p(-4.0, 0.5), ..link };
+            assert!(NavMesh::from_grid(&g, &[], &[bad], |_, _| true).is_err(), "initial bake still validates links");
+            let mut mesh = NavMesh::from_grid(&g, &[], &[link], |_, _| true).unwrap();
+            assert!(mesh.path(a, b).is_some());
+            let span = (Vec3::new(0.0, -1.0, 0.0), Vec3::new(2.0, 1.0, 1.0));
+            assert!(mesh.apply_carves(&[span], span));
+            assert_eq!(mesh.polygons().len(), 1);
+            assert_eq!(mesh.nearest(a, 0.01), None);
+            assert!(mesh.path(a, b).is_none());
+            assert!(mesh.apply_carves(&[], span));
+            assert_eq!(mesh.path(a, b).unwrap(), [a, b]);
+            assert!(mesh.path(b, a).is_none());
         }
 
         #[test]

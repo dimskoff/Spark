@@ -176,12 +176,20 @@ fn node_to_json(n: &NodeDoc) -> Json {
     o.material = n.material;
     o.body = n.body.clone();
     o.body2d = n.body2d.clone();
+    o.vehicle = n.vehicle.clone();
+    o.cloth = n.cloth.clone();
     o.light = n.light;
-    // The emitter is a node component like the others: without it here a spawned emitter (or a captured subtree,
-    // which the inverse of a delete carries) would lose its particles on the way through JSON.
     o.emitter = n.emitter;
-    // Same for the animator: it is plain data (no handles), so the registry writes it out whole.
+    o.trail = n.trail;
+    o.spline = n.spline.clone();
     o.animator = n.animator.clone();
+    o.decal = n.decal.clone();
+    o.reflection_probe = n.reflection_probe;
+    o.camera_rig = n.camera_rig;
+    o.destructible = n.destructible.clone();
+    o.terrain_spec = n.terrain_spec.clone();
+    o.nav_agent = n.nav_agent.clone();
+    o.nav_obstacle = n.nav_obstacle.clone();
     let mut comps = Map::new();
     if let Some(c) = &n.camera {
         comps.insert("camera".into(), value_to_json(&spark_reflect::Reflect::to_value(c)));
@@ -193,9 +201,9 @@ fn node_to_json(n: &NodeDoc) -> Json {
         if c.name != "mesh"
             && let Some(v) = (c.get)(&o)
         {
-            // The texture of an emitter is a runtime handle, and a handle cannot be made from a value: JSON carries
-            // the project path as the property command `set particles.texture` instead, so the handle stays out.
-            let v = if c.name == "particles" { strip_transient(c.info(), v, false) } else { v };
+            // Local texture handles cannot be reconstructed on another host. Use a project path with
+            // `set particles.texture` or `set trail.texture` after spawning.
+            let v = if matches!(c.name, "particles" | "trail") { strip_transient(c.info(), v, false) } else { v };
             comps.insert(c.name.to_string(), value_to_json(&v));
         }
     }
@@ -247,6 +255,14 @@ fn file_form_mesh(v: Value) -> Value {
     }
     let fields = pairs.iter().filter(|(k, _)| k != "primitive").cloned().collect();
     Value::Enum { variant: variant.clone(), fields }
+}
+
+fn opt_array_field<'a>(m: &'a Map<String, Json>, key: &str, at: &str) -> Res<Option<&'a [Json]>> {
+    match m.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Array(items)) => Ok(Some(items)),
+        Some(_) => Err(JsonError::new("bad_command", &join(at, key), "expected an array or null")),
+    }
 }
 
 fn node_from_json(j: &Json, at: &str) -> Res<NodeDoc> {
@@ -306,24 +322,40 @@ fn node_from_json(j: &Json, at: &str) -> Res<NodeDoc> {
     n.material = o.material;
     n.body = o.body;
     n.body2d = o.body2d;
+    n.vehicle = o.vehicle;
+    n.cloth = o.cloth;
     n.light = o.light;
     n.emitter = o.emitter;
+    n.trail = o.trail;
+    n.spline = o.spline;
+    n.decal = o.decal;
+    n.reflection_probe = o.reflection_probe;
+    n.camera_rig = o.camera_rig;
+    n.destructible = o.destructible;
+    n.terrain_spec = o.terrain_spec;
+    n.nav_agent = o.nav_agent;
+    n.nav_obstacle = o.nav_obstacle;
+    let levels = opt_array_field(m, "lod", at)?;
+    if levels.is_some() && mesh.is_none() {
+        return Err(JsonError::new("bad_command", &join(at, "lod"), "lod requires a base mesh in components.mesh"));
+    }
     if let Some(mesh) = mesh {
         let mut lod = Vec::new();
-        if let Some(Json::Array(levels)) = m.get("lod") {
+        if let Some(levels) = levels {
             for (i, l) in levels.iter().enumerate() {
                 let lat = format!("{at}.lod[{i}]");
                 let d = l
                     .get("distance")
                     .and_then(Json::as_f64)
-                    .ok_or_else(|| JsonError::new("bad_command", &lat, "`distance` is a number"))?;
+                    .filter(|d| (0.0..=f64::from(f32::MAX)).contains(d))
+                    .ok_or_else(|| JsonError::new("bad_command", &join(&lat, "distance"), "expected a non-negative finite f32"))?;
                 let src = l.get("mesh").ok_or_else(|| JsonError::new("bad_command", &lat, "missing `mesh`"))?;
                 lod.push((d as f32, mesh_doc(src, &format!("{lat}.mesh"))?));
             }
         }
         n.mesh = Some(MeshState { mesh, lod });
     }
-    if let Some(Json::Array(kids)) = m.get("children") {
+    if let Some(kids) = opt_array_field(m, "children", at)? {
         for (i, k) in kids.iter().enumerate() {
             n.children.push(node_from_json(k, &format!("{at}.children[{i}]"))?);
         }
@@ -727,6 +759,91 @@ mod tests {
         assert!(e.message.contains("missing `value`"));
         let e = bad(r#"{"op":"spawn","node":{"components":{"bodyy":{}}}}"#);
         assert!(e.message.contains("did you mean body"), "{e}");
+    }
+
+    #[test]
+    fn spawn_keeps_authored_components_on_children_across_the_wire() {
+        let request = serde_json::json!({
+            "op": "spawn", "node": {"name": "Room", "children": [{
+                "name": "Anchor", "components": {
+                    "vehicle": {"engine_force": 3350.0, "wheels": [{"position": [1.25, 0, 0], "steer": true}]},
+                    "cloth": {"columns": 4, "rows": 3, "pins": [{"col": 2, "row": 1}]},
+                    "trail": {"width": 0.375, "length_seconds": 1.75},
+                    "spline": {"kind": "bezier", "points": [[0, 0, 0], [1, 2, 3], [4, 2, 0]]},
+                    "decal": {"texture": "marks/line.png"},
+                    "reflection_probe": {"resolution": 256, "update": "Always"},
+                    "camera_rig": {"distance": 9.5},
+                    "destructible": {"pieces": 18},
+                    "terrain": {"width": 128.0},
+                    "nav_agent": {"speed": 6.25},
+                    "nav_obstacle": {"carve": false}
+                }
+            }]}
+        });
+        let spawn = command_from_json(&request, &none).unwrap();
+        let received = round_trip(&spawn);
+        assert_eq!(received, spawn);
+        let mut world = spark_core::World::new();
+        world.apply(&received).unwrap();
+        let anchor = &world.scene[world.scene.find("Anchor").unwrap()];
+        let vehicle = anchor.vehicle.as_ref().unwrap();
+        assert_eq!(vehicle.tuning.engine_force, 3350.0);
+        assert!(vehicle.wheels[0].steer);
+        assert_eq!(vehicle.wheels[0].position, Vec3::new(1.25, 0.0, 0.0));
+        let cloth = anchor.cloth.as_ref().unwrap();
+        assert_eq!((cloth.columns, cloth.rows), (4, 3));
+        assert!(cloth.is_pinned(2, 1));
+        let trail = anchor.trail.unwrap();
+        assert_eq!((trail.width, trail.length_seconds), (0.375, 1.75));
+        let spline = anchor.spline.as_ref().unwrap();
+        assert_eq!(spline.kind.name(), "bezier");
+        assert_eq!(spline.points[1], Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(anchor.decal.as_ref().unwrap().texture, "marks/line.png");
+        let probe = anchor.reflection_probe.unwrap();
+        assert_eq!((probe.resolution, probe.update.as_str()), (256, "always"));
+        assert_eq!(anchor.camera_rig.unwrap().distance, 9.5);
+        assert_eq!(anchor.destructible.as_ref().unwrap().pieces, 18);
+        assert_eq!(anchor.terrain_spec.as_ref().unwrap().width, 128.0);
+        assert_eq!(anchor.nav_agent.as_ref().unwrap().speed, 6.25);
+        assert!(!anchor.nav_obstacle.as_ref().unwrap().carve);
+    }
+
+    #[test]
+    fn spawn_omits_local_trail_handles_but_keeps_the_ribbon() {
+        let mut node = NodeDoc::named("Ribbon");
+        node.trail = Some(spark_core::trail::TrailSpec { width: 0.625, texture: Some(spark_core::TextureId(7)), ..Default::default() });
+        let cmd = Command::Spawn { subtree: SceneDoc::new(node), parent: None, index: None };
+        let json = command_to_json(&cmd).unwrap();
+        assert!(json.pointer("/node/components/trail/texture").is_none());
+        let Command::Spawn { subtree, .. } = round_trip(&cmd) else { panic!() };
+        let trail = subtree.root.trail.unwrap();
+        assert_eq!(trail.width, 0.625);
+        assert_eq!(trail.texture, None);
+    }
+
+    #[test]
+    fn spawn_rejects_malformed_subtrees_instead_of_silently_truncating_them() {
+        use serde_json::json;
+        let mesh = json!({"primitive":"cube", "size":1.0});
+        let level = json!({"distance": 8, "mesh": mesh});
+        for (node, path) in [
+            (json!({"children": {}}), "node.children"),
+            (json!({"children":[{"name":"ok"}, {"children":false}]}), "node.children[1].children"),
+            (json!({"components":{"mesh":mesh}, "lod": level}), "node.lod"),
+            (json!({"lod":[]}), "node.lod"),
+            (json!({"children":[{"lod":[level]}]}), "node.children[0].lod"),
+            (json!({"components":{"mesh":mesh}, "lod":[{"distance":1e80, "mesh":mesh}]}), "node.lod[0].distance"),
+        ] {
+            let err = command_from_json(&json!({"op":"spawn", "node":node}), &none).unwrap_err();
+            assert_eq!(err.code, "bad_command", "{err}");
+            assert_eq!(err.path.as_deref(), Some(path), "{err}");
+        }
+        let nulls = json!({"op":"spawn", "node":{"children":null, "lod":null, "components":null}, "parent":null, "index":null});
+        assert_eq!(command_from_json(&nulls, &none).unwrap(), command_from_json(&json!({"op":"spawn", "node":{}}), &none).unwrap());
+        let valid = json!({"op":"spawn", "node":{"components":{"mesh":mesh}, "lod":[level], "children":[]}});
+        let cmd = command_from_json(&valid, &none).unwrap();
+        let Command::Spawn { subtree, .. } = round_trip(&cmd) else { panic!() };
+        assert_eq!(subtree.root.mesh.unwrap().lod[0].0, 8.0);
     }
 
     #[test]

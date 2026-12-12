@@ -555,41 +555,61 @@ impl RapierBackend {
     /// Only bodies at or above the old surface and below the new one move; one already above the new surface (in the
     /// air, on a platform) keeps its height.
     fn lift_bodies_on_raised_terrain(
-        &mut self,
-        world: &mut World,
-        terrain: u32,
-        size_x: f32,
-        size_z: f32,
-        resolution: usize,
-        heights: &[f32],
+        &self,
+        scene: &mut Scene,
+        old: &[f32],
+        terrain: &spark_core::Terrain,
+        lifted: &mut BTreeSet<ObjectId>,
     ) {
-        let Some(old) = self.terrain_heights.get(&terrain) else { return };
-        if old.len() != heights.len() {
+        if old.len() != terrain.heights().len() {
             return;
         }
-        let mut lifts = Vec::new();
+        let size = terrain.size();
+        // The script may have moved a body or its parent since the last step. Snapshot the scene
+        // positions before touching any transform; a dynamic child must not inherit the same lift twice.
+        let mut targets = Vec::new();
+        let mut raised = false;
         for (&id, e) in self.entries.iter() {
-            if e.kind != BodyKind::Dynamic || e.pos.x < -size_x * 0.5 || e.pos.x > size_x * 0.5 || e.pos.z < -size_z * 0.5 {
+            if e.kind != BodyKind::Dynamic || scene[id].body.as_ref().is_none_or(|b| b.kind != BodyKind::Dynamic) {
                 continue;
             }
-            if e.pos.z > size_z * 0.5 {
-                continue;
+            let mut target = scene.world_position(id);
+            let mut lift = false;
+            if target.x.abs() <= size.x * 0.5 && target.z.abs() <= size.y * 0.5 {
+                let before = terrain_height_at(old, size.x, size.y, terrain.resolution(), target.x, target.z);
+                let after = terrain.height(target.x, target.z);
+                if after > before + EPS && target.y >= before - 0.05 && target.y < after {
+                    target.y += after - before;
+                    lift = true;
+                    raised = true;
+                    lifted.insert(id);
+                }
             }
-            let before = terrain_height_at(old, size_x, size_z, resolution, e.pos.x, e.pos.z);
-            let after = terrain_height_at(heights, size_x, size_z, resolution, e.pos.x, e.pos.z);
-            if after > before + EPS && e.pos.y >= before - 0.05 && e.pos.y < after {
-                lifts.push((id, after - before));
+            let parent = scene[id].parent();
+            if lift || parent.is_some() {
+                let depth = std::iter::successors(parent, |&p| scene[p].parent()).count();
+                targets.push((depth, id, target));
             }
         }
-        for (id, rise) in lifts {
-            let Some(e) = self.entries.get_mut(&id) else { continue };
-            e.pos.y += rise;
-            let body = &mut self.world.bodies[e.body];
-            let mut pos = *body.position();
-            pos.translation.y += rise;
-            body.set_position(pos, true);
-            if let Some(o) = world.scene.get_mut(id) {
-                o.transform.position.y += rise;
+        if !raised {
+            return;
+        }
+        targets.sort_unstable_by_key(|&(depth, id, _)| (depth, id));
+        for (_, id, target) in targets {
+            let local = if let Some(p) = scene[id].parent() {
+                if scene.world_position(id).distance(target) <= EPS {
+                    continue;
+                }
+                let parent = scene.world_matrix(p);
+                if parent.determinant() == 0.0 {
+                    continue;
+                }
+                parent.inverse().transform_point3(target)
+            } else {
+                target
+            };
+            if local.is_finite() {
+                scene[id].transform.position = local;
             }
         }
     }
@@ -609,24 +629,22 @@ impl RapierBackend {
         }
         let filters = self.layer_filters(world)?;
 
-        for id in ids {
-            // A sculpted terrain is rebuilt before its collider is replaced: a body the old surface held would
-            // otherwise end up under the new surface, where a heightfield has no contact and lets it fall through the
-            // world. This runs before the scene borrow below so it may move those bodies.
-            if let Some(tid) = world.scene[id].terrain() {
-                let old_version = self.entries.get(&id).and_then(|e| e.key.terrain).map(|(_, version)| version);
-                let new_version = world.terrains.get(tid).map(|t| t.version());
-                if let (Some(old), Some(new)) = (old_version, new_version)
-                    && old != new
-                    && let Some(terrain) = world.terrains.get(tid)
-                {
-                    let size = terrain.size();
-                    let resolution = terrain.resolution();
-                    let heights = terrain.heights().to_vec();
-                    self.lift_bodies_on_raised_terrain(world, tid.0, size.x, size.y, resolution, &heights);
-                    self.terrain_heights.insert(tid.0, heights);
+        // Apply sculpted terrain before syncing *any* body: a child or collider can precede
+        // the terrain in object order. The normal pose sync then preserves velocities and joints.
+        let mut lifted = BTreeSet::new();
+        for (tid, terrain) in world.terrains.iter() {
+            let Some(id) = terrain.collider_object() else { continue };
+            if let Some((old_id, version)) = self.entries.get(&id).and_then(|e| e.key.terrain)
+                && old_id == tid.0
+                && version != terrain.version()
+            {
+                if let Some(old) = self.terrain_heights.get(&tid.0) {
+                    self.lift_bodies_on_raised_terrain(&mut world.scene, old, terrain, &mut lifted);
                 }
+                self.terrain_heights.insert(tid.0, terrain.heights().to_vec());
             }
+        }
+        for id in ids {
             let o = &world.scene[id];
             let local = o.parent().is_none().then_some(o.transform);
             let body = o.body.as_ref().expect("filtered");
@@ -703,7 +721,8 @@ impl RapierBackend {
                     e.config = config;
                 }
                 let moved = pos.distance(sv(rb.translation())) > EPS || turned(rot, sq(*rb.rotation()));
-                if body.kind == BodyKind::Dynamic && pos.distance(sv(rb.translation())) > EPS && !o.is_transient() {
+                if body.kind == BodyKind::Dynamic && pos.distance(sv(rb.translation())) > EPS && !o.is_transient() && !lifted.contains(&id)
+                {
                     let frame = world.time.frame;
                     if !e.warned_teleport && e.last_teleport_frame.is_some_and(|last| frame > last && frame - last == 1) {
                         log::warn!(
@@ -1125,6 +1144,7 @@ impl PhysicsBackend for RapierBackend {
         self.joints.clear();
         self.error = None;
         self.entries.clear();
+        self.terrain_heights.clear();
     }
 
     fn move_character(&self, id: ObjectId, position: Vec3, rotation: Quat, desired: Vec3, dt: f32) -> Option<CharacterMove> {
@@ -1417,6 +1437,60 @@ mod tests {
         }
         let y = world.scene[ball].transform.position.y;
         assert!((y - 5.5).abs() < 0.35, "the ball rests on the 5 m plateau (y = {y})");
+    }
+
+    #[test]
+    fn sculpt_sync_uses_current_world_poses_before_moving_a_body_hierarchy() {
+        for terrain_first in [true, false] {
+            let mut world = World::new();
+            let texture = world.assets.add_texture(spark_core::ImageData::solid(spark_core::Color::WHITE));
+            let create = |world: &mut World| {
+                world.create_terrain(spark_core::TerrainSpec::flat(spark_core::Vec2::new(32.0, 32.0), 33, 10.0, texture)).unwrap()
+            };
+            let terrain = terrain_first.then(|| create(&mut world));
+            let frame = world.spawn_empty();
+            world.scene[frame].transform.rotation = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+            world.scene[frame].transform.scale = Vec3::splat(2.0);
+            // Local +X is world +Y, twice as far. Spawn a child before its dynamic parent.
+            let rider = world.spawn_empty();
+            let carrier = world.spawn_empty();
+            let airborne = world.spawn_empty();
+            let marker = world.spawn_empty();
+            let terrain = terrain.unwrap_or_else(|| create(&mut world));
+            for (id, parent, x) in [(carrier, frame, 0.25), (rider, carrier, 0.75), (airborne, carrier, 1.5)] {
+                world.scene.set_parent(id, Some(parent)).unwrap();
+                world.scene[id].transform.position = Vec3::X * x;
+                world.scene[id].body = Some(Body { shape: Shape::Sphere { radius: 0.25 }, ..Body::dynamic() });
+            }
+            world.scene.set_parent(marker, Some(carrier)).unwrap();
+            world.scene[marker].transform.position = Vec3::Z;
+            let body = world.scene[rider].body.as_mut().unwrap();
+            body.velocity = Vec3::X;
+            body.angular_velocity = Vec3::Y;
+            body.angular_damping = 0.0;
+            world.physics_mut().gravity = Vec3::ZERO;
+            world.physics_mut().set_backend(Box::new(RapierBackend::new()));
+            spark_core::physics::sync(&mut world).unwrap();
+
+            // In the same frame, teleport one body above the new surface and raise the others by 6 m.
+            world.scene[airborne].transform.position = Vec3::X * 4.75;
+            world.set_terrain_height(terrain, 0.0, 0.0, 8.0, 6.0).unwrap();
+            spark_core::physics::sync(&mut world).unwrap();
+            for (id, height) in [(carrier, 6.5), (rider, 8.0), (airborne, 10.0)] {
+                let expected = Vec3::Y * height;
+                let actual = world.scene.world_position(id);
+                assert!(actual.distance(expected) < 1e-3, "expected {expected:?}, got {actual:?}");
+                let hit = world.physics().raycast(expected - Vec3::X * 2.0, Vec3::X, 4.0, None).unwrap();
+                assert_eq!(hit.object, id);
+                assert!((hit.distance - 1.5).abs() < 1e-3);
+            }
+            assert_eq!(world.scene[marker].transform.position, Vec3::Z);
+            assert!(world.scene.world_position(marker).distance(Vec3::new(0.0, 6.5, 2.0)) < 1e-3);
+            spark_core::physics::step(&mut world, 1.0 / 60.0).unwrap();
+            let body = world.scene[rider].body.as_ref().unwrap();
+            assert!(body.velocity.distance(Vec3::X) < 1e-3);
+            assert!(body.angular_velocity.distance(Vec3::Y) < 1e-3);
+        }
     }
 
     #[test]

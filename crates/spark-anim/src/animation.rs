@@ -257,9 +257,16 @@ pub struct GpuSkinJob {
 }
 
 impl Animator {
+    /// Retire the instance now, while we still know which copies belong to its model.
+    /// An individual part may also disappear before the rest of the instance.
     pub fn remove_object(&mut self, id: ObjectId) {
-        self.instances.remove(&id);
         self.gpu_jobs.remove(&id);
+        if let Some(instance) = self.instances.remove(&id) {
+            for part in instance.parts {
+                self.gpu_jobs.remove(&part.object);
+                self.spare.entry((instance.model, part.mesh_index, part.prim)).or_default().push(part.mesh);
+            }
+        }
     }
     pub fn clear(&mut self) {
         self.instances.clear();

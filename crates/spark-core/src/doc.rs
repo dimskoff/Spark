@@ -170,11 +170,38 @@ pub struct PrefabInstance {
 #[derive(Clone, Debug, Default)]
 pub struct PrefabTable {
     map: HashMap<NodeId, PrefabInstance>,
+    /// World node -> instance root. A reused id must not inherit the previous object's membership.
+    owners: HashMap<NodeId, NodeId>,
 }
 
 impl PrefabTable {
     pub(crate) fn clear(&mut self) {
         self.map.clear();
+        self.owners.clear();
+    }
+
+    pub(crate) fn remove(&mut self, root: &NodeId) -> Option<PrefabInstance> {
+        let instance = self.map.remove(root)?;
+        for (_, id) in &instance.members {
+            self.owners.remove(id);
+        }
+        Some(instance)
+    }
+
+    pub(crate) fn forget(&mut self, id: &NodeId) {
+        let Some(root) = self.owners.remove(id) else { return };
+        if root == *id {
+            self.remove(id);
+        } else if let Some(instance) = self.map.get_mut(&root) {
+            instance.members.retain(|(_, member)| member != id);
+            instance.replaced_components.remove(id);
+        }
+    }
+
+    /// Snapshot affected instances once per deletion, before any part of the subtree disappears.
+    pub(crate) fn affected<'a>(&'a self, ids: &'a [NodeId]) -> impl Iterator<Item = &'a NodeId> {
+        let mut seen = HashSet::new();
+        ids.iter().filter_map(|id| self.owners.get(id)).filter(move |root| seen.insert(*root))
     }
 }
 
@@ -184,8 +211,13 @@ impl World {
         if self.prefabs.map.len() > 32 {
             let dead: Vec<NodeId> = self.prefabs.map.keys().filter(|k| self.find_node(k).is_none()).cloned().collect();
             for k in dead {
-                self.prefabs.map.remove(&k);
+                self.prefabs.remove(&k);
             }
+        }
+        self.prefabs.remove(&root);
+        for (_, id) in &instance.members {
+            self.prefabs.forget(id);
+            self.prefabs.owners.insert(id.clone(), root.clone());
         }
         self.prefabs.map.insert(root, instance);
     }
@@ -424,6 +456,16 @@ fn take_asset_path(v: &mut Value, field: &str) -> Option<String> {
         path.is_none()
     });
     path
+}
+
+/// Only these components keep a texture handle at runtime. Authored fields
+/// such as decal.texture are plain strings and must survive normalization
+/// directly, not reappear as a duplicate field after the default value.
+fn take_texture_path(component: &str, value: &mut Value) -> Option<String> {
+    match component {
+        "particles" | "trail" => take_asset_path(value, "texture"),
+        _ => None,
+    }
 }
 
 /// Takes the assets given as paths ([`MATERIAL_ASSETS`]) out of a material value: the typed [`Material`] holds handles.
@@ -710,7 +752,7 @@ pub fn normalize_component(name: &str, v: &Value) -> Result<Value, ComponentErro
     if name == "material" {
         paths.extend(take_material_paths(&mut v).into_iter().map(|(f, p)| (f.to_string(), p)));
     }
-    if let Some(p) = take_asset_path(&mut v, "texture") {
+    if let Some(p) = take_texture_path(name, &mut v) {
         paths.push(("texture".to_string(), p));
     }
     let res = if info.required { (info.set)(&mut o, "", v) } else { (info.add)(&mut o, Some(&v)) };
@@ -1073,15 +1115,25 @@ fn build_staged(
         RootPlacement::InPlace => in_place_steps(world, root_docs, &old_roots).map_err(InstantiateError::Spawn)?,
     };
     let released = release_node_ids(world, &old_roots);
+    // The batch only spawns new objects. Keep the old registrations out of both the tentative
+    // bindings and their rollback; neither may invalidate an instance still owned by the old scene.
+    let mut prefabs = std::mem::take(&mut world.prefabs);
     let applied = match world.apply(&Command::Batch(steps)) {
         Ok(a) => a,
         Err(e) => {
             for (oid, id) in released {
                 world.bind_node(oid, id);
             }
+            world.prefabs = prefabs;
             return Err(InstantiateError::Spawn(e));
         }
     };
+    // Commit the replacement before registering new instances. Also retire stale memberships of
+    // directly destroyed objects whose IDs have been reused by an additive load.
+    for id in released.iter().map(|(_, id)| id).chain(&applied.changed) {
+        prefabs.forget(id);
+    }
+    world.prefabs = prefabs;
     // The document loaded: its layer names now belong to the world, where they stay after its bodies die.
     world.physics.claim_layers(&names3d);
     world.physics2d.claim_layers(&names2d);
@@ -1213,7 +1265,7 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
         }
         let mut v = v.clone();
         let paths = if name == "material" { take_material_paths(&mut v) } else { Vec::new() };
-        let texture = if name == "particles" || name == "trail" { take_asset_path(&mut v, "texture") } else { None };
+        let texture = take_texture_path(name, &mut v);
         let res = if info.required { (info.set)(&mut o, "", v) } else { (info.add)(&mut o, Some(&v)) };
         res.map_err(|e| fail(name, ComponentError::Invalid(e)))?;
         if let Some(path) = texture {

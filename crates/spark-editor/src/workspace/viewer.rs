@@ -247,11 +247,7 @@ impl TabViewer for Viewer<'_> {
                 None => no_scene(ui, self.root, self.actions),
             },
             Tab::Inspector => match self.scene.as_mut() {
-                Some(doc) => {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| self.inspector.ui(ui, doc, &mut self.scene_events));
-                }
+                Some(doc) => self.inspector.ui(ui, doc, &mut self.scene_events),
                 None => no_scene(ui, self.root, self.actions),
             },
             Tab::SceneView => match self.scene.as_mut() {

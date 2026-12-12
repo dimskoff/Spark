@@ -104,6 +104,8 @@ mod tests {
                 .unwrap_or_else(|e| panic!("add {comp}: {e}"));
         }
         world.apply(&Command::SetProperty { node: nid.clone(), path: "decal.rotation".into(), value: Value::Float(0.75) }).unwrap();
+        let texture = "assets/decals/marker.png";
+        world.apply(&Command::SetProperty { node: nid.clone(), path: "decal.texture".into(), value: Value::Str(texture.into()) }).unwrap();
         world
             .apply(&Command::SetProperty { node: nid.clone(), path: "reflection_probe.resolution".into(), value: Value::Int(256) })
             .unwrap();
@@ -123,6 +125,7 @@ mod tests {
             spark_core::doc::instantiate(&parsed, &mut restored).expect("instantiate");
             let r_oid = restored.scene.find("FullNode").expect("node restored");
             let obj = &restored.scene[r_oid];
+            assert_eq!(obj.decal.as_ref().unwrap().texture, texture);
             assert!((obj.decal.as_ref().unwrap().rotation - 0.75).abs() < 1e-4);
             assert_eq!(obj.reflection_probe.as_ref().unwrap().resolution, 256);
             assert!((obj.camera_rig.as_ref().unwrap().distance - 9.5).abs() < 1e-4);
@@ -130,6 +133,9 @@ mod tests {
             assert!((obj.terrain_spec.as_ref().unwrap().width - 128.0).abs() < 1e-4);
             assert!((obj.nav_agent.as_ref().unwrap().speed - 6.25).abs() < 1e-4);
             assert!(!obj.nav_obstacle.as_ref().unwrap().carve);
+            let mut resaved = spark_core::doc::capture(&mut restored);
+            resaved.kind = kind;
+            assert_eq!(to_string(&resaved).unwrap().matches(texture).count(), 1);
         }
     }
 }

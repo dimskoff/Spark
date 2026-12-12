@@ -39,7 +39,7 @@ use crate::camera_rig::CameraRigComponent;
 use crate::cloth::Cloth;
 use crate::decal::DecalComponent;
 use crate::destruction::DestructibleOptions;
-use crate::doc::{Environment, MAX_DEPTH, asset_path};
+use crate::doc::{Environment, MAX_DEPTH, PrefabInstance, asset_path};
 use crate::material::{MATERIAL_ASSETS, Material};
 use crate::mesh::Aabb;
 use crate::mesh_source::MeshSource;
@@ -344,6 +344,8 @@ pub enum ComponentState {
     Mesh(Option<MeshState>),
     /// The scene environment, restored through the node address [`NodeId::ENVIRONMENT`] (it is not a node component).
     Environment(Environment),
+    /// In-process document metadata restored after the instance's objects have been spawned.
+    Prefab(Option<PrefabInstance>),
 }
 
 impl ComponentState {
@@ -372,6 +374,7 @@ impl ComponentState {
             ComponentState::NavObstacle(_) => "nav_obstacle",
             ComponentState::Mesh(_) => "mesh",
             ComponentState::Environment(_) => "environment",
+            ComponentState::Prefab(_) => "prefab",
         }
     }
 
@@ -398,6 +401,7 @@ impl ComponentState {
                 | ComponentState::NavAgent(None)
                 | ComponentState::NavObstacle(None)
                 | ComponentState::Mesh(None)
+                | ComponentState::Prefab(None)
         )
     }
 }
@@ -450,6 +454,14 @@ impl World {
             Command::Reparent { node, parent, index } => self.apply_reparent(node, parent.as_ref(), *index),
             Command::AddComponent { node, component, value } => self.apply_add(node, component, value.as_ref()),
             Command::RemoveComponent { node, component } => self.apply_remove(node, component),
+            Command::Restore { node, state: ComponentState::Prefab(instance) } => {
+                self.node_object(node)?;
+                let before = self.prefabs.remove(node);
+                if let Some(instance) = instance {
+                    self.register_prefab_instance(node.clone(), instance.clone());
+                }
+                Ok(applied(Command::Restore { node: node.clone(), state: ComponentState::Prefab(before) }, vec![node.clone()]))
+            }
             Command::Restore { node, state } => {
                 let oid = self.node_object(node)?;
                 let before = self
@@ -640,8 +652,28 @@ impl World {
         let doc = self.capture(oid);
         let mut changed = Vec::new();
         collect_ids(&doc, &mut changed);
+        let spawn = Command::Spawn { subtree: SceneDoc::new(doc), parent: parent_id, index };
+        // A later ordinary Spawn may use these same ids. Only the exact inverse owns the old
+        // registrations, including overrides on a deleted child of an otherwise live instance.
+        let mut restore: Vec<_> = self
+            .prefabs
+            .affected(&changed)
+            .filter_map(|root| {
+                let instance = self.prefab_instance(root)?.clone();
+                Some(Command::Restore { node: root.clone(), state: ComponentState::Prefab(Some(instance)) })
+            })
+            .collect();
+        let inverse = if restore.is_empty() {
+            spawn
+        } else {
+            restore.insert(0, spawn);
+            Command::Batch(restore)
+        };
+        for id in &changed {
+            self.prefabs.forget(id);
+        }
         self.destroy_object(oid);
-        Ok(applied(Command::Spawn { subtree: SceneDoc::new(doc), parent: parent_id, index }, changed))
+        Ok(applied(inverse, changed))
     }
 
     /// Captures an object and its descendants exactly, giving every one of them a node id.
@@ -979,6 +1011,7 @@ impl World {
             }
             // Handled by `apply_inner` (the environment belongs to no object).
             ComponentState::Environment(_) => unreachable!("an environment state is restored through @environment"),
+            ComponentState::Prefab(_) => unreachable!("prefab metadata is restored through its instance root"),
             ComponentState::Mesh(None) => {
                 let o = &mut self.scene[oid];
                 o.mesh = None;

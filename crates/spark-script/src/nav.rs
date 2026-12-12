@@ -112,24 +112,26 @@ fn bake_surface(lua: &Lua, opts: Table, mesh: bool) -> LuaResult<usize> {
 /// `nav.obstacle(obj, opts)`: the object is steered around, and with `carve` it cuts the surface.
 fn obstacle(lua: &Lua, obj: Value, opts: Option<Table>) -> LuaResult<bool> {
     let id = object(&obj, "nav.obstacle")?;
-    let mut spec = Obstacle::default();
+    let (mut carve, mut radius) = (None, None);
     if let Some(t) = opts {
         check_keys(&t, &["carve", "radius", "pad"], "nav.obstacle")?;
         for pair in t.pairs::<String, Value>() {
             let (k, v) = pair?;
             let at = format!("nav.obstacle: {k}");
             match k.as_str() {
-                "carve" => spec.carve = to_bool(&v, &at)?,
+                "carve" => carve = Some(to_bool(&v, &at)?),
                 // `pad` is the older spelling of the same clearance.
-                "radius" | "pad" => spec.radius = non_negative(to_num(&v, &at)?, &at)?,
+                "radius" | "pad" => radius = Some(non_negative(to_num(&v, &at)?, &at)?),
                 _ => return Err(rt(format!("nav.obstacle: unknown option '{k}' (allowed: carve, radius, pad)"))),
             }
         }
     }
     with(lua, |w| {
-        if !w.scene.contains(id) {
-            return Err(dead());
-        }
+        let authored = w.scene.get(id).ok_or_else(dead)?.nav_obstacle.as_ref();
+        let spec = Obstacle {
+            carve: carve.unwrap_or(authored.is_some_and(|o| o.carve)),
+            radius: radius.unwrap_or(authored.map_or(0.0, |o| o.radius)),
+        };
         w.nav.obstacle(id, spec);
         Ok(true)
     })
@@ -231,18 +233,17 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         "go",
         lua.create_function(|lua, (obj, to, opts): (Value, Value, Option<Table>)| {
             let id = object(&obj, "nav.go")?;
-            let (mut speed, mut radius, mut stop, mut turn) = (3.0, 0.4, 0.1, true);
-            let mut priority = 0.5;
+            let (mut speed, mut radius, mut stop, mut turn, mut priority) = (None, None, None, None, None);
             let mut surface = None;
             for pair in opts.iter().flat_map(|t| t.pairs::<String, Value>()) {
                 let (k, v) = pair?;
                 let at = format!("nav.go: {k}");
                 match k.as_str() {
-                    "speed" | "max_speed" => speed = positive(to_num(&v, &at)?, &at)?,
-                    "radius" => radius = non_negative(to_num(&v, &at)?, &at)?,
-                    "stop" => stop = non_negative(to_num(&v, &at)?, &at)?,
-                    "turn" => turn = to_bool(&v, &at)?,
-                    "avoidance_priority" => priority = to_num(&v, &at)?,
+                    "speed" | "max_speed" => speed = Some(positive(to_num(&v, &at)?, &at)?),
+                    "radius" => radius = Some(non_negative(to_num(&v, &at)?, &at)?),
+                    "stop" => stop = Some(non_negative(to_num(&v, &at)?, &at)?),
+                    "turn" => turn = Some(to_bool(&v, &at)?),
+                    "avoidance_priority" => priority = Some(to_num(&v, &at)?),
                     "mode" => surface = Some(to_str(&v, &at)?),
                     _ => {
                         return Err(rt(format!(
@@ -252,9 +253,14 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                 }
             }
             with(lua, |w| {
-                if !w.scene.contains(id) {
-                    return Err(dead());
-                }
+                // Explicit arguments (including false and zero) override just their own field.
+                // An object without the component keeps the original Luau defaults.
+                let authored = w.scene.get(id).ok_or_else(dead)?.nav_agent.as_ref();
+                let speed = speed.unwrap_or(authored.map_or(3.0, |a| a.speed));
+                let radius = radius.unwrap_or(authored.map_or(0.4, |a| a.radius));
+                let stop = stop.unwrap_or(authored.map_or(0.1, |a| a.stop));
+                let turn = turn.unwrap_or(authored.is_none_or(|a| a.turn));
+                let priority = priority.unwrap_or(authored.map_or(0.5, |a| a.priority));
                 let to = to_point(w, &to, "nav.go: target")?;
                 let mode = mode(surface.as_deref(), w.nav.mode())?;
                 Ok(nav::go_on(w, id, to, speed, radius, stop, turn, mode, priority))
@@ -286,7 +292,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         "walking",
         lua.create_function(|lua, obj: Value| {
             let id = object(&obj, "nav.walking")?;
-            with(lua, |w| Ok(w.nav.agent(id).is_some_and(|a| !a.arrived())))
+            with(lua, |w| Ok(w.nav.agent(id).is_some_and(|a| a.walking())))
         })?,
     )?;
     t.set("obstacle", lua.create_function(|lua, (obj, opts): (Value, Option<Table>)| obstacle(lua, obj, opts))?)?;
@@ -332,4 +338,100 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         })?,
     )?;
     g.set("nav", t)
+}
+
+#[cfg(test)]
+mod tests {
+    use spark_core::{Game, World};
+
+    #[test]
+    fn scene_defaults_apply_per_nav_call_without_overriding_explicit_false_or_zero() {
+        let dir = std::env::temp_dir().join(format!("spark-script-nav-defaults-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let scene = dir.join("arena.scene");
+        let main = dir.join("main.luau");
+        std::fs::write(
+            &scene,
+            r#"[scene]
+format_version = 2
+[[node]]
+id = "walker"
+name = "Walker"
+[node.nav_agent]
+speed = 6.25
+radius = 0.75
+stop = 0.5
+turn = true
+priority = 0.875
+[[node]]
+id = "door"
+name = "Door"
+[node.nav_obstacle]
+radius = 1.25
+carve = true
+[[node]]
+id = "plain"
+name = "Plain"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &main,
+            r#"
+            function start()
+                scene.load('arena.scene')
+                spawn(Mesh.box(12, 1, 6), '#ffffff', {position = vec3(0, -0.5, 0), body = 'static'})
+                assert(nav.bake_mesh({min = vec3(-4, -1, -2), max = vec3(4, 3, 2), cell = 0.5}) > 0)
+                assert(nav.go(find('Walker'), vec3(3, 0, 0)))
+                assert(nav.obstacle(find('Door')))
+                assert(nav.go(find('Plain'), vec3(3, 0, 0)))
+                assert(nav.obstacle(find('Plain')))
+            end
+            "#,
+        )
+        .unwrap();
+        let mut game = crate::ScriptGame::new(&main).hot_reload(false);
+        let mut world = World::new();
+        world.physics_mut().set_backend(Box::new(spark_physics::RapierBackend::new()));
+        game.start(&mut world);
+        std::fs::remove_file(main).unwrap();
+        std::fs::remove_file(scene).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert!(game.error().is_none(), "{:?}", game.error());
+        let walker = world.scene.find("Walker").unwrap();
+        let door = world.scene.find("Door").unwrap();
+        let plain = world.scene.find("Plain").unwrap();
+        let a = world.nav.agent(walker).unwrap();
+        assert_eq!((a.speed, a.radius, a.stop, a.turn, a.priority), (6.25, 0.75, 0.5, true, 0.875));
+        let o = world.nav.obstacle_of(door).unwrap();
+        assert_eq!((o.radius, o.carve), (1.25, true));
+        let a = world.nav.agent(plain).unwrap();
+        assert_eq!((a.speed, a.radius, a.stop, a.turn, a.priority), (3.0, 0.4, 0.1, true, 0.5));
+        let o = world.nav.obstacle_of(plain).unwrap();
+        assert_eq!((o.radius, o.carve), (0.0, false));
+
+        game.run(&mut world, |lua| {
+            lua.load(
+                r#"
+                assert(nav.go(find('Walker'), vec3(3, 0, 0), {turn = false, radius = 0, stop = 0, avoidance_priority = 0}))
+                assert(nav.obstacle(find('Door'), {carve = false, pad = 0}))
+                "#,
+            )
+            .exec()
+        });
+        assert!(game.error().is_none(), "{:?}", game.error());
+        let a = world.nav.agent(walker).unwrap();
+        assert_eq!((a.speed, a.radius, a.stop, a.turn, a.priority), (6.25, 0.0, 0.0, false, 0.0));
+        let o = world.nav.obstacle_of(door).unwrap();
+        assert_eq!((o.radius, o.carve), (0.0, false));
+        assert!(world.scene[door].nav_obstacle.as_ref().unwrap().carve);
+        assert_eq!(world.scene[walker].nav_agent.as_ref().unwrap().radius, 0.75);
+
+        assert!(world.nav.stop(plain));
+        assert!(world.nav.remove_obstacle(plain));
+        assert!(world.nav.remove_obstacle(door));
+        spark_core::nav::update(&mut world, 0.1);
+        assert!((world.scene.world_position(walker).x - 0.625).abs() < 1e-4);
+        assert_eq!(world.scene[walker].transform.rotation, spark_core::Quat::IDENTITY);
+    }
 }
