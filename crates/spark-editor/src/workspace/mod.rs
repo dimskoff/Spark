@@ -431,6 +431,20 @@ impl Workspace {
         ws
     }
 
+    /// An explicit file wins over the restored session. Resolve it back into the
+    /// project's spelling (on Windows canonical paths use a verbatim prefix).
+    /// Unsupported files get selected, never handed to an external application.
+    pub(crate) fn open_startup_file(&mut self, path: &Path, toasts: &mut Toasts) {
+        let (Ok(root), Ok(file)) = (self.project.root.canonicalize(), path.canonicalize()) else { return };
+        let Ok(relative) = file.strip_prefix(root) else { return };
+        let target = self.project.root.join(relative);
+        self.explorer.locate(&target);
+        self.show_tab(Tab::Explorer);
+        if explorer::is_text_file(&target) || assets::kind(&target).is_some() {
+            self.open_file(&target, None, toasts);
+        }
+    }
+
     /// Sets the window up for a screenshot (`SPARK_EDITOR_SHOT_STATE`).
     pub(crate) fn prepare_shot(&mut self, step: &str, settings: &mut Settings, toasts: &mut Toasts) {
         match step {

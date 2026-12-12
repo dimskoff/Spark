@@ -166,7 +166,9 @@ An optional desktop app for working on a game, built with egui.
   shows stats and the scene of the running game and can pause, step and reload it
 
 It is a separate program installed next to `spark` (the release archives include it): `spark editor [path/to/game]`
-starts it. To build it from source you need Rust 1.95+:
+starts it. Pass a project file to go straight to it: `spark editor mygame/assets/terrain/valley.tmj` opens
+that map and selects it in the Project panel. Scripts, scenes, prefabs and previewable assets work too.
+Other files are selected without launching an external program. To build it from source you need Rust 1.95+:
 
 ```
 cargo build --release -p spark-cli -p spark-editor
@@ -220,7 +222,8 @@ After updating the engine, `spark docs mygame` refreshes the API reference insid
 
 ```
 spark path/to/game [flags]              run a game (folder with main.luau, or the .luau file)
-spark editor [path/to/game]             open Spark Editor (the game, or the welcome screen)
+spark editor [project-or-file]          open a project, a file in it or the welcome screen
+spark editor --version [--json]         query the installed editor without opening a window
 spark new path/to/game                  new game with the recommended layout: main.luau, src/, assets/, game.toml, AGENTS.md, docs/
       [--template NAME]   template (default 3d)
 spark docs path/to/game                 write the API docs + AGENTS.md (for AI agents) into a game

@@ -286,8 +286,8 @@ pub fn find_location(text: &str) -> Option<Location> {
     None
 }
 
-/// The `spark` executable that runs games: `$SPARK_EXE` (set by `spark editor`), the configured path,
-/// `spark` next to the editor, then `PATH`.
+/// The `spark` executable that runs games: the configured path, `$SPARK_EXE` (set by `spark editor`),
+/// `spark` next to the editor, then `PATH`. Resolve it before moving the child to the game directory.
 pub fn find_spark(configured: Option<&Path>) -> Option<PathBuf> {
     let name = if cfg!(windows) { "spark.exe" } else { "spark" };
     let candidates = configured
@@ -295,12 +295,9 @@ pub fn find_spark(configured: Option<&Path>) -> Option<PathBuf> {
         .into_iter()
         .chain(std::env::var_os("SPARK_EXE").map(PathBuf::from))
         .chain(std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(name))));
-    for c in candidates {
-        if c.is_file() {
-            return Some(c);
-        }
-    }
-    std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(name)).find(|p| p.is_file()))
+    let paths = std::env::var_os("PATH");
+    let search = paths.iter().flat_map(std::env::split_paths).map(|dir| dir.join(name));
+    candidates.chain(search).filter(|path| path.is_file()).find_map(|path| std::path::absolute(path).ok())
 }
 
 /// `spark check --json` result.
@@ -333,6 +330,13 @@ impl CheckReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_play_resolves_the_configured_file_before_changing_directory() {
+        let local = Path::new("Cargo.toml");
+        let selected = find_spark(Some(local)).unwrap();
+        assert_eq!(selected, std::env::current_dir().unwrap().join(local));
+    }
 
     #[test]
     fn parses_log_lines() {

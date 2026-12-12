@@ -62,6 +62,8 @@ pub struct AssistantPanel {
     input: String,
     busy: bool,
     pub model: usize,
+    /// Session-only ID. Never read a model override from game files.
+    custom_model: String,
     pub effort: usize,
     /// 0 = Claude, 1 = an OpenAI-compatible endpoint.
     pub provider: usize,
@@ -91,6 +93,7 @@ impl Default for AssistantPanel {
             input: String::new(),
             busy: false,
             model: 0,
+            custom_model: String::new(),
             effort: 1,
             provider,
             endpoint,
@@ -220,11 +223,18 @@ impl AssistantPanel {
         }
     }
 
-    pub fn model(&self) -> &'static str {
-        MODELS[self.model.min(MODELS.len() - 1)]
+    pub fn model(&self) -> &str {
+        MODELS.get(self.model).copied().unwrap_or_else(|| self.custom_model.trim())
+    }
+
+    pub fn model_ready(&self) -> bool {
+        self.provider != 0 || (!self.model().is_empty() && !self.model().chars().any(char::is_whitespace))
     }
 
     pub fn effort(&self) -> &'static str {
+        if self.model >= MODELS.len() {
+            return "";
+        }
         EFFORTS[self.effort.min(EFFORTS.len() - 1)]
     }
 
@@ -352,20 +362,32 @@ impl AssistantPanel {
         });
         ui.horizontal(|ui| {
             if self.provider == 0 {
-                egui::ComboBox::from_id_salt("ai-model").width((full - 96.0).max(80.0)).selected_text(self.model()).show_ui(ui, |ui| {
+                let custom = t("ai.custom_model");
+                let title = MODELS.get(self.model).copied().unwrap_or(custom);
+                let width = if self.model < MODELS.len() { (full - 96.0).max(80.0) } else { full };
+                egui::ComboBox::from_id_salt("ai-model").width(width).selected_text(title).show_ui(ui, |ui| {
                     for (i, m) in MODELS.iter().enumerate() {
                         ui.selectable_value(&mut self.model, i, *m);
                     }
+                    ui.selectable_value(&mut self.model, MODELS.len(), custom);
                 });
-                egui::ComboBox::from_id_salt("ai-effort").width(70.0).selected_text(self.effort()).show_ui(ui, |ui| {
-                    for (i, e) in EFFORTS.iter().enumerate() {
-                        ui.selectable_value(&mut self.effort, i, *e);
-                    }
-                });
+                if self.model < MODELS.len() {
+                    egui::ComboBox::from_id_salt("ai-effort").width(70.0).selected_text(self.effort()).show_ui(ui, |ui| {
+                        for (i, e) in EFFORTS.iter().enumerate() {
+                            ui.selectable_value(&mut self.effort, i, *e);
+                        }
+                    });
+                }
             } else {
                 ui.add(egui::Label::new(RichText::new(&self.endpoint.model).size(12.0).color(theme::TEXT_DIM)).truncate());
             }
         });
+        if self.provider == 0 && self.model >= MODELS.len() {
+            ui.add(egui::TextEdit::singleline(&mut self.custom_model).hint_text(t("ai.model_hint")).desired_width(f32::INFINITY));
+            if !self.custom_model.is_empty() && !self.model_ready() {
+                ui.label(RichText::new(t("ai.model_hint")).small().color(theme::WARN));
+            }
+        }
         if self.provider == 1 && (self.show_endpoint || self.endpoint.key().is_none()) {
             self.endpoint_ui(ui);
         }
@@ -463,7 +485,7 @@ impl AssistantPanel {
                                 self.stop();
                             }
                         } else {
-                            let ready = enabled && !self.input.trim().is_empty();
+                            let ready = enabled && self.model_ready() && !self.input.trim().is_empty();
                             let send = ui.add_enabled(ready, theme::primary_button(format!("{}  {}", icon::SEND, t("ai.send"))));
                             if (send.clicked() || enter) && ready {
                                 let text = std::mem::take(&mut self.input).trim().to_string();

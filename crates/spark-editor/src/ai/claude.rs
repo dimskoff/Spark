@@ -13,7 +13,8 @@ pub const API_URL: &str = "https://api.anthropic.com/v1/messages";
 pub const API_VERSION: &str = "2026-10-21";
 /// Refusals are retried on a fallback model by the API itself (`fallbacks: "default"`).
 pub const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
-pub const MODELS: [&str; 3] = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
+const LIGHT_MODEL: &str = "claude-haiku-5-5";
+pub const MODELS: [&str; 3] = ["claude-opus-5-5", "claude-sonnet-5-5", LIGHT_MODEL];
 pub const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 
 /// How a request is authenticated.
@@ -67,11 +68,15 @@ pub fn body(r: &Request) -> Value {
         "system": r.system,
         "tools": r.tools,
         "messages": r.messages,
-        "thinking": { "type": "adaptive" },
-        "output_config": { "effort": r.effort },
     });
-    if r.model != "claude-haiku-5-5" {
-        body["fallbacks"] = json!("default");
+    // For a manually entered ID we don't know the supported optional parameters.
+    // The provider preset supplies effort; other transports use the base message shape.
+    if !r.effort.is_empty() && MODELS.contains(&r.model) {
+        body["thinking"] = json!({"type": "adaptive"});
+        body["output_config"] = json!({"effort": r.effort});
+        if r.model != LIGHT_MODEL {
+            body["fallbacks"] = json!("default");
+        }
     }
     body
 }
@@ -140,5 +145,11 @@ mod tests {
         assert!(b.get("temperature").is_none(), "sampling parameters are rejected by current models");
         let haiku = body(&Request { model: "claude-haiku-5-5", effort: "low", system: "s", tools: &tools, messages: &messages });
         assert!(haiku.get("fallbacks").is_none(), "Haiku has no server-side fallback");
+        let custom = body(&Request { model: "my-model-id", effort: "", system: "s", tools: &tools, messages: &messages });
+        assert_eq!(custom["model"], "my-model-id");
+        assert_eq!(custom["tools"], b["tools"]);
+        for key in ["fallbacks", "thinking", "output_config"] {
+            assert!(custom.get(key).is_none());
+        }
     }
 }

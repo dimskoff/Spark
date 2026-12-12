@@ -61,7 +61,7 @@ the components it really has, the script attached to it with its props, and the 
 Objects are sorted by their first role in that order, then by name, then by node id. One JSON object is printed:
 
 ```json
-{"command":"map","ok":true,"exit_code":0,"requested_frames":60,"frames":60,"seed":0,"path":"C:/games/arena","camera":{"position":[0.0,5.0,10.0],"forward":[0.0,-0.4,-0.9],"fov":60.0,"ortho":null,"node":"a1b2c3d4"},"objects":[{"id":"a1b2c3d4","name":"Crate","role":"body3d","roles":["body3d","script","prefab_root","mesh"],"parent":null,"children":[],"world_position":[0.0,0.5,0.0],"visible":true,"components":["transform","mesh","material","body","script"],"script":{"path":"src/turn.luau","props":{"speed":2}},"prefab":{"path":"prefabs/crate.prefab","node":"crate","instance":"a1b2c3d4","root":true}}],"groups":[{"role":"body3d","objects":[{"id":"a1b2c3d4","name":"Crate"}]}],"scripts":[{"path":"src/turn.luau","objects":[{"id":"a1b2c3d4","name":"Crate"}]}],"audio":{"enabled":false,"buses":["music"]},"ui":[{"name":"save","kind":"button","text":"Save","rect":[40.0,600.0,120.0,40.0]}],"errors":[],"summary":{"total":1,"roles":{"body3d":1},"ui":1}}
+{"command":"map","ok":true,"exit_code":0,"requested_frames":60,"frames":60,"seed":0,"path":"C:/games/arena","camera":{"position":[0.0,5.0,10.0],"forward":[0.0,-0.4,-0.9],"fov":60.0,"ortho":null,"node":"a1b2c3d4"},"objects":[{"id":"a1b2c3d4","name":"Crate","role":"body3d","roles":["body3d","script","prefab_root","mesh"],"parent":null,"children":[],"world_position":[0.0,0.5,0.0],"visible":true,"components":["transform","mesh","material","body","script"],"script":{"path":"src/turn.luau","props":{"speed":2}},"prefab":{"path":"prefabs/crate.prefab","node":"crate","instance":"a1b2c3d4","root":true}}],"groups":[{"role":"body3d","objects":[{"id":"a1b2c3d4","name":"Crate"}]}],"scripts":[{"path":"src/turn.luau","objects":[{"id":"a1b2c3d4","name":"Crate"}]}],"audio":{"enabled":false,"buses":["music"]},"ui":[{"name":"save","kind":"button","text":"Save","rect":[40.0,600.0,120.0,40.0]}],"errors":[],"summary":{"total":1,"roles":{"body3d":1},"ui":1,"texts":1}}
 ```
 
 A script's `props` are the values the `script` component overrides; a prop still at the default the script declares
@@ -71,6 +71,9 @@ not exist or has no `main.luau`, so pass the folder that contains `main.luau` or
 `--summary` reports counts by primary role and the scene files loaded from the project. It skips per-object,
 per-script and widget listings. The JSON `state` field identifies the source and mode of the run with or without
 `--summary`. `state.loaded_scenes` only contains scene files; `state.restored` distinguishes a restored snapshot.
+`summary.ui` counts named widgets. A HUD drawn with `draw.text` can have zero widgets: `summary.texts` counts
+strings drawn in that frame, including widget captions and repeated labels but not extra copies for shadows.
+For the strings themselves, read `scene.texts` from `spark inspect . --frames N --json` with the same frame count.
 
 `spark inspect` dumps raw geometry for one frame with visibility at the requested aspect ratio. For a canvas-only
 game read `scene.texts` (ordered HUD strings) and `scene.ui` (widget positions and, for ranges, `value`, `min`, `max`).
@@ -202,7 +205,13 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 Scenario waits, timeouts, key holds and `spark test --max-time` use unscaled simulation seconds.
 They keep advancing at `time.scale = 0`. Game timers such as `wait()` and `after()` follow `time.scale`.
 
-**UI tests and frames.** The test task wakes at the start of a frame, before that frame's `render()`. A button reports
+**Checking a sound on key press.** After `test.press("e")`, `test.frames(1)` resumes after the game's next
+`update()` but before `render()`. A score changed in `update()` is already visible, but `test.played_sounds()`
+and `test.texts()` still describe the previous frame. For a single chime, use `test.tap("e")` (it already
+waits two frames) and immediately check `test.eq(test.played_sounds()[1], "assets/chime.wav")`. Another
+frame replaces that list. To keep the key held, use `test.press("e")` then `test.frames(2)` instead.
+
+**UI tests and frames.** The scenario resumes before the current frame's `render()`. A button reports
 its click during the `render()` of the frame after the release (a click is a press and a release in two frames), so a
 reaction that switches a branch at the top of `render()` is drawn one frame later than the task resumed.
 `test.wait_text("Playing")` waits for it and is the shortest reliable check; `test.frames(2)` is the exact wait when
@@ -284,8 +293,8 @@ test.sync(name: string, timeout: number?)
 
 - `widgets`: the interactive widgets drawn last frame, by the id the game gave them (ui.button"save", ...)
 - `click_widget`: clicks the middle of the widget
-- `texts`: every text drawn this frame (draw.text and ui), in draw order; shadow copies are listed once
-- `played_sounds`: File paths queued for playback in the last completed frame, including muted and headless runs. Not speaker output.
+- `texts`: every text drawn in the last completed frame (draw.text and ui), in draw order; shadow copies are listed once
+- `played_sounds`: File paths queued for playback in the last completed frame, including muted and headless runs. Not speaker output. For a sound triggered on press, read immediately after test.tap("e") or test.press("e") followed by test.frames(2). test.frames(1) after press is too early: the game has updated but the frame has not finished.
 - `sees`: true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)
 - `sees_exact`: true when one drawn string is exactly s
 - `player`: multiplayer tests (`-- players: N`): this instance's number 1..N, N, and a meeting point of all players

@@ -2461,9 +2461,11 @@ declare test: {
     fail: (msg: string?) -> (),
     step: (name: string) -> (),
     snapshot: (name: string, state: any?) -> (),
-    -- every text drawn this frame (draw.text and ui), in draw order; shadow copies are listed once
+    -- every text drawn in the last completed frame (draw.text and ui), in draw order; shadow copies are listed once
     texts: () -> { string },
     -- File paths queued for playback in the last completed frame, including muted and headless runs. Not speaker output.
+    -- For a sound triggered on press, read immediately after test.tap("e") or test.press("e") followed by test.frames(2).
+    -- test.frames(1) after press is too early: the game has updated but the frame has not finished.
     played_sounds: () -> { string },
     -- true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)
     sees: (s: string) -> boolean,

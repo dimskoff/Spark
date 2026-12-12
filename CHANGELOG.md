@@ -8,13 +8,23 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### CLI
 
+- `spark map` and MCP `spark_map` now count drawn strings in `summary.texts` separately from widgets in
+  `summary.ui`. You can spot a hand-drawn HUD without fetching all its labels or mistaking it for an empty UI.
+- Rejected scene command paths keep the full spelling and suggest the property for a prefab-style prefix:
+  use `name` for the targeted member instead of `node.name`.
 - Renaming an asset now preserves scripts and import rules when the new path contains an apostrophe.
 - `spark import . --asset path/to/file` refreshes or checks a single texture or glTF model. The selector uses
   the project's spelling and validates every import rule without reading unrelated asset contents.
 - Pin `lod = true` or `false` in `[models]` for one glTF/GLB in `spark.import.toml`. Import and Inspector use the same
   setting. Enforcing the profile on export checks the actual staged model, its cache and external dependencies.
+- `spark editor path/to/file` selects that project file and opens it directly in the appropriate editor tab.
+- Search **Project** by filename or relative path. Results show the folder, so two `icon.png` files can be
+  told apart. **Copy path** now matches Inspector; **Copy absolute path** retains the full desktop path.
+- External Play resolves a relative Spark executable before changing to the project's working directory.
+- `spark editor --version --json` reports the installed editor's own version and build revision without opening a
+  window. The same fields are available from `spark-editor --version --json`, matching `spark --version --json`.
 - Linux builds now use a matching `ab_glyph` and `owned_ttf_parser` pair for Wayland window decorations.
-
+- The lockfile uses `rustix` 1.1.6 and `tokio` 1.53.4 to address two upstream advisories.
 - Use `spark.import.toml` to set a color or normal role and optionally pin a codec for a texture. With
   `require_on_export = true`, packed, loose and web players check the pinned caches before replacing a build.
 - `spark assets --validate` distinguishes a hand rename from several unclaimed copies with the same hash.
@@ -35,6 +45,8 @@ read the entries below for your old version and the new one, fix the code, then 
 - `spark inspect --json` includes canvas HUD strings, UI range values and camera visibility at the requested aspect.
   `spark api` links to the installed guides and prioritizes a namespace's own functions when looking up that namespace.
 - `spark map --summary` and the MCP map tool report counts and loaded scenes from a fresh headless run.
+- Clamped visual MCP requests now report `frame_limit.requested` and `frame_limit.applied`.
+- The editor's Claude provider accepts a custom model ID for the current session, independent of bundled presets.
 - MCP supports per-request protocol negotiation with `2026-07-28` clients and retains the legacy handshake.
   Background requests use a four-worker pool with eight queue slots and support cancellation.
 - `spark build` refuses to replace unrelated output, including folders that resemble a Web export or macOS app.

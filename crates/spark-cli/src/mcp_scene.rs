@@ -40,6 +40,8 @@ pub fn tools() -> Vec<Value> {
              {\"op\":\"set\",\"node\":\"crate1\",\"path\":\"transform.position\",\"value\":[0,2,0]} | {\"op\":\"delete\",\"node\":ID} | \
              {\"op\":\"reparent\",\"node\":ID,\"parent\":ID_or_null} | {\"op\":\"add_component\",\"node\":ID,\"component\":\"light\",\"value\":{...}} | \
              {\"op\":\"remove_component\",\"node\":ID,\"component\":\"light\"} | {\"op\":\"batch\",\"commands\":[...]}. \
+             Set paths are relative to the object: name, visible, tags, material.color. To override one prefab member, \
+             use its id from spark_map, not the prefab-local node or the instance root. \
              Values take the forms scene_read shows: vectors [x,y,z], colours \"#rrggbb\" or [r,g,b,a] (0..1), a mesh {\"primitive\":\"cube\"|\"box\"|\"sphere\"|\"cylinder\"|\"plane\",...fields} \
              or {\"box\":{\"size\":[1,1,1]}}; an error names the field and the accepted variants. Pass the file's last read `revision` as \
              `expected_revision` to reject stale edits. Success returns `inverse` (the undo command) and the file revision. \
@@ -774,6 +776,10 @@ mod tests {
         assert_eq!(r["error"]["code"], "unknown_field", "{r}");
         assert_eq!(r["code"], crate::mcp::MCP_RUNTIME, "a rejected command carries an SPK code too: {r}");
         assert!(r["error"]["path"].is_string() && r["error"]["suggestions"].as_array().unwrap().iter().any(|s| s == "position"), "{r}");
+        let r = apply(&path, json!([{ "op": "set", "node": id, "path": "node.name", "value": "Not applied" }]));
+        assert_eq!(r["error"]["code"], "unknown_field", "{r}");
+        assert_eq!(r["error"]["path"], "node.name");
+        assert_eq!(r["error"]["suggestions"], json!(["name"]));
         let r = apply(&path, json!([{ "op": "explode" }]));
         assert_eq!(r["error"]["code"], "bad_command", "{r}");
         assert_eq!(r["code"], crate::mcp::MCP_BAD_ARGS, "{r}");

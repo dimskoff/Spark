@@ -28,13 +28,84 @@ struct Node {
 
 struct Scan {
     nodes: Vec<Node>,
+    search: Search,
     first_issue: Option<String>,
+}
+
+/// The scan worker builds routes through the sorted tree. A hit owns neither a second path nor
+/// an entire Node; the UI follows the indices only for rows that are actually on screen.
+struct Entry {
+    folded: String,
+    route: Box<[usize]>,
+}
+
+#[derive(Default)]
+struct Search {
+    files: Vec<Entry>,
+    query: String,
+    hits: Vec<usize>,
+    scroll_top: bool,
+}
+
+impl Search {
+    fn build(root: &Path, nodes: &[Node]) -> Self {
+        fn visit(root: &Path, nodes: &[Node], route: &mut Vec<usize>, files: &mut Vec<Entry>) {
+            for (i, node) in nodes.iter().enumerate() {
+                route.push(i);
+                if node.dir {
+                    visit(root, &node.children, route, files);
+                } else {
+                    files.push(Entry { folded: project_path(root, &node.path).to_lowercase(), route: route.clone().into_boxed_slice() });
+                }
+                route.pop();
+            }
+        }
+        let mut index = Self::default();
+        visit(root, nodes, &mut Vec::new(), &mut index.files);
+        index
+    }
+
+    /// The empty query uses the ordinary tree. Keep the last hits so clearing and retyping can reuse them.
+    fn update(&mut self, query: &str) -> bool {
+        let query = query.trim().replace('\\', "/");
+        let needle = query.trim_start_matches("./");
+        if needle.is_empty() {
+            return false;
+        }
+        let needle = needle.to_lowercase();
+        if self.query != needle {
+            let by_path = needle.contains('/');
+            self.hits.clear();
+            self.hits.extend(self.files.iter().enumerate().filter_map(|(i, file)| {
+                let key = if by_path { file.folded.as_str() } else { file.folded.rsplit('/').next().unwrap_or_default() };
+                key.contains(&needle).then_some(i)
+            }));
+            self.query = needle;
+            self.scroll_top = true;
+        }
+        true
+    }
+
+    fn result<'a>(&self, nodes: &'a [Node], row: usize) -> &'a Node {
+        let (file, folders) = self.files[self.hits[row]].route.split_last().expect("every file has a slot");
+        let children = folders.iter().fold(nodes, |tree, &index| tree[index].children.as_slice());
+        &children[*file]
+    }
+}
+
+fn project_path(root: &Path, path: &Path) -> String {
+    if path == root {
+        ".".into()
+    } else {
+        path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")
+    }
 }
 
 pub struct Explorer {
     root: PathBuf,
     title: String,
     nodes: Vec<Node>,
+    search: Search,
     expanded: HashSet<PathBuf>,
     pub selected: Option<PathBuf>,
     scroll_to: Option<PathBuf>,
@@ -55,6 +126,7 @@ impl Explorer {
             root: root.to_path_buf(),
             title: title.to_string(),
             nodes: Vec::new(),
+            search: Search::default(),
             expanded,
             selected: None,
             scroll_to: None,
@@ -97,14 +169,12 @@ impl Explorer {
     }
 
     fn reveal_row(&mut self, area: egui::ScrollArea, row: Option<usize>, height: f32) -> egui::ScrollArea {
-        if let Some(row) = row {
-            self.scroll_to = None;
-            return area.vertical_scroll_offset(row.saturating_sub(1) as f32 * height);
-        }
+        // An older scan can place the file in a different row. Keep the anchor until the fresh
+        // tree arrives. In a one-row-high dock even a single preceding row would hide the target.
         if self.pending_scan.is_none() && !self.needs_scan {
             self.scroll_to = None;
         }
-        area
+        if let Some(row) = row { area.vertical_scroll_offset(row as f32 * height) } else { area }
     }
 
     fn scan(&mut self, ctx: &egui::Context) {
@@ -112,6 +182,7 @@ impl Explorer {
             match pending.try_recv() {
                 Ok(scan) => {
                     self.nodes = scan.nodes;
+                    self.search = scan.search;
                     self.scan_issue = scan.first_issue;
                 }
                 Err(TryRecvError::Empty) => return,
@@ -130,7 +201,8 @@ impl Explorer {
         match std::thread::Builder::new().name("spark-project-index".into()).spawn(move || {
             let mut first_issue = None;
             let nodes = scan_dir(&root, show_hidden, false, 0, &mut first_issue);
-            if send.send(Scan { nodes, first_issue }).is_ok() {
+            let search = Search::build(&root, &nodes);
+            if send.send(Scan { nodes, search, first_issue }).is_ok() {
                 ctx.request_repaint();
             }
         }) {
@@ -160,7 +232,8 @@ impl Explorer {
                 }
                 let nested = compact && self.current_dir != self.root && self.current_dir.starts_with(&self.root);
                 let name = if nested {
-                    format!("↑  {}", self.current_dir.strip_prefix(&self.root).unwrap_or(&self.current_dir).display())
+                    let relative = self.current_dir.strip_prefix(&self.root).unwrap_or(&self.current_dir);
+                    format!("{}  {}", icon::ARROW_LEFT, relative.display())
                 } else {
                     self.title.clone()
                 };
@@ -214,7 +287,23 @@ impl Explorer {
             self.current_dir = self.root.clone();
         }
         let root = self.root.clone();
-        let query = self.filter.trim().to_lowercase();
+        if self.search.update(&self.filter) {
+            // Search spans folders: a relative path distinguishes equally named files.
+            let nodes = std::mem::take(&mut self.nodes);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let mut area = egui::ScrollArea::both().id_salt("asset-search").auto_shrink([false, false]);
+            if std::mem::take(&mut self.search.scroll_top) {
+                area = area.vertical_scroll_offset(0.0);
+            }
+            area.show_rows(ui, ROW, self.search.hits.len(), |ui, range| {
+                for row in range {
+                    let node = self.search.result(&nodes, row);
+                    self.row(ui, node, 0, actions);
+                }
+            });
+            self.nodes = nodes;
+            return;
+        }
 
         if wide && self.grid_mode {
             // s&box-style split Asset Browser: folder tree on left, breadcrumbs + tile cards on right.
@@ -287,7 +376,7 @@ impl Explorer {
                         ui.add_space(2.0);
                     }
                     let nodes = std::mem::take(&mut self.nodes);
-                    let items = grid_items(&nodes, &self.root, &self.current_dir, &query);
+                    let items = grid_items(&nodes, &self.root, &self.current_dir);
                     let (tile_w, tile_h) = if compact { (138.0, 26.0) } else { (88.0, 74.0) };
                     let cols = ((ui.available_width() - 12.0) / (tile_w + 6.0)).floor().max(1.0) as usize;
                     let rows = items.len().div_ceil(cols);
@@ -317,11 +406,7 @@ impl Explorer {
         } else {
             ui.spacing_mut().item_spacing.y = 0.0;
             let nodes = std::mem::take(&mut self.nodes);
-            let rows = if query.is_empty() {
-                tree_rows(&nodes, &self.expanded, false)
-            } else {
-                grid_items(&nodes, &root, &self.current_dir, &query).into_iter().map(|node| (node, 0)).collect()
-            };
+            let rows = tree_rows(&nodes, &self.expanded, false);
             let tree = egui::ScrollArea::both().auto_shrink([false, false]);
             let scroll_row = self.scroll_to.as_ref().and_then(|path| rows.iter().position(|(node, _)| node.path == *path));
             self.reveal_row(tree, scroll_row, ROW).show_rows(ui, ROW, rows.len() + 1, |ui, range| {
@@ -442,13 +527,13 @@ impl Explorer {
             actions.push(Action::OpenExternal(path.to_path_buf()));
         }
         let root = self.root.clone();
-        resp.clone().on_hover_text(name);
+        resp.clone().on_hover_text(project_path(&root, path));
         resp.context_menu(|ui| {
             self.selected = Some(path.to_path_buf());
             if is_dir {
                 dir_menu(ui, &root, path, actions);
             } else {
-                file_menu(ui, path, actions);
+                file_menu(ui, &root, path, actions);
             }
         });
     }
@@ -489,7 +574,10 @@ impl Explorer {
         painter.text(egui::pos2(x, y), Align2::LEFT_CENTER, glyph, FontId::proportional(15.0), color);
         x += 21.0;
         let text_color = if node.dimmed { theme::TEXT_DIM } else { theme::TEXT };
-        painter.text(egui::pos2(x, y), Align2::LEFT_CENTER, &node.name, FontId::proportional(13.5), text_color);
+        let relative = project_path(&self.root, &node.path);
+        let caption = if self.filter.trim().is_empty() { &node.name } else { &relative };
+        painter.text(egui::pos2(x, y), Align2::LEFT_CENTER, caption, FontId::proportional(13.5), text_color);
+        resp.clone().on_hover_text(relative);
 
         if resp.clicked() {
             self.selected = Some(node.path.clone());
@@ -510,7 +598,7 @@ impl Explorer {
             if node.dir {
                 dir_menu(ui, &root, &node.path, actions);
             } else {
-                file_menu(ui, &node.path, actions);
+                file_menu(ui, &root, &node.path, actions);
             }
         });
     }
@@ -552,9 +640,7 @@ fn dir_menu(ui: &mut egui::Ui, root: &Path, dir: &Path, actions: &mut Vec<Action
     if ui.button(t("explorer.reveal")).clicked() {
         actions.push(Action::Reveal(dir.to_path_buf()));
     }
-    if ui.button(t("explorer.copy_path")).clicked() {
-        ui.ctx().copy_text(dir.display().to_string());
-    }
+    copy_paths(ui, root, dir);
     if dir != root {
         ui.separator();
         if ui.button(t("explorer.rename")).clicked() {
@@ -566,7 +652,16 @@ fn dir_menu(ui: &mut egui::Ui, root: &Path, dir: &Path, actions: &mut Vec<Action
     }
 }
 
-fn file_menu(ui: &mut egui::Ui, path: &Path, actions: &mut Vec<Action>) {
+fn copy_paths(ui: &mut egui::Ui, root: &Path, path: &Path) {
+    if ui.button(t("explorer.copy_path")).clicked() {
+        ui.ctx().copy_text(project_path(root, path));
+    }
+    if ui.button(t("explorer.copy_absolute_path")).clicked() {
+        ui.ctx().copy_text(path.display().to_string());
+    }
+}
+
+fn file_menu(ui: &mut egui::Ui, root: &Path, path: &Path, actions: &mut Vec<Action>) {
     let preview = super::assets::kind(path).is_some();
     if (is_text_file(path) || preview) && ui.button(t("explorer.open")).clicked() {
         actions.push(Action::OpenFile(path.to_path_buf()));
@@ -584,9 +679,7 @@ fn file_menu(ui: &mut egui::Ui, path: &Path, actions: &mut Vec<Action>) {
     if ui.button(t("explorer.reveal")).clicked() {
         actions.push(Action::Reveal(path.to_path_buf()));
     }
-    if ui.button(t("explorer.copy_path")).clicked() {
-        ui.ctx().copy_text(path.display().to_string());
-    }
+    copy_paths(ui, root, path);
     ui.separator();
     if ui.button(t("explorer.rename")).clicked() {
         actions.push(Action::Rename(path.to_path_buf()));
@@ -598,43 +691,30 @@ fn file_menu(ui: &mut egui::Ui, path: &Path, actions: &mut Vec<Action>) {
 
 fn tree_rows<'a>(nodes: &'a [Node], expanded: &HashSet<PathBuf>, directories_only: bool) -> Vec<(&'a Node, usize)> {
     let mut rows = Vec::new();
-    let mut pending: Vec<_> = nodes.iter().rev().map(|node| (node, 0)).collect();
+    // Every directory is sorted ahead of its files by scan_dir. Skip whole file runs in the folder pane.
+    let visible = |siblings: &'a [Node]| {
+        if directories_only { &siblings[..siblings.partition_point(|node| node.dir)] } else { siblings }
+    };
+    let mut pending: Vec<_> = visible(nodes).iter().rev().map(|node| (node, 0)).collect();
     while let Some((node, depth)) = pending.pop() {
-        if directories_only && !node.dir {
-            continue;
-        }
         rows.push((node, depth));
         if node.dir && expanded.contains(&node.path) {
-            pending.extend(node.children.iter().rev().map(|child| (child, depth + 1)));
+            pending.extend(visible(&node.children).iter().rev().map(|child| (child, depth + 1)));
         }
     }
     rows
 }
 
-fn grid_items<'a>(nodes: &'a [Node], root: &Path, directory: &Path, query: &str) -> Vec<&'a Node> {
-    fn collect_matches<'a>(nodes: &'a [Node], query: &str, matches: &mut Vec<&'a Node>) {
-        for node in nodes {
-            if !node.dir && node.name.to_lowercase().contains(query) {
-                matches.push(node);
-            }
-            collect_matches(&node.children, query, matches);
-        }
-    }
-
-    if !query.is_empty() {
-        let mut matches = Vec::new();
-        collect_matches(nodes, query, &mut matches);
-        return matches;
-    }
-    let Ok(relative) = directory.strip_prefix(root) else { return Vec::new() };
+fn grid_items<'a>(nodes: &'a [Node], root: &Path, directory: &Path) -> &'a [Node] {
+    let Ok(relative) = directory.strip_prefix(root) else { return &[] };
     let mut children = nodes;
     for component in relative.components() {
         let Some(node) = children.iter().find(|node| node.dir && node.path.file_name() == Some(component.as_os_str())) else {
-            return Vec::new();
+            return &[];
         };
         children = &node.children;
     }
-    children.iter().collect()
+    children
 }
 
 fn scan_dir(dir: &Path, show_hidden: bool, dimmed: bool, depth: usize, first_issue: &mut Option<String>) -> Vec<Node> {
@@ -749,4 +829,73 @@ fn explorer_distinguishes_unreadable_roots_from_empty_projects() {
     assert!(scan_dir(&missing, false, false, 0, &mut issue).is_empty());
     assert!(issue.is_some_and(|error| error.contains(&missing.display().to_string())));
     std::fs::remove_dir(&root).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn filter_opens_the_matching_folder_and_locate_reveals_a_distant_card_in_a_short_dock() {
+    // No disk fixture: the same sorted tree that reaches the UI after the worker finishes.
+    let root = std::env::temp_dir();
+    let mut explorer = Explorer::new(&root, "Large project");
+    explorer.needs_scan = false;
+    let file = |path: PathBuf| Node {
+        name: path.file_name().unwrap().to_string_lossy().into_owned(),
+        path,
+        dir: false,
+        dimmed: false,
+        children: Vec::new(),
+    };
+    for name in ["a", "b"] {
+        let path = root.join(name);
+        let children = vec![file(path.join("icon.png"))];
+        explorer.nodes.push(Node { name: name.into(), path, dir: true, dimmed: false, children });
+    }
+    explorer.nodes.extend((0..10_000).map(|i| file(root.join(format!("sprite-{i:05}.png")))));
+    let last = root.join("zz.png");
+    explorer.nodes.push(file(last.clone()));
+    explorer.search = Search::build(&root, &explorer.nodes);
+    assert!(explorer.search.update("ICON"));
+    assert_eq!(explorer.search.hits.len(), 2);
+
+    let ctx = egui::Context::default();
+    theme::apply(&ctx, 1.5);
+    let dock = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 80.0));
+    let frame = |explorer: &mut Explorer, events, find: &str| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(910.7, 512.0))),
+            events,
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        let mut out = ctx.run_ui(input, |ui| {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(dock));
+            child.set_clip_rect(dock);
+            explorer.ui(&mut child, false, &mut actions);
+        });
+        out.textures_delta.clear();
+        let pos = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(text)
+                if text.galley.text() == find && s.clip_rect.intersect(dock).contains_rect(text.visual_bounding_rect()) =>
+            {
+                Some(text.visual_bounding_rect().center())
+            }
+            _ => None,
+        });
+        (actions, pos)
+    };
+    let click = |explorer: &mut Explorer, find| {
+        assert!(frame(explorer, vec![], find).0.is_empty());
+        let pos = frame(explorer, vec![], find).1.unwrap_or_else(|| panic!("missing or clipped {find}"));
+        let button =
+            |pressed| egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default() };
+        assert!(frame(explorer, vec![egui::Event::PointerMoved(pos), button(true)], find).0.is_empty());
+        frame(explorer, vec![button(false)], find).0
+    };
+    explorer.filter = r"B\ICO".into();
+    let opened = click(&mut explorer, "b/icon.png");
+    assert_eq!(explorer.search.hits.len(), 1);
+    assert!(matches!(opened.first(), Some(Action::OpenFile(p)) if p == &root.join("b/icon.png")));
+    explorer.locate(&last);
+    assert!(explorer.filter.is_empty());
+    assert!(matches!(click(&mut explorer, "zz.png").first(), Some(Action::OpenFile(p)) if p==&last));
 }

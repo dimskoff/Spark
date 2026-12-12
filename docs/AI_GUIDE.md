@@ -42,6 +42,8 @@ spark screenshot . --frames 120 --out shot.png
 - For a menu, call `test.click_widget("start")` with the **id**, not the displayed caption. Wait for the changed
   frame with `test.wait_text("Playing")` or `test.frames(2)`; use `test.sees_exact("Playing")` for a whole label.
   `test.tap_pad("a")` and `test.pad_axis("left_x", 1)` exercise the gamepad path without a physical controller.
+- To check a one-shot chime on key press, read `test.played_sounds()` immediately after `test.tap("e")`.
+  Like `test.texts()`, this lists the last completed frame. With `test.press("e")`, wait two frames, not one.
 - Open the image after rendering. Use `spark inspect . --json` to investigate object positions and
   UI state. An object's `in_view` flag describes camera bounds. Check the image for occlusion.
   To look at exactly the state that was inspected, add `--screenshot shot.png` to `inspect`; it saves the picture of
@@ -64,13 +66,17 @@ spark screenshot . --frames 120 --out shot.png
   The render system answers for something that can draw: an empty node or a particle-only emitter is deliberately
   `ok` there, while plain `spark diagnose` still warns with `SPK-DRAW-NOTHING`.
 - Start with `spark map . --summary --json` for counts and loaded scenes. It reads a fresh run from disk, not
-  unsaved editor tabs or the live player. Get the full `spark map . --json` only when you need the hierarchy:
+  unsaved editor tabs or the live player. Zero widgets (`summary.ui`) does not rule out a HUD. Check
+  `summary.texts` for drawn strings, including widget labels, and `spark inspect . --json` → `scene.texts`
+  for their contents at the same frame. Get the full `spark map . --json` only when you need the hierarchy:
   every object with its node id, parent,
   world position, visibility, components, attached script and prefab, grouped by role (`camera`, `light`, `body3d`,
   `body2d`, `script`, `prefab_root`, `prefab_member`, `mesh`, `group`), plus the script errors. `--frames N` picks the
   frame (default 60). A folder without `main.luau` is `SPK-1403`: pass the game folder or create one with `spark new NAME`.
 - Use a saved scene's node id for edits. Runtime handles belong to one live world; reacquire them after reload or
   replacement. Names need not be unique. Check the owning scene before applying a change.
+  For one prefab instance, match `prefab.instance` and `prefab.node` in the full map. Use the member's `id`
+  with `scene_apply`; paths are relative to that object (`name`, not the saved override key `node.name`).
 - Use `spark .` to play and `spark build .` to export. Launch the **exported player** outside the project.
   To check persistence, earn something, exit and restart the player with the same disposable `--save-file PATH`.
   A headless run without that flag uses memory; two runs of `spark check` cannot prove persistence.

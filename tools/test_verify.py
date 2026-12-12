@@ -46,13 +46,15 @@ class VerifyTests(unittest.TestCase):
 
     def test_isolated_profile_cannot_trigger_windows_python_provisioning(self):
         inherited = {"SYSTEMROOT": "C:/Windows", "PYTHON_MANAGER_AUTOMATIC_INSTALL": "true",
-                     "PYTHONHOME": "user-runtime", "PYTHONPATH": "user-imports", "OPENAI_API_KEY": "not-a-secret"}
+                     "PYTHONHOME": "user-runtime", "PYTHONPATH": "user-imports", "OPENAI_API_KEY": "not-a-secret",
+                     "ANTHROPIC_API_KEY": "not-a-key", "ANTHROPIC_AUTH_TOKEN": "not-a-token"}
         with (tempfile.TemporaryDirectory() as tmp, patch.object(verify, "WINDOWS", True),
               patch.dict(os.environ, inherited), patch.object(verify.shutil, "which", return_value=None)):
             isolated = verify.artifact_env(Path(tmp))
             self.assertEqual(isolated["LOCALAPPDATA"], str(Path(tmp) / "profile" / "LOCALAPPDATA"))
             self.assertEqual(isolated["PYTHON_MANAGER_AUTOMATIC_INSTALL"], "false")
-            self.assertFalse({"PYTHONHOME", "PYTHONPATH", "OPENAI_API_KEY"} & isolated.keys())
+            self.assertFalse({"PYTHONHOME", "PYTHONPATH", "OPENAI_API_KEY",
+                              "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} & isolated.keys())
             self.assertEqual(os.environ["PYTHON_MANAGER_AUTOMATIC_INSTALL"], "true")
 
     def test_preflight_plugins_require_the_actual_pin_and_an_existing_lock(self):

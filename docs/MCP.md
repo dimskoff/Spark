@@ -45,7 +45,9 @@ Start with [the agent guide](AI_GUIDE.md). Both handshakes carry the short form 
   `error:{code, message, path, suggestions}`, where `error.code` stays the specific devtools reason such as
   `not_attached` or `unknown_field`.
 - `spark_check`, `spark_map`, `spark_profile` and `spark_report` reject `frames` above 3600. `spark_inspect`,
-  `spark_diagnose`, `spark_bench` and `spark_screenshot` clamp larger requests to 3600.
+  `spark_diagnose`, `spark_bench` and `spark_screenshot` clamp larger requests to 3600. A clamped JSON result
+  includes `frame_limit: {requested, applied}`. For instance, a request for 5000 is forwarded as 3600, not a
+  picture of frame 5000. Check the game result separately: the game can quit or fail at an earlier frame.
 
 ### Parallel calls, cancellation and timeouts
 
@@ -285,7 +287,9 @@ scripts, audio, ui, errors, state, summary}`; the same deterministic game and fr
 `state.source` is `project_files` and `state.mode` is `headless`: this is not the attached game or an unsaved
 editor scene. `state.loaded_scenes` lists the scene files currently loaded. An in-memory `scene.restore` sets
 `state.restored` rather than adding a fictitious file. `summary` gives the total object count, counts by
-primary role and the number of named UI widgets.
+primary role and the number of named UI widgets (`summary.ui`). A drawn HUD can have zero widgets.
+`summary.texts` counts strings drawn in that frame, including widget captions and repeated labels; shadow copies
+do not count. Read `scene.texts` with `spark_inspect` at the same frame for the actual labels.
 
 | Argument | Type | Required | What it means |
 |---|---|---|---|
@@ -642,6 +646,14 @@ inverse, resolved}`; live (no `path`) it is `{ok, mode:"live", changed, inverse,
 answers `{ok:false, error:{code, message, path, suggestions}}` with `isError`, and the file is untouched.
 `inverse` is one command that undoes the whole call (send it back as the only entry of `commands`);
 `changed_on_disk` means `expected_revision` was stale - review the current file before retrying.
+
+To change one lantern in a row of instances, find the member in `spark_map` by `prefab.instance` (which lantern)
+and `prefab.node` (such as `glass`). Pass that object's **`id`** to `set`, not either prefab field. Use the
+property path on the object, such as `name`, `visible`, `tags` or `light.color`. For example:
+`{"op":"set","node":"93517e06","path":"name","value":"Pier violet"}`.
+The saved override is `glass/node.name` on this instance. Do not pass `node.name` as a command path.
+Preview with `dry_run: true`, then send the same commands and `expected_revision` without `dry_run`.
+Verify the edit with `spark_map`; the other instances and the prefab file should be unchanged.
 
 | Argument | Type | Required | What it means |
 |---|---|---|---|

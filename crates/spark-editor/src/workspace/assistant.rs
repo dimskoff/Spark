@@ -122,6 +122,9 @@ impl Workspace {
         }
         // Screenshot permissions belong only to the scripted turn that was actually queued.
         self.shot_asked = false;
+        if !self.assistant.model_ready() {
+            return self.assistant.error(crate::i18n::t("ai.model_hint").into());
+        }
         if let Err(e) = self.assistant_ready() {
             return self.assistant.error(e);
         }

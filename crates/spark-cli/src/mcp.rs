@@ -42,6 +42,13 @@ pub fn tools() -> Vec<Value> {
     all
 }
 
+fn visual_frames(minimum: u64) -> Value {
+    json!({
+        "type": "integer", "minimum": minimum,
+        "description": format!("Clamped to {MAX_FRAMES} frames. A clamped response contains frame_limit.requested and frame_limit.applied.")
+    })
+}
+
 fn base_tools() -> Vec<Value> {
     vec![
         tool(
@@ -53,7 +60,7 @@ fn base_tools() -> Vec<Value> {
         tool(
             "spark_check",
             "Compile every .luau file and run the game headless for N frames (0 = start() only). Returns {ok, profile, requested_frames, frames, seed, types, errors:[{file,line,message}], notes}. Run after every edit.",
-            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 0, "maximum": 3600 }, "seed": { "type": "integer", "minimum": 0, "description": "math.random seed, default 0" }, "types": { "type": "boolean", "description": "also type-check with luau-lsp (fails if the analyzer is missing)" } }),
+            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 0, "maximum": MAX_FRAMES }, "seed": { "type": "integer", "minimum": 0, "description": "math.random seed, default 0" }, "types": { "type": "boolean", "description": "also type-check with luau-lsp (fails if the analyzer is missing)" } }),
             &["path"],
         ),
         tool(
@@ -71,31 +78,31 @@ fn base_tools() -> Vec<Value> {
         tool(
             "spark_screenshot",
             "Render the game headless and return the picture (PNG). Use the image content; its temporary path is not retained.",
-            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 1 }, "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" }, "seed": { "type": "integer", "minimum": 0, "description": "math.random seed, default 0" }, "input": { "type": "string", "description": "scripted input file (one event per line)" } }),
+            json!({ "path": path_prop(), "frames": visual_frames(1), "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" }, "seed": { "type": "integer", "minimum": 0, "description": "math.random seed, default 0" }, "input": { "type": "string", "description": "scripted input file (one event per line)" } }),
             &["path"],
         ),
         tool(
             "spark_inspect",
             "Read the game state after N frames without a window (0 = startup snapshot): every object (position, bounds, in_view, tags, script, body), time, seed and viewport, the named UI widgets, physics (recent collisions), resource counts and the render counters in scene.render. draw_calls, instances and triangles are the 3D pass; canvas_draw_calls and canvas_quads count the 2D canvas (shapes, sprites, text) separately, so a 2D-only game still shows its work. screenshot=true captures the same frame and returns the PNG with the state.",
-            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 0 }, "seed": { "type": "integer", "minimum": 0, "description": "math.random seed, default 0" }, "input": { "type": "string", "description": "scripted input file (one event per line)" }, "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" }, "screenshot": { "type": "boolean", "description": "also return the picture of the same run" } }),
+            json!({ "path": path_prop(), "frames": visual_frames(0), "seed": { "type": "integer", "minimum": 0, "description": "math.random seed, default 0" }, "input": { "type": "string", "description": "scripted input file (one event per line)" }, "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" }, "screenshot": { "type": "boolean", "description": "also return the picture of the same run" } }),
             &["path"],
         ),
         tool(
             "spark_diagnose",
             "Explain why the scene is not doing what you expect: runs the game headless and returns stable SPK- codes for invisible, collapsed, detached, outside-frustum, hidden-by-parent and idle objects, each with the cause and a fix. why=true answers for one object across physics, animation, render and script instead: each system is ok or one coded verdict that names the dump field it read, plus the cause and the next command to run. Same run as spark_inspect, so seed/input/frames select the state.",
-            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 0 }, "seed": { "type": "integer", "minimum": 0, "description": "math.random seed, default 0" }, "input": { "type": "string", "description": "scripted input file (one event per line)" }, "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" }, "object": { "type": "string", "description": "an object name: with why the exact name to explain (or a single partial match); otherwise only names containing it (case-insensitive substring)" }, "why": { "type": "boolean", "description": "answer per system for the named object: physics, animation, render and script, each ok or one verdict with its code, field, value, problem and next command" } }),
+            json!({ "path": path_prop(), "frames": visual_frames(0), "seed": { "type": "integer", "minimum": 0, "description": "math.random seed, default 0" }, "input": { "type": "string", "description": "scripted input file (one event per line)" }, "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" }, "object": { "type": "string", "description": "an object name: with why the exact name to explain (or a single partial match); otherwise only names containing it (case-insensitive substring)" }, "why": { "type": "boolean", "description": "answer per system for the named object: physics, animation, render and script, each ok or one verdict with its code, field, value, problem and next command" } }),
             &["path"],
         ),
         tool(
             "spark_bench",
             "Run the game headless, draw every frame and report frame times (p50 / p95 / p99 / max) and render counters. draw_calls, instances and triangles are the 3D pass; canvas_draw_calls and canvas_quads count the 2D canvas separately, so a game drawing only shapes, sprites and text still reports what it drew.",
-            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 1 }, "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" } }),
+            json!({ "path": path_prop(), "frames": visual_frames(1), "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" } }),
             &["path"],
         ),
         tool(
             "spark_profile",
             "Run the game headless with profiling on and return per-system CPU time: {frames, mean_ms, systems:[{name, calls, mean_ms, last_ms, share}]}, ordered by descending mean. Names every phase: input, scripts, fixed_update, update, physics, animation, audio, render_submit, scene, other.",
-            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "frames to measure (default 60)" } }),
+            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 1, "maximum": MAX_FRAMES, "description": "frames to measure (default 60)" } }),
             &["path"],
         ),
         tool(
@@ -103,7 +110,7 @@ fn base_tools() -> Vec<Value> {
             "One headless run that replaces spark_profile + spark_bench + spark_inspect: per-system CPU time, frame times (p50/p95/p99/max), render counters (draw_calls, culled, occluded, instances, triangles, lights_dropped, cluster_overflow for the 3D pass; canvas_draw_calls and canvas_quads for the 2D canvas), physics counters, resource counts and bytes, the scene and the run identity (seed, viewport, frames, engine version) in one JSON. Prefer it over the three calls when you need the numbers of one run.",
             json!({
                 "path": path_prop(),
-                "frames": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "frames to run (default 60)" },
+                "frames": { "type": "integer", "minimum": 0, "maximum": MAX_FRAMES, "description": "frames to run (default 60)" },
                 "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" },
                 "seed": { "type": "integer", "minimum": 0, "description": "math.random seed, default 0" },
                 "input": { "type": "string", "description": "scripted input file (one event per line, see spark_screenshot)" },
@@ -115,8 +122,8 @@ fn base_tools() -> Vec<Value> {
             "Map the scene for an agent: runs the game headless and groups every object by its role (camera, light, body3d, body2d, script, prefab_root, prefab_member, mesh, group) with node id, parent/children, world position, visibility, the components it really has, attached script props and the prefab it came from. Same bytes for the same game and frames.",
             json!({
                 "path": path_prop(),
-                "frames": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "frames to run before the map (default 60; 0 = after start only)" },
-                "summary": { "type": "boolean", "description": "report counts by role and loaded scenes without per-object entries" },
+                "frames": { "type": "integer", "minimum": 0, "maximum": MAX_FRAMES, "description": "frames to run before the map (default 60; 0 = after start only)" },
+                "summary": { "type": "boolean", "description": "omit listings; keep loaded scenes, counts by role, summary.ui (widgets) and summary.texts (drawn strings including widget labels)" },
             }),
             &["path"],
         ),
@@ -149,7 +156,7 @@ fn base_tools() -> Vec<Value> {
                 "app": { "type": "boolean", "description": "macOS: also wrap the build in a <Name>.app bundle" },
                 "skip_check": { "type": "boolean", "description": "package without validating" },
                 "allow_broken": { "type": "boolean", "description": "package even if validation fails (reported as a warning)" },
-                "check_frames": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "validate by running N frames (default 0: start only)" },
+                "check_frames": { "type": "integer", "minimum": 0, "maximum": MAX_FRAMES, "description": "validate by running N frames (default 0: start only)" },
             }),
             &["path"],
         ),
@@ -521,6 +528,14 @@ fn visual_tool(name: &str, a: &Value) -> Result<Out, String> {
         args.extend([(*flag).into(), path.display().to_string()]);
     }
     let mut result = from_in_process(move || crate::visual::json_in_process(name, args));
+    // Keep the existing visual-tool clamp, but never let a client mistake the final
+    // image for a later game state the child was not asked to simulate.
+    if let Some(requested) = a.get("frames").and_then(Value::as_u64).filter(|n| *n > MAX_FRAMES)
+        && let Some(mut body) = structured_content(&result.text)
+    {
+        body["frame_limit"] = json!({"requested": requested, "applied": MAX_FRAMES});
+        result.text = body.to_string();
+    }
     if let Some((_, path)) = shot {
         if !result.error {
             result.image = std::fs::read(&path).ok();

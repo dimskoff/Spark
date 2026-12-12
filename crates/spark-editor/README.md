@@ -5,6 +5,14 @@ A game can be all code, or keep its levels in `.scene` / `.prefab` files that yo
 
 ![Scene editor](../../docs/assets/scene-editor.png)
 
+## Find a file in a large project
+
+Type a filename in **Project** to search across folders, or include part of a path such as `enemies/icon`
+to distinguish it from `hud/icon.png`. Both slash styles work. Results show the game-relative path.
+Right-click and choose **Copy path** for Luau or **Copy absolute path** for a desktop tool. Creating or
+renaming a file clears the search and scrolls the browser to the result. From the command line,
+`spark editor assets/terrain/valley.tmj` opens the map directly in its project.
+
 ## Choose texture roles and model detail in the project browser
 
 Open an image, sound or glTF model in the main dock. **Location** selects its file or folders in the project.
@@ -84,7 +92,10 @@ Press Ctrl+Shift+A to insert a shape, floor, light, camera or empty node.
   commands as `spark mcp scene_apply` (each answer is one Ctrl+Z step, live in a running game), proposes code changes
   that are written only after you press **Apply**, and checks the game with the engine's own MCP tools (`spark mcp`:
   check, test, screenshot, lint, diagnose, API search, guides). Sign in once with `ant auth login`, or set
-  `ANTHROPIC_API_KEY`; the editor stores no key. The **OpenAI-compatible** provider runs the same assistant on
+  `ANTHROPIC_API_KEY`; the editor stores no key. If the presets are unavailable, select **Custom model ID**
+  and enter an identifier supported by your account. The ID lasts for the current workspace session. Custom IDs
+  use the same Messages endpoint and tools without forcing the preset's effort, thinking or fallback options.
+  The **OpenAI-compatible** provider runs the same assistant on
   DeepSeek, TokenRouter or any other `/chat/completions` endpoint: base URL and model in the panel (presets included),
   the key in an environment variable (`SPARK_AI_API_KEY` by default). A busy free model is retried before the chat
   reports it. **Undo the assistant's scene edits** takes back a whole answer.

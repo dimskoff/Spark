@@ -51,11 +51,15 @@ fn main() -> eframe::Result {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("Spark Editor {VERSION}\n\nusage: spark-editor [path/to/game]\n       spark editor [path/to/game]");
+        println!(
+            "Spark Editor {VERSION}\n\nusage: spark-editor [project-or-file]\n       spark editor [project-or-file]\n       spark-editor --version [--json]"
+        );
         return Ok(());
     }
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        if let Some(revision) = engine::BUILD_REVISION {
+        if args.iter().any(|a| a == "--json") {
+            println!("{}", serde_json::json!({"version": VERSION, "revision": engine::BUILD_REVISION}));
+        } else if let Some(revision) = engine::BUILD_REVISION {
             println!("spark-editor {VERSION} ({revision})");
         } else {
             println!("spark-editor {VERSION}");

@@ -34,7 +34,7 @@
 //!  "scripts":[{"path":"src/turn.luau","objects":[{"id":"a1b2c3d4","name":"Crate"}]}],
 //!  "audio":{"enabled":false,"buses":["music"]},
 //!  "ui":[{"name":"save","kind":"button","text":"Save","rect":[40.0,600.0,120.0,40.0]}],
-//!  "errors":[],"summary":{"total":1,"roles":{"body3d":1},"ui":1}}
+//!  "errors":[],"summary":{"total":1,"roles":{"body3d":1},"ui":1,"texts":1}}
 //! ```
 //!
 //! A script's `props` are the values its `script` component overrides (the initial values written in the scene file,
@@ -75,6 +75,7 @@ pub struct MapReport {
     pub errors: Vec<MapError>,
     summary_only: bool,
     ui_count: usize,
+    text_count: usize,
     role_counts: BTreeMap<&'static str, usize>,
     loaded_scenes: Vec<String>,
     restored: bool,
@@ -215,7 +216,12 @@ impl MapReport {
             "camera": self.camera.to_json(),
             "audio": { "enabled": self.audio.enabled, "buses": self.audio.buses },
             "errors": errors,
-            "summary": { "total": self.role_counts.values().sum::<usize>(), "roles": self.role_counts, "ui": self.ui_count },
+            "summary": {
+                "total": self.role_counts.values().sum::<usize>(),
+                "roles": self.role_counts,
+                "ui": self.ui_count,
+                "texts": self.text_count,
+            },
         });
         if self.summary_only {
             return report;
@@ -253,6 +259,7 @@ impl MapReport {
     }
 
     fn print_human(&self) {
+        let print_ui_counts = || println!("  ui: {} widgets, {} drawn strings", self.ui_count, self.text_count);
         if self.summary_only {
             println!(
                 "spark map: {} objects after {} of {} frames from project files (headless)",
@@ -263,7 +270,7 @@ impl MapReport {
             for (role, count) in &self.role_counts {
                 println!("  {role}: {count}");
             }
-            println!("  ui: {} widgets", self.ui_count);
+            print_ui_counts();
             if self.restored {
                 println!("  scene: restored from a snapshot");
             }
@@ -299,13 +306,9 @@ impl MapReport {
         }
         let buses = if self.audio.buses.is_empty() { String::new() } else { format!("  buses: {}", self.audio.buses.join(", ")) };
         println!("  audio: {}{buses}", if self.audio.enabled { "on" } else { "off" });
-        if self.ui.is_empty() {
-            println!("  ui: none");
-        } else {
-            println!("  ui: {} widgets", self.ui.len());
-            for w in &self.ui {
-                println!("    {} name={:?} text={:?} rect=({}, {}) {}x{}", w.kind, w.name, w.text, w.rect.x, w.rect.y, w.rect.w, w.rect.h);
-            }
+        print_ui_counts();
+        for w in &self.ui {
+            println!("    {} name={:?} text={:?} rect=({}, {}) {}x{}", w.kind, w.name, w.text, w.rect.x, w.rect.y, w.rect.w, w.rect.h);
         }
         for &role in ROLE_ORDER {
             let members: Vec<&MapObject> = self.objects.iter().filter(|o| o.role() == role).collect();
@@ -504,6 +507,8 @@ fn map_game(path: &Path, frames: u32, summary_only: bool) -> Result<MapReport, S
         camera,
         audio,
         ui_count: world.ui.visible_widgets().len(),
+        // Same frame and labels as inspect.scene.texts, including text drawn by widgets.
+        text_count: world.canvas.visible_texts().len(),
         ui: if summary_only { Vec::new() } else { world.ui.visible_widgets().to_vec() },
         errors,
         summary_only,
@@ -722,6 +727,27 @@ mod tests {
         assert_eq!(report["state"]["restored"], true);
         for key in ["objects", "groups", "scripts", "ui"] {
             assert!(report.get(key).is_none());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_drawn_hud_counts_texts_without_inventing_widgets_or_copying_labels() {
+        let dir = game(&[(
+            "main.luau",
+            r#"
+            function render()
+                draw.text("Score", 10, 10, { shadow = true })
+                draw.text("Score", 10, 50)
+            end
+        "#,
+        )]);
+        for summary_only in [false, true] {
+            let map = map_game(&dir, 1, summary_only).unwrap().to_json();
+            assert_eq!(map["ok"], true, "{map}");
+            assert_eq!(map["summary"]["ui"], 0);
+            assert_eq!(map["summary"]["texts"], 2, "count both labels on the current frame, but not the shadow");
+            assert!(map.get("texts").is_none(), "spark inspect already provides the text list");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

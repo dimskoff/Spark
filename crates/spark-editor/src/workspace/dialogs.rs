@@ -45,7 +45,7 @@ impl Workspace {
                         match create_entry(&target, name.trim(), is_file) {
                             Ok(()) => {
                                 self.explorer.invalidate();
-                                self.explorer.reveal(&target);
+                                self.explorer.locate(&target);
                                 if is_file {
                                     actions.push(Action::OpenFile(target));
                                 }
@@ -122,7 +122,7 @@ impl Workspace {
                                         *a = moved(a, path, &target);
                                     }
                                     self.explorer.invalidate();
-                                    self.explorer.reveal(&target);
+                                    self.explorer.locate(&target);
                                     close = true;
                                 }
                                 Err(e) => *error = Some(e),
@@ -212,7 +212,7 @@ impl Workspace {
                             match doc.save() {
                                 Ok(()) => {
                                     self.explorer.invalidate();
-                                    self.explorer.reveal(&target);
+                                    self.explorer.locate(&target);
                                     actions.push(Action::OpenFile(target));
                                     close = true;
                                 }

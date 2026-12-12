@@ -2,7 +2,7 @@
 //! Without a path: `main.luau` in the current folder, else next to the executable (shipped games:
 //! put the exe, `main.luau` and the assets in one folder and double-click the exe).
 //!
-//! `spark editor [path/to/game]` - opens Spark Editor (welcome screen, or the game when it is a Spark project).
+//! `spark editor [project-or-file]` - opens Spark Editor (welcome screen, or the game when it is a Spark project).
 //! `spark new path/to/game` - a new game with the recommended folder layout (+ AGENTS.md and the API docs).
 //! `spark docs path/to/game` - refresh the API docs inside a game after an engine update.
 //! `spark update [version]` - report that self-update is disabled in the preview.
@@ -69,7 +69,8 @@ pub use engine::THIRD_PARTY_LICENSES;
 
 const USAGE: &str = "Usage:
   spark path/to/game [flags]              run a game (folder with main.luau, or the .luau file)
-  spark editor [path/to/game]             open Spark Editor (the game, or the welcome screen)
+  spark editor [project-or-file]          open a project, a file in it or the welcome screen
+  spark editor --version [--json]         query the installed editor without opening a window
   spark new path/to/game [--template NAME] create a new game with the recommended layout
                                           3d (default): small 3D game in code, 2d: draw.* game, empty: only the skeleton,
                                           scene: a level in scenes/main.scene (for Spark Editor) with a script on an object
@@ -78,7 +79,7 @@ const USAGE: &str = "Usage:
   spark profile path/to/game [--frames N] [--json]   per-system CPU time of a headless run (default 60 frames)
   spark report path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--json]
                            one headless run, one JSON: per-system CPU, render counters, physics, resources, scene, identity
-  spark map path/to/game [--frames N] [--summary] [--json]  scene map or counts by role
+  spark map path/to/game [--frames N] [--summary] [--json]  scene map or summary (objects by role, widget and text counts)
   spark check path/to/game [--frames N]   find script errors without a window or GPU (default 60 frames)
                            [--seed N]     math.random seed of the run (default 0)
                            [--json]       machine-readable report: {ok, errors:[{file,line,message}], frames, seed, objects, files, notes}

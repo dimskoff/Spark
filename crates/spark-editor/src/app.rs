@@ -92,6 +92,11 @@ impl EditorApp {
         };
         if let Some(path) = target {
             app.open_project(&path);
+            if path.is_file()
+                && let Screen::Workspace(ws) = &mut app.screen
+            {
+                ws.open_startup_file(&path, &mut app.toasts);
+            }
         }
         app
     }

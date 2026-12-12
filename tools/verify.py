@@ -281,7 +281,7 @@ def artifact_env(work):
     env = os.environ.copy()
     for key in list(env):
         if key.upper().startswith(("CARGO", "RUST", "SPARK_")) or key.upper() in (
-                "PYTHONHOME", "PYTHONPATH", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+                "PYTHONHOME", "PYTHONPATH", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY"):
             del env[key]
     if WINDOWS:
         system = Path(env["SYSTEMROOT"])
@@ -448,6 +448,10 @@ def check_build_identity(spark, editor, work, env, sha):
     actual_editor = run(editor, "--version", cwd=work, env=env, timeout=30, capture=True)
     if actual_editor != f"spark-editor {version} ({sha})":
         raise ValueError(f"installed editor does not identify this build: {actual_editor!r}")
+    for args in [(editor, "--version", "--json"), (spark, "editor", "--version", "--json")]:
+        result = json.loads(run(*args, cwd=work, env=env, timeout=30, capture=True))
+        if result != cli:
+            raise ValueError(f"editor identity differs from CLI for {args!r}: {result}")
     return f"{version} ({sha})"
 
 

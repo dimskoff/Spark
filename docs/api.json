@@ -12253,7 +12253,7 @@
             "generics": "",
             "params": [],
             "ret": "{ string }",
-            "doc": "every text drawn this frame (draw.text and ui), in draw order; shadow copies are listed once"
+            "doc": "every text drawn in the last completed frame (draw.text and ui), in draw order; shadow copies are listed once"
           }
         },
         {
@@ -12262,7 +12262,7 @@
             "generics": "",
             "params": [],
             "ret": "{ string }",
-            "doc": "File paths queued for playback in the last completed frame, including muted and headless runs. Not speaker output."
+            "doc": "File paths queued for playback in the last completed frame, including muted and headless runs. Not speaker output.\nFor a sound triggered on press, read immediately after test.tap(\"e\") or test.press(\"e\") followed by test.frames(2).\ntest.frames(1) after press is too early: the game has updated but the frame has not finished."
           }
         },
         {
